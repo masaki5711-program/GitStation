@@ -1,0 +1,23 @@
+# Optional overlay: reach the test environment from the LAN over HTTPS.
+# Enabled by `GS_TEST_PUBLIC_HOST=<host> node test-env.mjs up` (runbook
+# m3-test-environment). forge itself still binds 127.0.0.1:28080; only this
+# proxy listens on the LAN. Test users get random passwords first
+# (.local/lan-users.txt), because the realm file's passwords are public.
+services:
+  keycloak:
+    environment:
+      KC_HOSTNAME: https://${GS_PUBLIC_HOST:?set GS_PUBLIC_HOST}:28543
+      KC_PROXY_HEADERS: xforwarded
+  proxy:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    depends_on: [keycloak]
+    environment:
+      GS_PUBLIC_HOST: ${GS_PUBLIC_HOST}
+    ports:
+      - "28443:28443" # GitStation (https)
+      - "28543:28543" # Keycloak (https)
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - lan-proxy-data:/data
+volumes:
+  lan-proxy-data:

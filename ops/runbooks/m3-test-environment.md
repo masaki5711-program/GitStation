@@ -78,6 +78,26 @@ GS_M3_TESTENV=ops/test-env/.local/journey.env.json npm --prefix web run journey:
 - Keycloak の管理画面: http://127.0.0.1:28180/ 、利用者 `synthetic-admin`、パスワードは `ops/test-env/.local/compose.env` の `KC_ADMIN_PASSWORD`。
 - メール: http://127.0.0.1:28026/
 
+## 社内 LAN から開く（任意）
+
+既定では 127.0.0.1 だけで待ち受ける。ほかの PC から開くときは、https の入口（Caddy、`compose.lan.yml`）を足す:
+
+```sh
+GS_TEST_PUBLIC_HOST=<このサーバーの名前> node ops/test-env/test-env.mjs up   # 例: pp-21.ymma.emi.yamaha.co.jp
+```
+
+- GitStation は `https://<名前>:28443`、Keycloak は `https://<名前>:28543`。forge 自身は 127.0.0.1:28080 のまま（入口だけが LAN で待ち受ける。
+  Rancher Desktop のファイアウォールの例外を通るので、管理者の権限は要らない）。
+- http の発行元はループバックでしか受け付けない（ADR-0021）ので https にする。証明書は Caddy の自前の CA。
+  その根の証明書を `.local/lan-ca.crt` に写し、forge の `auth.oidc.ca_file` にする。ブラウザは警告を出す（受け入れるか、根の証明書を入れる）。
+- 初回に、試験ユーザー（alice、bob、carol、dora、admin）のパスワードを乱数に替える（realm のファイルのパスワードは公開されているため）。
+  新しいパスワードは `.local/lan-users.txt`（git に入らない）。
+- 発行元の URL が変わるので、**管理者は自動では結び付かない**（ADR-0021 §4）。初回に管理者で入るときは:
+  `forge --config ops/test-env/.local/forge.toml admin user link-identity --user <名前> --issuer https://<名前>:28543/realms/forge-m3-test --subject <Keycloak の利用者 ID>`
+  （ID は `forge.user_identities` の古い発行元の行と同じ）。
+- LAN の間は `base_url` が https の URL になるので、127.0.0.1:28080 ではログインできず、journey（127.0.0.1 前提）も回らない。
+  戻す: forge を止めてから `GS_TEST_PUBLIC_HOST=off node ops/test-env/test-env.mjs up`。
+
 ## 状態の確認
 
 ```

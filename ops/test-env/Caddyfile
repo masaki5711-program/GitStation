@@ -1,0 +1,21 @@
+# HTTPS entry for reaching the test environment from the LAN (compose.lan.yml).
+# The certificates come from Caddy's own local CA; test-env.mjs copies its root
+# to .local/lan-ca.crt for forge (auth.oidc.ca_file) and for browsers.
+{
+	auto_https disable_redirects
+	pki {
+		ca local {
+			name "GitStation test environment"
+		}
+	}
+}
+
+https://{$GS_PUBLIC_HOST}:28443 {
+	tls internal
+	reverse_proxy host.docker.internal:28080
+}
+
+https://{$GS_PUBLIC_HOST}:28543 {
+	tls internal
+	reverse_proxy keycloak:8080
+}
