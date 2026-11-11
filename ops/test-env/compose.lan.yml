@@ -15,6 +15,7 @@ services:
       GS_PUBLIC_HOST: ${GS_PUBLIC_HOST}
     ports:
       - "28443:28443" # GitStation (https)
+      - "443:28443" # GitStation (https) on the default port too: Kanflow takes host-only URLs
       - "28543:28543" # Keycloak (https)
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
