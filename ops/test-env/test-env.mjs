@@ -117,7 +117,7 @@ seal_keys_file = ${q(f('audit-seal-keys'))}
 [web]
 base_url = "${host ? `https://${host}:${LAN.gitstation}` : `http://127.0.0.1:${P.gitstation}`}"
 session_key_file = ${q(f('web-session-keys'))}
-[auth.oidc]
+${existsSync(f('act-as-hmac-keys')) ? `[auth]\nact_as_hmac_keys_file = ${q(f('act-as-hmac-keys'))}\n` : ''}[auth.oidc]
 issuer = "${host ? `https://${host}:${LAN.keycloak}` : `http://127.0.0.1:${P.keycloak}`}/realms/${REALM}"
 client_id = "gitstation"
 client_secret_file = ${q(f('oidc-client-secret'))}
