@@ -545,6 +545,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         output: r#"{"type":"object","required":["merge_requests","next_before"],"properties":{"merge_requests":{"type":"array","items":{"type":"object","required":["project_id","iid","title","state","draft","source_branch","target_branch","author_id"]}},"next_before":{"type":["integer","null"]}}}"#,
     },
     CommandSpec {
+        name: "mr mine",
+        summary: "Your own merge requests across projects, newest first: one page of a scope (authored, approvable, attention; only those you may read now, so a page may hold fewer than --limit), or with --counts how many each scope holds.",
+        args: &[
+            arg("--scope", "option", false, "authored | approvable | attention (required without --counts)."),
+            arg("--limit", "option", false, "Rows per page, 1..=100."),
+            arg("--before", "option", false, "Continue below this next_before id."),
+            arg("--counts", "flag", false, "The count of every scope instead of a page (at most 100 each; capped / truncated say when more exist)."),
+        ],
+        examples: &["gstn mr mine --scope approvable --json", "gstn mr mine --counts"],
+        scopes: &["read_api"],
+        routes: &["GET /api/v1/user/merge-requests", "GET /api/v1/user/merge-requests/counts"],
+        output: r#"{"type":"object","properties":{"scope":{"type":"string"},"merge_requests":{"type":"array","items":{"type":"object","required":["project_id","project_path","iid","title","state","draft","source_branch","target_branch","author_id","attention"]}},"next_before":{"type":["integer","null"]},"authored":{"type":"object","required":["count","capped","truncated"]},"approvable":{"type":"object","required":["count","capped","truncated"]},"attention":{"type":"object","required":["count","capped","truncated"]}}}"#,
+    },
+    CommandSpec {
         name: "mr view",
         summary: "Show one merge request.",
         args: &[
@@ -967,6 +981,24 @@ pub const COMMANDS: &[CommandSpec] = &[
         output: r#"{"type":"object","required":["ref","path","oid","size","binary","hunks","commits","truncated"],"properties":{"ref":{"type":"object","required":["type","name","full_name","commit"]},"path":{"type":"string"},"oid":{"type":"string"},"size":{"type":"integer"},"binary":{"type":"boolean"},"hunks":{"type":"array","items":{"type":"object","required":["commit","start","orig_start","lines"]}},"commits":{"type":"array","items":{"type":"object","required":["oid","author_name","author_email","author_time","author_tz","summary","boundary","path"]}},"truncated":{"type":"boolean"}}}"#,
     },
     CommandSpec {
+        name: "browse commit-file",
+        summary: "Commit one text file read from standard input like a push (Developer): on --create-branch (a merge request into --branch unless --no-merge-request) or directly on --branch when the push rules allow it. 409 FG-GIT-0027 when the file changed since --start-sha (never overwritten); 403 FG-GIT-0017 / FG-GIT-0008 on a protected branch; 422 FG-GIT-0022 for a secret.",
+        args: &[
+            arg("--project", "option", true, "The project id."),
+            arg("--branch", "option", true, "The branch the file was read from."),
+            arg("--start-sha", "option", true, "The commit the file was read at (40 or 64 hexadecimal digits)."),
+            arg("--path", "option", true, "The file's path from the repository root."),
+            arg("--message", "option", true, "The commit message."),
+            arg("--create-branch", "option", false, "Commit on this new branch instead."),
+            arg("--no-merge-request", "flag", false, "With --create-branch: open no merge request."),
+            arg("--title", "option", false, "The merge request's title (default: the message's first line)."),
+        ],
+        examples: &["gstn browse commit-file --project 7 --branch main --start-sha 0123456789abcdef0123456789abcdef01234567 --path docs/spec.md --message \"Update the spec\" --create-branch edit/spec < spec.md"],
+        scopes: &["write_repository", "api"],
+        routes: &["POST /api/v1/projects/{id}/repository/commits/single-file"],
+        output: r#"{"type":"object","required":["commit_sha","parent_sha","branch","branch_created","path","blob_sha","merge_request","merge_request_error"]}"#,
+    },
+    CommandSpec {
         name: "browse spec-refs",
         summary: "Show a revision's .forge/repo.yml and its spec references, each resolved with your permissions (unreadable ones are unavailable).",
         args: &[
@@ -1360,6 +1392,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         scopes: &["api"],
         routes: &["POST /api/v1/user/notifications/{id}/read", "POST /api/v1/user/notifications/read-all"],
         output: r#"{"type":"object","properties":{"id":{"type":"integer"},"read_at":{"type":"string"},"all_read":{"const":true}}}"#,
+    },
+    // ── plan 15 MR 8: your activity ──
+    CommandSpec {
+        name: "activity",
+        summary: "The recent events of the projects you are involved in, newest first: only those you may read, with only the allowed fields (a page may hold fewer than --limit); next_before pages back. A person's: an agent's token is refused.",
+        args: &[
+            arg("--before", "option", false, "Continue below this next_before seq."),
+            arg("--limit", "option", false, "Events read per page, 1..=100 (default 30)."),
+        ],
+        examples: &["gstn activity --json", "gstn activity --limit 10"],
+        scopes: &["read_api"],
+        routes: &["GET /api/v1/user/activity"],
+        output: r#"{"type":"object","required":["events","next_before","truncated"],"properties":{"events":{"type":"array","items":{"type":"object","required":["seq","type","occurred_at","project_id","project_path","actor","merge_request","ref_count"]}},"next_before":{"type":["integer","null"]},"truncated":{"type":"boolean"}}}"#,
     },
     // ── M3 S0: service accounts (create and issue: the browser only) ──
     CommandSpec {
