@@ -115,7 +115,7 @@ cursor_keys_file = ${q(f('cursor-keys'))}
 [audit]
 seal_keys_file = ${q(f('audit-seal-keys'))}
 [web]
-base_url = "${host ? `https://${host}:${LAN.gitstation}` : `http://127.0.0.1:${P.gitstation}`}"
+base_url = "${host ? `https://${host}` : `http://127.0.0.1:${P.gitstation}`}"
 session_key_file = ${q(f('web-session-keys'))}
 ${existsSync(f('act-as-hmac-keys')) ? `[auth]\nact_as_hmac_keys_file = ${q(f('act-as-hmac-keys'))}\n` : ''}[auth.oidc]
 issuer = "${host ? `https://${host}:${LAN.keycloak}` : `http://127.0.0.1:${P.keycloak}`}/realms/${REALM}"
@@ -212,10 +212,12 @@ async function lanSetup() {
   kc('config', 'credentials', '--server', 'http://localhost:8080', '--realm', 'master', '--user', 'synthetic-admin', '--password', adminPw);
   const id = kc('get', 'clients', '-r', REALM, '-q', 'clientId=gitstation', '--fields', 'id', '--format', 'csv', '--noquotes').stdout.trim();
   if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('gitstation client not found in the realm');
-  const base = `https://${host}:${LAN.gitstation}`;
+  // forge's base_url is the default port (443): Kanflow takes host-only URLs and the browser origin must match it.
+  const base = `https://${host}`;
+  const alt = `https://${host}:${LAN.gitstation}`;
   kc('update', `clients/${id}`, '-r', REALM,
-    '-s', `redirectUris=["http://127.0.0.1:${P.gitstation}/-/auth/callback","${base}/-/auth/callback"]`,
-    '-s', `attributes."post.logout.redirect.uris"=http://127.0.0.1:${P.gitstation}/##${base}/`);
+    '-s', `redirectUris=["http://127.0.0.1:${P.gitstation}/-/auth/callback","${base}/-/auth/callback","${alt}/-/auth/callback"]`,
+    '-s', `attributes."post.logout.redirect.uris"=http://127.0.0.1:${P.gitstation}/##${base}/##${alt}/`);
   if (!existsSync(f('lan-users.txt'))) {
     const lines = [];
     for (const u of ['alice', 'bob', 'carol', 'dora', 'admin']) {
