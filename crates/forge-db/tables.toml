@@ -779,6 +779,32 @@ guarded = false
 kind = "derived"
 ro_columns = ["*"]
 
+# ── M4 C9 (20261219100000, ADR-0017 Amendment 2026-11-13): auto-merge — a
+# project's mode and emergency stop, the instance's emergency stop, and what
+# auto-merge did with each open merge request; a person's changes are
+# audited by the command ──
+[tables.project_auto_merge]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
+[tables.auto_merge_instance]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
+[tables.auto_merge_states]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
+# ── Plan 17 P17-3 (20261222100000, ADR-0035): a project's ai_assets.enabled
+# (no row = off); a person's change is audited by the command ──
+[tables.project_ai_assets]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
 # ── 2026-11-12 (20261210100000, ADR-0008 amendment "history import"): the
 # one-time history import allowance of an empty repository, set by the
 # operator CLI and used up by the first accepted push; audited on the project ──
@@ -843,6 +869,51 @@ unaudited_columns = ["updated_at"]
 txn_audited_columns = []
 
 [tables.deployments]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
+# ── M4 C12 (20261219100000, plan 14 §5 C12): scheduled pipelines, created,
+# changed and deleted by a Maintainer (people only), audited on the project
+# (`pipeline_schedule.created` / `.updated` / `.deleted`). The worker writes
+# only when it is due next and what its last run did (unaudited; a run that
+# starts a pipeline is audited as `pipeline.scheduled`) ──
+[tables.ci_pipeline_schedules]
+guarded = false
+kind = "audited"
+ro_columns = ["*"]
+audit_resource = "project"
+audit_id_column = "project_id"
+unaudited_columns = [
+    "updated_at", "next_run_at", "last_run_at", "last_pipeline_id", "last_outcome",
+    "last_error_code",
+]
+txn_audited_columns = []
+
+# ── M4 C13 (20261218100000, ADR-0033 §2): people's SSH public keys, added
+# and deleted by their owner in a web session, audited on the owner
+# (`ssh_key.added` / `ssh_key.deleted`); public data, so the read pool sees
+# every column ──
+[tables.user_ssh_keys]
+guarded = false
+kind = "audited"
+ro_columns = ["*"]
+audit_resource = "user"
+audit_id_column = "user_id"
+# Refreshed by authentication at most every 10 minutes.
+unaudited_columns = ["last_used_at"]
+txn_audited_columns = []
+
+# ── M4 C14 (20261223100000, ADR-0017 Amendment C14): the deterministic
+# autofix — a project's switch (a person's change is audited by the
+# command, `autofix.settings_changed`) and the bot's attempts (the worker's;
+# each end is the merge request's event `merge_request.autofix_finished`) ──
+[tables.project_autofix]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
+[tables.autofix_attempts]
 guarded = false
 kind = "derived"
 ro_columns = ["*"]

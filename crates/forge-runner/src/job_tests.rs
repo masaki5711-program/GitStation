@@ -58,6 +58,7 @@ fn claim(job_id: i64, token: &str, def: &str) -> ClaimedJob {
         secret_names: Vec::new(),
         secrets: Vec::new(),
         job_token: JobToken::new(token.to_owned()),
+        autofix: false,
     }
 }
 
@@ -126,6 +127,9 @@ struct Fake {
     job_out: Option<Vec<u8>>,
     /// The job's env file as `podman create` found it (M4 C6).
     env_seen: Mutex<Option<String>>,
+    /// M4 C14: what `git write-tree` of the autofix step prints (`None`:
+    /// the pinned commit's tree, i.e. the fixer changed nothing).
+    tree_out: Option<String>,
 }
 
 /// Which Podman call of a job's services fails.
@@ -160,6 +164,7 @@ impl Fake {
             ),
             job_out: None,
             env_seen: Mutex::new(None),
+            tree_out: None,
         }
     }
 
@@ -244,6 +249,31 @@ impl ProcessRunner for Fake {
             },
             ("git", "rev-parse") => ok(format!("{SHA}\n").into_bytes()),
             ("git", "cat-file") => ok(self.definition.lock().unwrap().clone().into_bytes()),
+            // M4 C14: the autofix step.
+            ("git", "write-tree") => ok(format!(
+                "{}
+",
+                self.tree_out.clone().unwrap_or_else(|| SHA.to_owned())
+            )
+            .into_bytes()),
+            ("git", "commit-tree") => ok(format!(
+                "{}
+",
+                "c".repeat(40)
+            )
+            .into_bytes()),
+            ("git", "bundle") => {
+                let argv = cmd.argv();
+                let at = argv.iter().position(|a| a == "create").expect("create");
+                std::fs::write(
+                    &argv[at + 1],
+                    b"# v2 git bundle
+
+PACK",
+                )
+                .expect("bundle");
+                ok(Vec::new())
+            }
             ("git", _) => ok(Vec::new()),
             ("podman", "pod create") if self.service_fails == ServiceFails::PodCreate => Ran {
                 exit: Exit::Code(125),
@@ -510,6 +540,7 @@ fn setup(fake: &Arc<Fake>) -> Setup {
                 "https://forge.test/api/v1/runner/jobs/{job}/repo.git"
             ))
         }),
+        gpu_eval: None,
     };
     Setup {
         _dir: dir,
@@ -1354,6 +1385,145 @@ fn a_service_image_outside_the_allowed_registries_is_refused() {
     assert!(s.exec.workspace.is_clean());
 }
 
+// ── the GPU runner (plan 17 P17-1) ──────────────────────────────────────
+
+fn ollama_image() -> String {
+    format!("registry.internal/ollama@sha256:{}", "d".repeat(64))
+}
+
+/// [`definition`] tagged `gpu-eval` with a GPU service `ollama` and a plain
+/// service `db`.
+fn gpu_definition() -> String {
+    format!(
+        "{}    tags: [gpu-eval]\n    services:\n      - name: ollama\n        image: {}\n        gpu: true\n      - name: db\n        image: {}\n",
+        definition("./bench.sh"),
+        ollama_image(),
+        pg_image()
+    )
+}
+
+/// A model store of one file and its manifest, under `dir`; the runner's
+/// own files allowed (a temporary directory is the test user's).
+fn model_store(dir: &std::path::Path) -> crate::gpu::ModelStore {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("model.bin"), b"weights").unwrap();
+    let manifest = format!("{}  model.bin\n", hash("weights"));
+    std::fs::write(dir.join(crate::gpu::MANIFEST), &manifest).unwrap();
+    crate::gpu::ModelStore {
+        refuse_own_files: false,
+        check_ancestors: false,
+        ..crate::gpu::ModelStore::new(dir.to_path_buf(), "/models".to_owned(), hash(&manifest))
+    }
+}
+
+fn gpu_setup(fake: &Arc<Fake>, store: &std::path::Path) -> Setup {
+    let mut s = setup(fake);
+    s.exec.gpu_eval = Some(crate::gpu::GpuEval {
+        devices: vec!["nvidia.com/gpu=all".to_owned()],
+        model_store: Some(model_store(store)),
+    });
+    s
+}
+
+/// FG-CI-0029: a service asks for the GPU on a runner whose host has none
+/// (not the `gpu-eval` runner): the job fails before any container, pod or
+/// checkout — never a run without it.
+#[test]
+fn gpu_denied_on_untagged_runner() {
+    let def = gpu_definition();
+    let fake = fake_with(&def, Podman::Exit(0), ServiceFails::No);
+    let s = setup(&fake);
+    let out = run(&s, &claim(7, "fgj_7_secret", &def), &Forge::default());
+    assert_eq!(out.result, JobResult::Failed);
+    let err = out.error.expect("refused");
+    assert_eq!(err.code(), ErrorCode::GpuUnavailable);
+    assert!(has_context(&err, "reason", "runner_without_gpu"), "{err:?}");
+    assert!(podman_order(&fake).is_empty(), "{:?}", fake.calls());
+    assert!(fake.by("git", "checkout").is_empty());
+    assert!(s.exec.workspace.is_clean());
+    // The same runner runs a job whose services do not ask, as before.
+    let plain = definition_with_db("make", &pg_image());
+    let fake = fake_with(&plain, Podman::Exit(0), ServiceFails::No);
+    let s = setup(&fake);
+    let out = run(&s, &claim(8, "fgj_8_secret", &plain), &Forge::default());
+    assert_eq!(out.result, JobResult::Succeeded, "{:?}", out.error);
+}
+
+/// On the GPU runner only the service that asked gets the CDI device and
+/// the read-only model store; the job's container and the other service get
+/// neither, and the pod keeps `--network=none`.
+#[test]
+fn job_container_has_no_gpu() {
+    let def = gpu_definition();
+    let fake = fake_with(&def, Podman::Exit(0), ServiceFails::No);
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("models");
+    let s = gpu_setup(&fake, &store);
+    let forge = Forge::default();
+    let out = run(&s, &claim(7, "fgj_7_secret", &def), &forge);
+    assert_eq!(out.result, JobResult::Succeeded, "{:?}", out.error);
+    assert_eq!(
+        podman_order(&fake),
+        [
+            "pod create",
+            "create",
+            "start",
+            "create",
+            "start",
+            "create",
+            "start",
+            "rm",
+            "pod rm"
+        ]
+    );
+    assert!(fake.by("podman", "pod create")[0]
+        .argv()
+        .iter()
+        .any(|a| a == "--network=none"));
+    let creates = fake.by("podman", "create");
+    let (ollama, db, job) = (creates[0].argv(), creates[1].argv(), creates[2].argv());
+    assert!(ollama
+        .iter()
+        .any(|a| a == "--name=forge-job-7-1-svc-ollama"));
+    let volume = format!(
+        "--volume={}:/models:ro,nosuid,nodev,noexec",
+        store.to_string_lossy()
+    );
+    for flag in ["--device=nvidia.com/gpu=all", volume.as_str()] {
+        assert!(ollama.iter().any(|a| a == flag), "{flag}: {ollama:?}");
+    }
+    for argv in [&db, &job] {
+        assert!(
+            argv.iter().all(|a| !a.starts_with("--device")
+                && !a.contains(":/models")
+                && !a.starts_with("--network")),
+            "{argv:?}"
+        );
+    }
+    assert!(job.iter().any(|a| a == "--pod=forge-job-7-1"), "{job:?}");
+    assert!(job.iter().any(|a| a == "--entrypoint=/bin/sh"), "{job:?}");
+    let log = forge.logs.lock().unwrap().concat();
+    assert!(log.contains("model store verified: 1 file(s)"), "{log}");
+}
+
+/// FG-CI-0030: a model store that differs from its digests fails the job
+/// before any pod or container (the service never sees it).
+#[test]
+fn a_changed_model_store_fails_the_job_before_any_container() {
+    let def = gpu_definition();
+    let fake = fake_with(&def, Podman::Exit(0), ServiceFails::No);
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("models");
+    let s = gpu_setup(&fake, &store);
+    std::fs::write(store.join("model.bin"), b"poisoned").unwrap();
+    let out = run(&s, &claim(7, "fgj_7_secret", &def), &Forge::default());
+    let err = out.error.expect("refused");
+    assert_eq!(err.code(), ErrorCode::ModelStoreUnverified);
+    assert!(has_context(&err, "reason", "file_digest"), "{err:?}");
+    assert!(podman_order(&fake).is_empty(), "{:?}", fake.calls());
+    assert!(s.exec.workspace.is_clean());
+}
+
 /// A shutdown during a job with services: the job container killed and
 /// removed, then its pod.
 #[test]
@@ -1455,6 +1625,7 @@ fn a_real_postgres_service_is_reached_over_loopback_and_nothing_leaks() {
             env: &env,
             user: Some("999:999"),
             tmpfs: &tmpfs,
+            gpu: None,
         }));
         if !ran.ok() {
             return Err(format!("service create: {ran:?}"));
@@ -1839,4 +2010,110 @@ fn the_lease_heartbeat_runs_while_artifacts_upload() {
     );
     // The container was removed (`podman rm`) before the job ended.
     assert!(!fake.by("podman", "rm").is_empty());
+}
+
+// --- M4 C14: autofix fixers (ADR-0017 Amendment C14) ---
+
+/// A definition with one fixer `fmt` beside the job `build`.
+fn fixer_definition() -> String {
+    format!(
+        "{}autofix:
+  fixers:
+    fmt:
+      kind: format
+      image: {}
+      script: [cargo fmt --all]
+      timeout: 10m
+      paths: [\"**/*.rs\"]
+",
+        definition("make"),
+        image()
+    )
+}
+
+fn fixer_claim(def: &str) -> ClaimedJob {
+    let mut job = claim(7, "fgj_7_secret", def);
+    job.name = "fmt".to_owned();
+    job.stage = "autofix".to_owned();
+    job.autofix = true;
+    job
+}
+
+/// The fixer runs like a job, then its work tree is recorded in a
+/// repository OUTSIDE the work tree (the checkout's `.git` is never read)
+/// and uploaded as `autofix.bundle` with the job's own token.
+#[test]
+fn a_fixer_uploads_its_work_tree_as_a_bundle_built_outside_the_mounts() {
+    let def = fixer_definition();
+    let fake = Arc::new(Fake {
+        tree_out: Some("d".repeat(40)),
+        ..Fake::base(&def, Podman::Exit(0))
+    });
+    let s = setup(&fake);
+    let forge = Forge::default();
+    let out = run(&s, &fixer_claim(&def), &forge);
+    assert_eq!(out.result, JobResult::Succeeded, "{:?}", out.error);
+    let uploads = forge.uploads.lock().unwrap().clone();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].0, forge_core::autofix::BUNDLE_ARTIFACT_PATH);
+    let add = fake.by("git", "add");
+    assert_eq!(add.len(), 1);
+    let git_dir = add[0].env_value("GIT_DIR").expect("GIT_DIR");
+    let work_tree = add[0].env_value("GIT_WORK_TREE").expect("GIT_WORK_TREE");
+    let work = std::path::Path::new(work_tree);
+    assert!(
+        !std::path::Path::new(git_dir).starts_with(work),
+        "the autofix repository is outside the work tree"
+    );
+    assert_eq!(
+        std::path::Path::new(git_dir)
+            .file_name()
+            .and_then(|n| n.to_str()),
+        Some("autofix.git")
+    );
+    let bundle = fake.by("git", "bundle");
+    let argv = bundle[0].argv();
+    assert!(argv.contains(&forge_core::autofix::BUNDLE_REF.to_owned()));
+    assert!(argv.contains(&format!("^{SHA}")), "{argv:?}");
+    // The fixer's second fetch carries the job's token in the environment.
+    assert_eq!(fake.by("git", "fetch").len(), 2);
+}
+
+/// A fixer that changed nothing uploads nothing (`no_change` on forge).
+#[test]
+fn a_fixer_that_changed_nothing_uploads_nothing() {
+    let def = fixer_definition();
+    let fake = Fake::new(&def, Podman::Exit(0));
+    let s = setup(&fake);
+    let forge = Forge::default();
+    let out = run(&s, &fixer_claim(&def), &forge);
+    assert_eq!(out.result, JobResult::Succeeded, "{:?}", out.error);
+    assert!(forge.uploads.lock().unwrap().is_empty());
+    assert!(fake.by("git", "bundle").is_empty());
+}
+
+/// An autofix claim names a fixer, never a job of `jobs:` (and a plain
+/// claim never a fixer): FG-CI-0008 before any container.
+#[test]
+fn an_autofix_claim_must_name_a_fixer() {
+    let def = fixer_definition();
+    let fake = Fake::new(&def, Podman::Exit(0));
+    let s = setup(&fake);
+    let forge = Forge::default();
+    let mut wrong = fixer_claim(&def);
+    wrong.name = "build".to_owned();
+    let out = run(&s, &wrong, &forge);
+    assert_eq!(out.result, JobResult::Failed);
+    assert_eq!(
+        out.error.expect("refused").code(),
+        ErrorCode::JobDefinitionMismatch
+    );
+    let mut plain = claim(7, "fgj_7_secret", &def);
+    plain.name = "fmt".to_owned();
+    let out = run(&s, &plain, &forge);
+    assert_eq!(
+        out.error.expect("refused").code(),
+        ErrorCode::JobDefinitionMismatch
+    );
+    assert!(fake.by("podman", "create").is_empty());
 }

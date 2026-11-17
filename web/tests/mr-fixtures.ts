@@ -59,6 +59,7 @@ export function status(
       can_merge: false,
       can_mark_ready: false,
       approved_by_me: false,
+      can_revert: false,
     },
   } satisfies MergeStatus;
 }
@@ -223,6 +224,11 @@ export function mrRoutes(over: Record<string, Handler> = {}): Record<string, Han
     [`GET ${MR_API}/3/merge`]: () => json(200, { iid: 3, merge: null }),
     // M4 C8: never queued.
     [`GET ${MR_API}/3/merge-queue`]: () => json(200, { iid: 3, entry: null }),
+    // M4 C9: a project that does not use auto-merge (no line).
+    [`GET ${MR_API}/3/auto-merge`]: () =>
+      json(200, { iid: 3, mode: 'off', acts: false, allow_full_auto: true, stop: null, auto_merge: null }),
+    // M4 C14: autofix off, no attempt (no line).
+    [`GET ${MR_API}/3/autofix`]: () => json(200, { iid: 3, enabled: false, attempt: null }),
     // The detail under the status: the head's check runs and the predicted conflicts.
     [`GET ${CHECKS_API}`]: () => json(200, checkRuns([])),
     [`GET ${MR_API}/3/conflicts`]: () => json(200, conflicts([])),

@@ -7,6 +7,11 @@
 pub mod act_as;
 pub mod assets;
 pub mod auth;
+// M4 C9: auto-merge's mode and emergency stops.
+pub mod ai_assets;
+pub mod auto_merge;
+// M4 C14: a project's autofix switch.
+pub mod autofix;
 pub mod browse;
 pub mod checks;
 pub mod content;
@@ -52,6 +57,8 @@ pub mod specs;
 // M3 X5: the context API (plan 03 §6).
 pub mod context;
 pub mod tokens;
+// M4 C13: the caller's SSH keys (ADR-0033 §2).
+pub mod ssh_keys;
 pub mod user_activity;
 pub mod user_merge_requests;
 pub mod user_sessions;
@@ -69,6 +76,8 @@ pub mod job_fetch;
 pub mod ci_variables;
 // M4 C11: deployments.
 pub mod deploy;
+// M4 C12: a project's pipeline schedules.
+pub mod pipeline_schedules;
 // M4 C6: CI artifacts (a job's upload, its needs, the project's reads).
 pub mod ci_artifacts;
 // ── M3 I2: project webhooks (ADR-0016 §8) ──

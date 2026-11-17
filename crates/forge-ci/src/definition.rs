@@ -40,6 +40,12 @@ pub const MAX_SERVICE_ENV: usize = 16;
 /// At most this many writable tmpfs paths in one service
 /// (`too_many_service_tmpfs`).
 pub const MAX_SERVICE_TMPFS: usize = 4;
+/// The runner tag a job must ask for before any of its services may ask
+/// for the GPU (plan 17 P17-1, ADR-0029 amendment 2026-11-14). A runner
+/// with this tag takes only jobs that ask for it (forge-db's claim keeps
+/// the same name), and only its host configuration — never this file —
+/// names the GPU devices and the model store.
+pub const GPU_EVAL_TAG: &str = "gpu-eval";
 /// The longest environment value of a service, in bytes.
 const MAX_ENV_VALUE: usize = 1024;
 /// The longest name (job, stage, tag, secret) and pattern / path.
@@ -54,6 +60,8 @@ pub struct Definition {
     pub(crate) stages: Vec<String>,
     /// In file order.
     pub(crate) jobs: Vec<Job>,
+    /// M4 C14: `autofix.fixers`, in file order (none without the key).
+    pub(crate) fixers: Vec<crate::autofix::Fixer>,
 }
 
 impl Definition {
@@ -64,6 +72,17 @@ impl Definition {
     /// In file order.
     pub fn jobs(&self) -> &[Job] {
         &self.jobs
+    }
+
+    /// M4 C14: the registered autofix fixers, in file order. forge reads
+    /// them from the target branch's file only.
+    pub fn fixers(&self) -> &[crate::autofix::Fixer] {
+        &self.fixers
+    }
+
+    /// The fixer called `name`.
+    pub fn fixer(&self, name: &str) -> Option<&crate::autofix::Fixer> {
+        self.fixers.iter().find(|f| f.name() == name)
     }
 
     /// What a valid file may do but should not, sorted by line (never a
@@ -105,6 +124,9 @@ pub struct Job {
     pub(crate) artifacts: Vec<String>,
     /// Sidecar containers sharing the job's loopback (ADR-0029 amendment).
     pub(crate) services: Vec<Service>,
+    /// `when: manual` (plan 14 C12): the job waits for a person to start
+    /// it; nothing else waits for it.
+    pub(crate) manual: bool,
 }
 
 /// A sidecar container of a job (plan 14 C5s): it runs in the job's pod,
@@ -126,6 +148,11 @@ pub struct Service {
     pub(crate) user_line: usize,
     /// Absolute paths mounted as writable tmpfs over the read-only root.
     pub(crate) tmpfs: Vec<String>,
+    /// `gpu: true` (plan 17 P17-1): the service asks for the GPU and the
+    /// read-only model store of a runner tagged [`GPU_EVAL_TAG`]. Only a
+    /// request: the devices and paths are the runner host's configuration,
+    /// and the job must ask for the tag (`service_gpu_without_tag`).
+    pub(crate) gpu: bool,
 }
 
 impl Service {
@@ -140,6 +167,10 @@ impl Service {
     }
     pub fn user(&self) -> Option<&str> {
         self.user.as_deref()
+    }
+    /// The service asks for the GPU runner's GPU and model store.
+    pub fn gpu(&self) -> bool {
+        self.gpu
     }
     pub fn tmpfs(&self) -> &[String] {
         &self.tmpfs
@@ -185,6 +216,10 @@ impl Job {
     /// In file order.
     pub fn services(&self) -> &[Service] {
         &self.services
+    }
+    /// `when: manual`: started by a person, never on its own (plan 14 C12).
+    pub fn manual(&self) -> bool {
+        self.manual
     }
 }
 
@@ -265,11 +300,14 @@ pub(crate) fn parse(bytes: &[u8], problems: &mut Vec<Problem>) -> Option<Definit
         }
     };
     let (mut version, mut stages, mut jobs) = (None, None, None);
+    let mut fixers = Vec::new();
     for f in &fields {
         match f.key {
             "version" => version = Some(f),
             "stages" => stages = Some(f),
             "jobs" => jobs = Some(f),
+            // M4 C14: the deterministic fixers (`crate::autofix`).
+            "autofix" => fixers = crate::autofix::read_autofix(f.value, f.line, problems),
             other => problems.push(Problem::about(f.line, "key_unknown", other)),
         }
     }
@@ -298,7 +336,11 @@ pub(crate) fn parse(bytes: &[u8], problems: &mut Vec<Problem>) -> Option<Definit
         Some(f) => read_jobs(f.value, f.line, stages.as_deref(), problems),
     };
     match (stages, jobs) {
-        (Some(stages), Some(jobs)) if problems.len() == before => Some(Definition { stages, jobs }),
+        (Some(stages), Some(jobs)) if problems.len() == before => Some(Definition {
+            stages,
+            jobs,
+            fixers,
+        }),
         _ => None,
     }
 }
@@ -394,6 +436,7 @@ fn read_job(
     let mut rules = Rules::default();
     let mut artifacts = Vec::new();
     let mut services = Vec::new();
+    let mut manual = false;
     for f in &fields {
         let (line, value) = (f.line, f.value);
         match f.key {
@@ -460,6 +503,15 @@ fn read_job(
             }
             "artifacts" => artifacts = read_artifacts(value, line, problems),
             "services" => services = read_services(value, line, name, problems),
+            "when" => {
+                if let Some(s) = one_text(value, line, "when", problems) {
+                    match s.as_str() {
+                        "on_success" => manual = false,
+                        "manual" => manual = true,
+                        _ => problems.push(Problem::about(line, "when_invalid", s)),
+                    }
+                }
+            }
             other => problems.push(Problem::about(line, "key_unknown", other)),
         }
     }
@@ -489,6 +541,12 @@ fn read_job(
     if !fields.iter().any(|f| f.key == "timeout") {
         problems.push(Problem::about(at, "timeout_missing", name));
     }
+    // Plan 17 P17-1: the GPU only on a runner the job asked for by tag (a
+    // tagged runner takes only jobs with its tag, so the GPU never reaches
+    // an untagged job's pod).
+    if services.iter().any(|s| s.gpu) && !tags.iter().any(|t| t == GPU_EVAL_TAG) {
+        problems.push(Problem::about(at, "service_gpu_without_tag", name));
+    }
     if problems.len() != before {
         return None;
     }
@@ -507,11 +565,12 @@ fn read_job(
         rules,
         artifacts,
         services,
+        manual,
     })
 }
 
 /// `services:` - a list of at most [`MAX_SERVICES`] mappings `{ name,
-/// image, env?, user?, tmpfs? }` with unique names.
+/// image, env?, user?, tmpfs?, gpu? }` with unique names.
 fn read_services(node: &Node, at: usize, job: &str, problems: &mut Vec<Problem>) -> Vec<Service> {
     let items = match &node.kind {
         Kind::Null => return Vec::new(),
@@ -560,6 +619,7 @@ fn read_service(node: &Node, problems: &mut Vec<Problem>) -> Option<Service> {
     let mut user = None;
     let mut user_line = 0;
     let mut tmpfs = Vec::new();
+    let mut gpu = false;
     // The subject of the service's other problems: its name when valid.
     let label = fields
         .iter()
@@ -612,6 +672,14 @@ fn read_service(node: &Node, problems: &mut Vec<Problem>) -> Option<Service> {
                     |p| (!is_tmpfs_path(p)).then_some("service_tmpfs_invalid"),
                 );
             }
+            // A request only: no device name or path is ever read here.
+            "gpu" => match &value.kind {
+                Kind::Text(v) if v == "true" => gpu = true,
+                Kind::Text(v) if v == "false" => gpu = false,
+                Kind::Text(_) | Kind::Null | Kind::List(_) | Kind::Map(_) => {
+                    problems.push(Problem::about(line, "field_invalid", "gpu"))
+                }
+            },
             other => problems.push(Problem::about(line, "key_unknown", other)),
         }
     }
@@ -631,6 +699,7 @@ fn read_service(node: &Node, problems: &mut Vec<Problem>) -> Option<Service> {
         user,
         user_line,
         tmpfs,
+        gpu,
     })
 }
 
@@ -676,7 +745,7 @@ fn read_service_env(
     out
 }
 
-fn read_script(
+pub(crate) fn read_script(
     node: &Node,
     at: usize,
     job: &str,
@@ -870,7 +939,7 @@ fn one_text(
 }
 
 /// Job, stage and tag names: `[a-z0-9][a-z0-9._-]*`, at most 63 bytes.
-fn is_name(s: &str) -> bool {
+pub(crate) fn is_name(s: &str) -> bool {
     let mut chars = s.chars();
     s.len() <= MAX_NAME
         && chars

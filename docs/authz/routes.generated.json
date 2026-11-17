@@ -234,6 +234,33 @@
     "word": "project_permalink"
   },
   {
+    "action": "AutoMergeFullAutoManage",
+    "method": "PUT",
+    "path": "/api/v1/admin/auto-merge/allow-full-auto",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AutoMergeInstanceStopToggle",
+    "method": "POST",
+    "path": "/api/v1/admin/auto-merge/resume",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AutoMergeInstanceStopToggle",
+    "method": "POST",
+    "path": "/api/v1/admin/auto-merge/stop",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "IntegrationRead",
     "method": "GET",
     "path": "/api/v1/admin/integrations",
@@ -522,6 +549,15 @@
     "word": "fixed"
   },
   {
+    "action": "GroupVisibilityChange",
+    "method": "PATCH",
+    "path": "/api/v1/groups/{id}/visibility",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "ActAsAssertionClaim",
     "method": "POST",
     "path": "/api/v1/integrations/{id}/act-as/claim",
@@ -668,6 +704,24 @@
   {
     "action": "ProjectRead",
     "method": "GET",
+    "path": "/api/v1/projects/{id}/ai-assets",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AiAssetsSettingManage",
+    "method": "PUT",
+    "path": "/api/v1/projects/{id}/ai-assets",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "ProjectRead",
+    "method": "GET",
     "path": "/api/v1/projects/{id}/approval-rules",
     "people_only": false,
     "public": false,
@@ -687,6 +741,60 @@
     "action": "ApprovalRuleManage",
     "method": "DELETE",
     "path": "/api/v1/projects/{id}/approval-rules/{name}",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "MergeQueueRead",
+    "method": "GET",
+    "path": "/api/v1/projects/{id}/auto-merge",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AutoMergeSettingsManage",
+    "method": "PUT",
+    "path": "/api/v1/projects/{id}/auto-merge",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AutoMergeStopToggle",
+    "method": "POST",
+    "path": "/api/v1/projects/{id}/auto-merge/resume",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AutoMergeStopToggle",
+    "method": "POST",
+    "path": "/api/v1/projects/{id}/auto-merge/stop",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "ProjectRead",
+    "method": "GET",
+    "path": "/api/v1/projects/{id}/autofix",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AutofixSettingsManage",
+    "method": "PUT",
+    "path": "/api/v1/projects/{id}/autofix",
     "people_only": true,
     "public": false,
     "scope": "fixed",
@@ -1035,6 +1143,24 @@
     "word": "fixed"
   },
   {
+    "action": "MergeRequestRead",
+    "method": "GET",
+    "path": "/api/v1/projects/{id}/merge-requests/{iid}/auto-merge",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "MergeRequestRead",
+    "method": "GET",
+    "path": "/api/v1/projects/{id}/merge-requests/{iid}/autofix",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "MergeRequestClose",
     "method": "POST",
     "path": "/api/v1/projects/{id}/merge-requests/{iid}/close",
@@ -1179,6 +1305,15 @@
     "word": "fixed"
   },
   {
+    "action": "MergeRequestCreate",
+    "method": "POST",
+    "path": "/api/v1/projects/{id}/merge-requests/{iid}/revert",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "MergeRequestRead",
     "method": "GET",
     "path": "/api/v1/projects/{id}/merge-requests/{iid}/status",
@@ -1280,6 +1415,42 @@
   {
     "action": "PipelineRead",
     "method": "GET",
+    "path": "/api/v1/projects/{id}/pipeline-schedules",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "PipelineScheduleManage",
+    "method": "POST",
+    "path": "/api/v1/projects/{id}/pipeline-schedules",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "PipelineScheduleManage",
+    "method": "PUT",
+    "path": "/api/v1/projects/{id}/pipeline-schedules/{schedule_id}",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "PipelineScheduleManage",
+    "method": "DELETE",
+    "path": "/api/v1/projects/{id}/pipeline-schedules/{schedule_id}",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "PipelineRead",
+    "method": "GET",
     "path": "/api/v1/projects/{id}/pipelines",
     "people_only": false,
     "public": false,
@@ -1344,6 +1515,15 @@
     "action": "CiLogRead",
     "method": "GET",
     "path": "/api/v1/projects/{id}/pipelines/{pipeline_id}/jobs/{job_id}/log",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "PipelineCreate",
+    "method": "POST",
+    "path": "/api/v1/projects/{id}/pipelines/{pipeline_id}/jobs/{job_id}/play",
     "people_only": false,
     "public": false,
     "scope": "fixed",
@@ -1884,6 +2064,33 @@
     "action": "SessionRevoke",
     "method": "DELETE",
     "path": "/api/v1/user/sessions/{public_id}",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "SshKeyList",
+    "method": "GET",
+    "path": "/api/v1/user/ssh-keys",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "SshKeyAdd",
+    "method": "POST",
+    "path": "/api/v1/user/ssh-keys",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "SshKeyDelete",
+    "method": "DELETE",
+    "path": "/api/v1/user/ssh-keys/{id}",
     "people_only": false,
     "public": false,
     "scope": "fixed",
@@ -2459,5 +2666,9 @@
   {
     "action": "WebhookDeliver",
     "decided_in": "/api/v1/projects/{id}/webhooks"
+  },
+  {
+    "action": "PipelinePlayProtected",
+    "decided_in": "/api/v1/projects/{id}/pipelines/{pipeline_id}/jobs/{job_id}/play"
   }
 ]

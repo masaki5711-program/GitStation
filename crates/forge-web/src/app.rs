@@ -161,6 +161,10 @@ pub struct AppState {
     /// once (`reason=in_flight`).
     pub ci_output_limiter: Arc<routes::namespaces::CallerLimiter>,
     pub ci_output_in_flight: Arc<routes::specs::InFlight>,
+    /// The SSH git transport as clients see it (M4 C13, ADR-0033): the
+    /// clone host and the host key fingerprints the SSH key page shows.
+    /// `None` while `git.ssh.enabled` is off.
+    pub ssh_info: Option<Arc<crate::ssh::SshPublicInfo>>,
 }
 
 /// Path → namespace and project-by-id lookups (`forge serve` passes the
@@ -223,7 +227,16 @@ impl AppState {
             ci_output_in_flight: Arc::new(routes::specs::InFlight::new(
                 routes::pipelines::OUTPUT_MAX_IN_FLIGHT,
             )),
+            ssh_info: None,
         }
+    }
+
+    /// The SSH transport's public facts (M4 C13; `forge serve` sets them
+    /// when `git.ssh.enabled`).
+    #[must_use]
+    pub fn with_ssh_info(mut self, info: crate::ssh::SshPublicInfo) -> Self {
+        self.ssh_info = Some(Arc::new(info));
+        self
     }
 
     /// Acting for a person (M3 S2).
@@ -443,6 +456,9 @@ pub const DECIDED_IN_ROUTE: &[(Action, &str)] = &[
     (Action::SessionCreate, routes::auth::CALLBACK_PATH),
     (Action::SessionContinue, routes::session::PATH),
     (Action::WebhookDeliver, routes::webhooks::COLLECTION),
+    // M4 C12 review: the second decision of a manual job's start when its
+    // pipeline is protected (decided in the transaction).
+    (Action::PipelinePlayProtected, routes::pipelines::PLAY),
 ];
 
 /// The words whose page is the SPA shell on a project (ADR-0015 "ルートの
@@ -597,19 +613,199 @@ pub(crate) fn registry_without_content() -> Registry<AppState> {
             routes::namespaces::PATH,
             routes::namespaces::QUERY,
         );
-    deploy_routes(user_activity_routes(user_merge_request_routes(
-        runner_routes(pipeline_routes(merge_queue_routes(doc_lint_routes(
-            binding_routes(act_as_routes(mirror_routes(webhook_routes(
-                notification_routes(check_routes(dev_status_routes(feed_routes(
-                    integration_routes(service_account_routes(account_routes(history_routes(
-                        browse_routes(git_routes(shell_routes(merge_request_routes(
-                            member_routes(move_routes(hosting_routes(fixed))),
+    autofix_routes(ai_assets_routes(schedule_routes(auto_merge_routes(
+        deploy_routes(user_activity_routes(user_merge_request_routes(
+            runner_routes(pipeline_routes(merge_queue_routes(doc_lint_routes(
+                binding_routes(act_as_routes(mirror_routes(webhook_routes(
+                    notification_routes(check_routes(dev_status_routes(feed_routes(
+                        integration_routes(service_account_routes(account_routes(history_routes(
+                            browse_routes(git_routes(shell_routes(merge_request_routes(
+                                member_routes(move_routes(hosting_routes(fixed))),
+                            )))),
                         )))),
                     )))),
                 )))),
             )))),
-        )))),
-    )))
+        ))),
+    ))))
+}
+
+/// The deterministic autofix (M4 C14, ADR-0017 Amendment C14): a
+/// project's switch. The merge request's own line is in
+/// `merge_request_routes`; the bot itself has no route (it is decided in
+/// its own arm of `authorize()`, `RepoPush` on `Resource::Autofix`).
+fn autofix_routes(registry: Registry<AppState>) -> Registry<AppState> {
+    use routes::autofix as f;
+    registry
+        .route_with(
+            Verb::Get,
+            f::ONE,
+            Action::ProjectRead,
+            "A project's deterministic autofix switch (off by default), who changed it last and when; a hint whether the caller may change it",
+            f::AutofixOf,
+            f::read,
+        )
+        .responds::<f::AutofixBody>(Verb::Get, f::ONE)
+        .route_with_body(
+            Verb::Put,
+            f::ONE,
+            Action::AutofixSettingsManage,
+            "Turn a project's deterministic autofix on or off (people only; Maintainer; the caller becomes the enabler the bot's pushes are decided with); audited",
+            f::MAX_BODY,
+            f::AutofixOf,
+            f::put,
+        )
+        .responds::<f::AutofixBody>(Verb::Put, f::ONE)
+}
+
+/// A project's `ai_assets.enabled` (plan 17 P17-3, ADR-0035).
+fn ai_assets_routes(registry: Registry<AppState>) -> Registry<AppState> {
+    use routes::ai_assets as a;
+    registry
+        .route_with(
+            Verb::Get,
+            a::ONE,
+            Action::ProjectRead,
+            "A project's ai_assets.enabled: whether the AI asset lint, the forge/risk rules ai_case_raw_data (stop) and ai_asset (warn) and asset releases apply (off by default), who changed it last and when",
+            a::AiAssetsOf,
+            a::read,
+        )
+        .responds::<a::AiAssetsBody>(Verb::Get, a::ONE)
+        .route_with_body(
+            Verb::Put,
+            a::ONE,
+            Action::AiAssetsSettingManage,
+            "Turn a project's ai_assets.enabled on or off (people only; Maintainer and above in a web session, never an agent, a bot, a service account or the auto-merge principal); audited. Off stops the lint, the two rules and new releases only",
+            a::MAX_BODY,
+            a::AiAssetsOf,
+            a::put,
+        )
+        .responds::<a::AiAssetsBody>(Verb::Put, a::ONE)
+}
+
+/// Auto-merge (M4 C9, ADR-0017 Amendment 2026-11-13): a project's
+/// `merge.auto`, its emergency stop and the instance's. The merge request's
+/// own state is in `merge_request_routes`.
+fn auto_merge_routes(registry: Registry<AppState>) -> Registry<AppState> {
+    use routes::auto_merge as a;
+    registry
+        .route_with(
+            Verb::Get,
+            a::ONE,
+            Action::MergeQueueRead,
+            "A project's auto-merge: its merge.auto (off, reserve, conditional, full; a new project is full, projects older than auto-merge start off), the project's and the instance's emergency stop with who and when (as the repository browse API)",
+            a::AutoMergeOf,
+            a::read,
+        )
+        .responds::<a::AutoMergeBody>(Verb::Get, a::ONE)
+        .route_with_body(
+            Verb::Put,
+            a::ONE,
+            Action::AutoMergeSettingsManage,
+            "Change a project's merge.auto (people only; the Owner in a web session); audited",
+            a::MAX_BODY,
+            a::AutoMergeOf,
+            a::put,
+        )
+        .responds::<a::AutoMergeBody>(Verb::Put, a::ONE)
+        .route_with(
+            Verb::Post,
+            a::STOP,
+            Action::AutoMergeStopToggle,
+            "Emergency stop of the project's auto-merge: nothing is added to the merge queue automatically and queued auto-merge entries wait; people still merge (people only; Maintainer); audited",
+            a::AutoMergeOf,
+            a::stop,
+        )
+        .responds::<a::AutoMergeBody>(Verb::Post, a::STOP)
+        .route_with(
+            Verb::Post,
+            a::RESUME,
+            Action::AutoMergeStopToggle,
+            "Resume the project's auto-merge after an emergency stop (people only; Maintainer); audited",
+            a::AutoMergeOf,
+            a::resume,
+        )
+        .responds::<a::AutoMergeBody>(Verb::Post, a::RESUME)
+        .route(
+            Verb::Post,
+            a::ADMIN_STOP,
+            Action::AutoMergeInstanceStopToggle,
+            "Emergency stop of auto-merge on the whole instance (people only; an administrator, a token needs admin); audited",
+            a::instance_stop,
+        )
+        .responds::<a::InstanceAutoMergeBody>(Verb::Post, a::ADMIN_STOP)
+        .route(
+            Verb::Post,
+            a::ADMIN_RESUME,
+            Action::AutoMergeInstanceStopToggle,
+            "Resume auto-merge on the instance (people only; an administrator, a token needs admin); audited",
+            a::instance_resume,
+        )
+        .responds::<a::InstanceAutoMergeBody>(Verb::Post, a::ADMIN_RESUME)
+        .route_with_body(
+            Verb::Put,
+            a::ADMIN_FULL_AUTO,
+            Action::AutoMergeFullAutoManage,
+            "The instance's merge.allow_full_auto ({\"allowed\": bool}): while not allowed, no project can choose full (FG-REVIEW-0032) and projects set to full merge only by a person (people only; an administrator's web session); audited",
+            a::MAX_BODY,
+            crate::routes::runners::OnInstance,
+            a::put_full_auto,
+        )
+        .responds::<a::FullAutoBody>(Verb::Put, a::ADMIN_FULL_AUTO)
+}
+
+/// M4 C12: a project's pipeline schedules and the start of a manual job.
+fn schedule_routes(registry: Registry<AppState>) -> Registry<AppState> {
+    use routes::pipeline_schedules as s;
+    use routes::pipelines as p;
+    registry
+        .route_with(
+            Verb::Post,
+            p::PLAY,
+            Action::PipelineCreate,
+            "Start a `when: manual` job: 200 the pipeline (the job pending for a runner, a finished pipeline running again); 404 FG-REPO-0005 without the pipeline or job; 409 FG-CI-0003 operation=play when the job is not waiting for a person (not_manual), the pipeline is cancelled, invalid or error (pipeline_state), or a job it needs has not succeeded (needs_not_succeeded). Secrets reach it only as its pipeline allows (Developer)",
+            p::OF_PLAY,
+            p::play,
+        )
+        .responds::<p::PipelineBody>(Verb::Post, p::PLAY)
+        .route_with(
+            Verb::Get,
+            s::LIST,
+            Action::PipelineRead,
+            "A project's pipeline schedules (at most 20): branch, cron and UTC offset, active, owner (whose rights it runs with), next time, last run and its outcome (project readers)",
+            s::OF_LIST,
+            s::list,
+        )
+        .responds::<s::PipelineScheduleList>(Verb::Get, s::LIST)
+        .route_with_body(
+            Verb::Post,
+            s::LIST,
+            Action::PipelineScheduleManage,
+            "Create a pipeline schedule ({\"description\", \"ref\", \"cron\", \"utc_offset_minutes\", \"active\"?}): 201; the caller becomes its owner and it runs with the owner's rights at each run, never with secrets; 400 FG-WEB-0006 (param, reason) for a bad value; 409 FG-CI-0027 past 20 per project (people only; Maintainer)",
+            s::MAX_BODY,
+            s::OF_LIST,
+            s::create,
+        )
+        .responds::<s::PipelineScheduleBody>(Verb::Post, s::LIST)
+        .route_with_body(
+            Verb::Put,
+            s::ONE,
+            Action::PipelineScheduleManage,
+            "Replace a pipeline schedule's settings (the same body): 200; the caller becomes its owner when the branch, rule or offset changes or after the owner was refused (a description or pause/resume edit keeps the owner); 404 FG-REPO-0005 without it (people only; Maintainer)",
+            s::MAX_BODY,
+            s::OF_ONE,
+            s::update,
+        )
+        .responds::<s::PipelineScheduleBody>(Verb::Put, s::ONE)
+        .route_with(
+            Verb::Delete,
+            s::ONE,
+            Action::PipelineScheduleManage,
+            "Delete a pipeline schedule: 204; 404 FG-REPO-0005 without it (people only; Maintainer)",
+            s::OF_ONE,
+            s::delete,
+        )
+        .responds_no_content(Verb::Delete, s::ONE)
 }
 
 /// The merge requests of the caller's own work across projects (plan 15
@@ -1134,8 +1330,37 @@ pub fn registry_without_content_routes() -> Registry<AppState> {
 /// Tokens, sessions, the user search and the user administration (M2 MR6,
 /// plan 10 §5, ADR-0021 §17).
 fn account_routes(registry: Registry<AppState>) -> Registry<AppState> {
-    use routes::{directory as d, tokens as t, user_sessions as s};
+    use routes::{directory as d, ssh_keys as k, tokens as t, user_sessions as s};
     registry
+        // M4 C13 (ADR-0033 §2): the caller's SSH keys.
+        .route_with(
+            Verb::Get,
+            k::COLLECTION,
+            Action::SshKeyList,
+            "The caller's SSH public keys and the SSH server's host and host key fingerprints",
+            k::OwnSshKeys,
+            k::list,
+        )
+        .responds::<k::SshKeyList>(Verb::Get, k::COLLECTION)
+        .route_with_body(
+            Verb::Post,
+            k::COLLECTION,
+            Action::SshKeyAdd,
+            "Add an SSH public key for the caller (web sessions only; Ed25519 / ECDSA)",
+            k::MAX_BODY,
+            k::OwnSshKeys,
+            k::add,
+        )
+        .responds_created::<k::SshKeyBody>(Verb::Post, k::COLLECTION)
+        .route_with(
+            Verb::Delete,
+            k::ONE,
+            Action::SshKeyDelete,
+            "Delete one of the caller's SSH keys",
+            k::SshKeyToDelete,
+            k::delete,
+        )
+        .responds_no_content(Verb::Delete, k::ONE)
         .route_with(
             Verb::Get,
             t::COLLECTION,
@@ -2380,6 +2605,18 @@ fn merge_request_routes(registry: Registry<AppState>) -> Registry<AppState> {
             mr::merge_status,
         )
         .responds::<mr::MergeStatusBody>(Verb::Get, mr::MERGE)
+        // M4 C10 (plan 04 M-4, ADR-0024 Amendment C10): one action opens a
+        // merge request reverting a merged one; decided as opening it
+        // (MergeRequestCreate) and pushing its branch (RepoPush).
+        .route_with(
+            Verb::Post,
+            mr::REVERT,
+            Action::MergeRequestCreate,
+            "Revert a merged merge request in one step: opens a merge request from the new branch revert/mr-<iid> (one revert commit on the target's tip) into the target. Decided as opening a merge request (Developer; a token needs api) and pushing the branch (a token needs write_repository; a protected revert/* refuses, FG-GIT-0008). 409 FG-REVIEW-0029 (not merged, branch exists, nothing to revert) or FG-REVIEW-0030 (the revert conflicts: nothing is opened)",
+            mr::MergeRequestToRevert,
+            mr::revert,
+        )
+        .responds_created::<mr::RevertBody>(Verb::Post, mr::REVERT)
         // M4 C8 (ADR-0030 §2, §10, §11): "merge when ready" — the merge
         // request in its target's merge queue.
         .route_with_body(
@@ -2410,6 +2647,26 @@ fn merge_request_routes(registry: Registry<AppState>) -> Registry<AppState> {
             mr::merge_queue_entry,
         )
         .responds::<mr::QueueEntryStatusBody>(Verb::Get, mr::MERGE_QUEUE)
+        // M4 C9: what auto-merge did with the merge request (one line).
+        .route_with(
+            Verb::Get,
+            mr::AUTO_MERGE,
+            Action::MergeRequestRead,
+            "What auto-merge did with a merge request: the project's mode, the emergency stop in effect, and its last state (queued, waiting, held, stopped) with the stop class, a stable reason, the forge/risk rule or check behind it and FG-REVIEW-0026 / 0027 (null: none for its current head) (as the repository browse API)",
+            mr::AutoMergeStateOf,
+            mr::auto_merge_state,
+        )
+        .responds::<mr::MergeRequestAutoMergeBody>(Verb::Get, mr::AUTO_MERGE)
+        // M4 C14: what the deterministic autofix did (one line).
+        .route_with(
+            Verb::Get,
+            mr::AUTOFIX,
+            Action::MergeRequestRead,
+            "What the deterministic autofix did with a merge request: whether the project's autofix is on and its latest attempt (trigger, fixer, state, a stable reason, the paths behind a refusal or proposal, the bot's commit, FG-GIT-0037 / 0038, FG-CI-0031, FG-REVIEW-0031, FG-AUTH-0024) (null: none) (as the repository browse API)",
+            mr::AutofixStateOf,
+            mr::autofix_state,
+        )
+        .responds::<mr::MergeRequestAutofixBody>(Verb::Get, mr::AUTOFIX)
         // M3 R5 (ADR-0024 §8, §9): approvals of the head the caller saw,
         // their evaluation, and the project's approval rules.
         .route_with_body(
@@ -2585,6 +2842,17 @@ fn hosting_routes(registry: Registry<AppState>) -> Registry<AppState> {
             groups::update,
         )
         .responds::<groups::GroupBody>(Verb::Patch, groups::ONE)
+        // Plan 15 MR 3: who may see a group (its Owner, in a session).
+        .route_with_body(
+            Verb::Patch,
+            groups::VISIBILITY,
+            Action::GroupVisibilityChange,
+            "Change (or preview) a group's visibility (group Owner, web session)",
+            groups::MAX_BODY,
+            groups::GroupForVisibility,
+            groups::change_visibility,
+        )
+        .responds::<groups::GroupVisibilityBody>(Verb::Patch, groups::VISIBILITY)
         .route_with_body(
             Verb::Post,
             pw::COLLECTION,

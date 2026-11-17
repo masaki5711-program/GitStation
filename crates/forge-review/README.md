@@ -219,10 +219,27 @@ alike), FG-REPO-0006, FG-REPO-0016 (repository not ready), FG-REPO-0023
 (`param_invalid` with `param=title|description`), FG-GIT-0002 / 0004 (the branch
 lookup), FG-DB-0001 / 0002, FG-SYS-0001 (`proof_action_mismatch`,
 `proof_shape_mismatch`, `proof_without_user`, `reconfirm_target_mismatch`),
-FG-DB-0002 (`merge_request_changed_concurrently`, retryable).
+FG-DB-0002 (`merge_request_changed_concurrently`, retryable). M4 C9 (auto-merge,
+ADR-0017 Amendment 2026-11-13): FG-REVIEW-0026 AutoMergeStopped (info, the stored
+state of a stopped merge request and `forge.auto_merge.stopped` once), 0027
+AutoMergeEmergencyStopped (warn, `forge.auto_merge.emergency_stop`; runbook
+`auto-merge`), 0028 AutoMergeScanFailed (alert, `forge.auto_merge.scan_failed` with
+`cause_code`; runbook `auto-merge`).
+
+**Auto-merge (M4 C9)**: `merges/auto.rs` — `AutoMerger::tick` (run by `forge serve`)
+decides each open merge request of a `conditional` / `full` project with
+`forge_core::auto_merge::decide` and, as the auto-merge principal
+(`forge_auth::Principal::auto_merge`), queues the mergeable ones through
+`Review::enqueue_auto` (the same gate as a person's enqueue, on
+`Resource::AutoMerge`). The queue's landing decides an auto-merge entry with
+`queue::prove_auto`; an emergency stop holds the entries (never removes them).
+`auto_merge_settings.rs`: the mode (Owner, session) and the emergency stops.
+Tests: `tests/merge_queue_git.rs` (`a_full_project_queues_and_lands_…`,
+`every_stop_class_keeps_…`, `a_warning_does_not_stop_auto_merge`,
+`the_emergency_stop_pauses_auto_merge_and_its_queue_entries`, …).
 
 **Runbooks**: `secret-removal` (R1b), `merge-execution` (R4), `codeowners` and
-`merge-blocked` (R5).
+`merge-blocked` (R5), `auto-merge` (M4 C9).
 
 **Tests**: `tests/commands.rs` (the full flow through proofs, a role removed or a
 Maintainer demoted after the proof, missing branches, bad input and mismatched
@@ -235,3 +252,32 @@ repository), `tests/decided_callers.rs`, `tests/versions_git.rs` (R1b, real git:
 planner); the SQL side in
 `crates/forge-db/src/review/tests.rs` (iid allocation under concurrency, one
 event per transition, the state guard, FG-REVIEW-0001).
+
+**M4 C10 — one-step revert** (`src/revert.rs`, plan 04 M-4, ADR-0024 Amendment
+2026-11-14): `Reverter::revert` opens the merge request that reverts one merged
+merge request (branch `revert/mr-<iid>`, one commit whose tree is
+`forge_git::revert`'s — no work tree), decided as `MergeRequestCreate` of the revert
+(reconfirmed under the lock) and `RepoPush` of the branch (`authorize_ref_updates`).
+`Reverter::draft_after_failure` is the job `merge_request.revert_draft` (`forge serve`,
+enqueued by forge-db's `revert-drafts` subscriber): a DRAFT revert when the target's own
+push pipeline failed on the merged commit and had not failed before the merge, decided as
+the reverted merge request's author and recorded as `merge_request.revert_drafted`. Owned
+codes: FG-REVIEW-0029 RevertRefused, FG-REVIEW-0030 RevertConflict (a conflicting revert
+opens nothing). Tests: `tests/revert_git.rs`.
+
+**M4 C14 — deterministic autofix** (`src/autofix.rs`, `src/autofix_settings.rs`,
+ADR-0017 Amendment C14): `Autofixer::tick` (the `forge serve` task `autofix`) starts a
+queued attempt (forge-db's `autofix-triggers` subscriber: a failed merge-result
+`ci/pipeline` or a conflict, projects with autofix on only) — `prove(RepoPush)` of the
+bot on `Resource::Autofix` before git is read, a fixer from the TARGET branch's
+`autofix.fixers`, the input commit, the fixer's own `autofix` pipeline — and lands a
+finished one: the bundle imported with fsck and exactly the input commit as precondition,
+only its tree used, `diff-tree` checked by `forge_core::autofix::check_scope` (conflicts:
+inside the conflicted hunks only), the bot's commit built with `commit-tree`, decided
+again, recorded as the bot's (no approval carried) and moved onto the source branch by a
+compare-and-swap. `Review::set_autofix_enabled` (`AutofixSettingsManage`, Maintainer,
+audited), `autofix_settings`, `autofix_state`. The artifact file comes through
+`BundleFile` (forge-cli passes forge-pipelines' store). Owned codes: FG-GIT-0037
+AutofixCandidateInvalid (alert, runbook `autofix`), FG-GIT-0038 AutofixLandingRaced,
+FG-CI-0031 AutofixFixerFailed, FG-REVIEW-0031 AutofixProposalOnly, FG-AUTH-0024
+AutofixPushDenied. Tests: `tests/autofix_git.rs` (real git and database).

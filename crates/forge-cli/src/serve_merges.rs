@@ -140,14 +140,27 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::DocLintMigrationUntilInvalid
         // M3 X5: answers of the context API (never a merge's).
         | ErrorCode::RequirementNotFound
+        | ErrorCode::VisibilityAboveParent
         | ErrorCode::ContextWithheld
         // Plan 06 D-5 safety net: a whole copy refused to an agent (git
         // routes; never a merge's).
         | ErrorCode::RepositoryCopyWithheld
+        | ErrorCode::SshKeyInvalid
         // M3 X7: notices named in a `forge/risk` run (never a merge's).
         | ErrorCode::RiskStop
         | ErrorCode::RiskWarn
         | ErrorCode::RiskNotAssessed
+        | ErrorCode::AutoMergeStopped
+        | ErrorCode::AutoMergeEmergencyStopped
+        | ErrorCode::AutoMergeScanFailed
+        // M4 close: `full` not allowed on the instance (never a merge's).
+        | ErrorCode::AutoMergeFullNotAllowed
+        // M4 C14: the autofix's own outcomes (never a merge's).
+        | ErrorCode::AutofixCandidateInvalid
+        | ErrorCode::AutofixLandingRaced
+        | ErrorCode::AutofixFixerFailed
+        | ErrorCode::AutofixProposalOnly
+        | ErrorCode::AutofixPushDenied
         // M4 C1: a `.forge-ci.yml` content outcome (never a merge's).
         | ErrorCode::CiConfigInvalid
         // M4 C2: pipeline outcomes (never a merge's).
@@ -164,6 +177,8 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::JobImageNotAllowed
         | ErrorCode::JobWorkspaceTooLarge
         | ErrorCode::ServiceStartFailed
+        | ErrorCode::GpuUnavailable
+        | ErrorCode::ModelStoreUnverified
         | ErrorCode::JobIsolationUnsafe
         // M4 C8: the merge queue's own outcomes (its landing never runs
         // the merge job).
@@ -192,6 +207,18 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::DeployCommitNotAllowed
         | ErrorCode::DeploymentAbandoned
         | ErrorCode::DeployTargetNotAllowed
+        // M4 C12: pipeline schedules, never a merge's.
+        | ErrorCode::ScheduleOwnerNotAllowed
+        | ErrorCode::ScheduleLimitReached
+        | ErrorCode::ScheduleRateLimited
+        // Plan 17 P17-2: the forge/ai-eval check's codes (never a merge's).
+        | ErrorCode::BenchUnavailable
+        | ErrorCode::BaselineMissing
+        | ErrorCode::EvalRegression
+        | ErrorCode::CaseNotReproducing
+        | ErrorCode::EvalReportInvalid
+        // Plan 17 P17-3: the AI asset lint's (gstn, never a merge's).
+        | ErrorCode::AiAssetInvalid
         | ErrorCode::Unauthenticated
         | ErrorCode::InsufficientScope
         | ErrorCode::Forbidden
@@ -328,8 +355,23 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         // 2026-11-12: the history import is the operator CLI's and a push's.
         | ErrorCode::HistoryImportRefused
         | ErrorCode::HistoryImportRecordFailed
+        | ErrorCode::SshCommandRefused
+        | ErrorCode::SshProtocolV2Required
+        | ErrorCode::SshConnectionRefused
+        | ErrorCode::SshTransportFailed
+        // M4 C10: a revert's own outcomes, never a merge's.
+        | ErrorCode::RevertRefused
+        | ErrorCode::RevertConflict
         // M3 N1: the mail job's own code never reaches a merge.
-        | ErrorCode::SmtpUnavailable => false,
+        | ErrorCode::SmtpUnavailable
+        // Plan 16 A1: agent parts are verified by gstn (and, from A5/A7,
+        // the marketplace and forge/agent-lock), never by a merge run.
+        | ErrorCode::PartManifestInvalid
+        | ErrorCode::PartSignatureInvalid
+        | ErrorCode::SigningKeyUnavailable
+        | ErrorCode::PartCapabilityUndeclared
+        | ErrorCode::AgentLockMismatch
+        | ErrorCode::McpEndpointNotAllowed => false,
     }
 }
 

@@ -250,6 +250,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/auto-merge/allow-full-auto": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** The instance's merge.allow_full_auto ({"allowed": bool}): while not allowed, no project can choose full (FG-REVIEW-0032) and projects set to full merge only by a person (people only; an administrator's web session); audited */
+        put: operations["put_api_v1_admin_auto_merge_allow_full_auto"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/auto-merge/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume auto-merge on the instance (people only; an administrator, a token needs admin); audited */
+        post: operations["post_api_v1_admin_auto_merge_resume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/auto-merge/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Emergency stop of auto-merge on the whole instance (people only; an administrator, a token needs admin); audited */
+        post: operations["post_api_v1_admin_auto_merge_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/integrations": {
         parameters: {
             query?: never;
@@ -602,6 +653,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/groups/{id}/visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change (or preview) a group's visibility (group Owner, web session) */
+        patch: operations["patch_api_v1_groups_id_visibility"];
+        trace?: never;
+    };
     "/api/v1/integrations/{id}/act-as/claim": {
         parameters: {
             query?: never;
@@ -794,6 +862,24 @@ export interface paths {
         patch: operations["patch_api_v1_projects_id"];
         trace?: never;
     };
+    "/api/v1/projects/{id}/ai-assets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A project's ai_assets.enabled: whether the AI asset lint, the forge/risk rules ai_case_raw_data (stop) and ai_asset (warn) and asset releases apply (off by default), who changed it last and when */
+        get: operations["get_api_v1_projects_id_ai_assets"];
+        /** Turn a project's ai_assets.enabled on or off (people only; Maintainer and above in a web session, never an agent, a bot, a service account or the auto-merge principal); audited. Off stops the lint, the two rules and new releases only */
+        put: operations["put_api_v1_projects_id_ai_assets"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/approval-rules": {
         parameters: {
             query?: never;
@@ -824,6 +910,76 @@ export interface paths {
         post?: never;
         /** Delete an approval rule (people only; Maintainer) */
         delete: operations["delete_api_v1_projects_id_approval_rules_name"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/auto-merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A project's auto-merge: its merge.auto (off, reserve, conditional, full; a new project is full, projects older than auto-merge start off), the project's and the instance's emergency stop with who and when (as the repository browse API) */
+        get: operations["get_api_v1_projects_id_auto_merge"];
+        /** Change a project's merge.auto (people only; the Owner in a web session); audited */
+        put: operations["put_api_v1_projects_id_auto_merge"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/auto-merge/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume the project's auto-merge after an emergency stop (people only; Maintainer); audited */
+        post: operations["post_api_v1_projects_id_auto_merge_resume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/auto-merge/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Emergency stop of the project's auto-merge: nothing is added to the merge queue automatically and queued auto-merge entries wait; people still merge (people only; Maintainer); audited */
+        post: operations["post_api_v1_projects_id_auto_merge_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/autofix": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A project's deterministic autofix switch (off by default), who changed it last and when; a hint whether the caller may change it */
+        get: operations["get_api_v1_projects_id_autofix"];
+        /** Turn a project's deterministic autofix on or off (people only; Maintainer; the caller becomes the enabler the bot's pushes are decided with); audited */
+        put: operations["put_api_v1_projects_id_autofix"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -910,6 +1066,92 @@ export interface paths {
         get: operations["get_api_v1_projects_id_context_work_item"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/deploy/environments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A project's deployment environments (dev, stg, prod) with their approval rule, approval window, freeze windows (and whether one is in force now), automatic rollback and deployment, and their targets with the pinned host key fingerprint; never a key (project readers) */
+        get: operations["get_api_v1_projects_id_deploy_environments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/deploy/environments/{tier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Create or change a deployment environment ({"requires_approval", "auto_rollback", "approval_ttl_minutes"?, "auto_deploy_ref"?, "freeze_windows"?}): 201 created or 200 changed; prod always requires an approval and never rolls back or deploys by itself (400 FG-WEB-0006); audited (people only; Maintainer) */
+        put: operations["put_api_v1_projects_id_deploy_environments_tier"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/deploy/environments/{tier}/targets/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Register or change a deployment target ({"host", "port"?, "user", "host_key_type", "host_key", "script", "enabled"?}): the host key is pinned (StrictHostKeyChecking=yes against it alone) and only the named script runs on the host; 404 FG-REPO-0005 without the environment; audited (people only; administrators) */
+        put: operations["put_api_v1_projects_id_deploy_environments_tier_targets_name"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/deployments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A project's deployments, newest first (at most 100): environment, sha, status, who requested and approved, the previous version, error code and failed target (project readers) */
+        get: operations["get_api_v1_projects_id_deployments"];
+        put?: never;
+        /** Request a deployment ({"environment": "stg", "sha"}): 201 pending_approval (the environment requires an approval; always for prod) or queued; 409 FG-DEPLOY-0002 in a freeze window; 422 FG-DEPLOY-0011 unless a protected branch holds the commit (prod: and its push pipeline succeeded); 404 FG-REPO-0005 without the environment; 400 FG-WEB-0006 without an enabled target (Developer) */
+        post: operations["post_api_v1_projects_id_deployments"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/deployments/{deployment_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve a deployment waiting for one: 200 queued until approval_expires_at; 403 FG-DEPLOY-0009 for its requester or anyone behind the sha (merge request authors, pushers, the commit author and committer); a web session only (403 FG-AUTH-0002 for a token); 409 FG-DEPLOY-0010 when it is not waiting (people only; Maintainer) */
+        post: operations["post_api_v1_projects_id_deployments_deployment_id_approve"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1229,6 +1471,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/merge-requests/{iid}/auto-merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What auto-merge did with a merge request: the project's mode, the emergency stop in effect, and its last state (queued, waiting, held, stopped) with the stop class, a stable reason, the forge/risk rule or check behind it and FG-REVIEW-0026 / 0027 (null: none for its current head) (as the repository browse API) */
+        get: operations["get_api_v1_projects_id_merge_requests_iid_auto_merge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/merge-requests/{iid}/autofix": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the deterministic autofix did with a merge request: whether the project's autofix is on and its latest attempt (trigger, fixer, state, a stable reason, the paths behind a refusal or proposal, the bot's commit, FG-GIT-0037 / 0038, FG-CI-0031, FG-REVIEW-0031, FG-AUTH-0024) (null: none) (as the repository browse API) */
+        get: operations["get_api_v1_projects_id_merge_requests_iid_autofix"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/merge-requests/{iid}/close": {
         parameters: {
             query?: never;
@@ -1437,6 +1713,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/merge-requests/{iid}/revert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revert a merged merge request in one step: opens a merge request from the new branch revert/mr-<iid> (one revert commit on the target's tip) into the target. Decided as opening a merge request (Developer; a token needs api) and pushing the branch (a token needs write_repository; a protected revert/* refuses, FG-GIT-0008). 409 FG-REVIEW-0029 (not merged, branch exists, nothing to revert) or FG-REVIEW-0030 (the revert conflicts: nothing is opened) */
+        post: operations["post_api_v1_projects_id_merge_requests_iid_revert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/merge-requests/{iid}/status": {
         parameters: {
             query?: never;
@@ -1592,6 +1885,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/pipeline-schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A project's pipeline schedules (at most 20): branch, cron and UTC offset, active, owner (whose rights it runs with), next time, last run and its outcome (project readers) */
+        get: operations["get_api_v1_projects_id_pipeline_schedules"];
+        put?: never;
+        /** Create a pipeline schedule ({"description", "ref", "cron", "utc_offset_minutes", "active"?}): 201; the caller becomes its owner and it runs with the owner's rights at each run, never with secrets; 400 FG-WEB-0006 (param, reason) for a bad value; 409 FG-CI-0027 past 20 per project (people only; Maintainer) */
+        post: operations["post_api_v1_projects_id_pipeline_schedules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/pipeline-schedules/{schedule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace a pipeline schedule's settings (the same body): 200; the caller becomes its owner when the branch, rule or offset changes or after the owner was refused (a description or pause/resume edit keeps the owner); 404 FG-REPO-0005 without it (people only; Maintainer) */
+        put: operations["put_api_v1_projects_id_pipeline_schedules_schedule_id"];
+        post?: never;
+        /** Delete a pipeline schedule: 204; 404 FG-REPO-0005 without it (people only; Maintainer) */
+        delete: operations["delete_api_v1_projects_id_pipeline_schedules_schedule_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/pipelines": {
         parameters: {
             query?: never;
@@ -1706,6 +2035,23 @@ export interface paths {
         get: operations["get_api_v1_projects_id_pipelines_pipeline_id_jobs_job_id_log"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/pipelines/{pipeline_id}/jobs/{job_id}/play": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a `when: manual` job: 200 the pipeline (the job pending for a runner, a finished pipeline running again); 404 FG-REPO-0005 without the pipeline or job; 409 FG-CI-0003 operation=play when the job is not waiting for a person (not_manual), the pipeline is cancelled, invalid or error (pipeline_state), or a job it needs has not succeeded (needs_not_succeeded). Secrets reach it only as its pipeline allows (Developer) */
+        post: operations["post_api_v1_projects_id_pipelines_pipeline_id_jobs_job_id_play"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2588,6 +2934,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/user/ssh-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's SSH public keys and the SSH server's host and host key fingerprints */
+        get: operations["get_api_v1_user_ssh_keys"];
+        put?: never;
+        /** Add an SSH public key for the caller (web sessions only; Ed25519 / ECDSA) */
+        post: operations["post_api_v1_user_ssh_keys"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/ssh-keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete one of the caller's SSH keys */
+        delete: operations["delete_api_v1_user_ssh_keys_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/user/tokens": {
         parameters: {
             query?: never;
@@ -2706,6 +3087,16 @@ export interface components {
             /** @description Plain text / Markdown, 1 character to 60 KiB. */
             body: string;
         };
+        /** @description `POST /api/v1/user/ssh-keys`. */
+        AddSshKey: {
+            /**
+             * @description One public key line: `ssh-ed25519 AAAA… [comment]` (Ed25519 or
+             *     ECDSA P-256 / P-384 / P-521).
+             */
+            key: string;
+            /** @description 1..=100 characters; empty or absent = the key's comment. */
+            title?: string | null;
+        };
         /**
          * @description One user as the administration sees it (no e-mail or other personal
          *     identifiers: the read pool never has them).
@@ -2728,6 +3119,25 @@ export interface components {
             has_more: boolean;
             items: components["schemas"]["AdminUser"][];
             next_cursor: string | null;
+        };
+        /** @description A project's `ai_assets.enabled`. */
+        AiAssetsBody: {
+            /** @description UTC, RFC 3339 (`null`: never changed). */
+            changed_at: string | null;
+            /** Format: int64 */
+            changed_by: number | null;
+            /**
+             * @description On: the AI asset lint, `forge/risk`'s `ai_case_raw_data` (stop) and
+             *     `ai_asset` (warn) and asset releases apply. Off (the default): none.
+             */
+            enabled: boolean;
+            /** Format: int64 */
+            project_id: number;
+            viewer: components["schemas"]["AiAssetsViewerBody"];
+        };
+        /** @description What the caller could do now (a hint; the route decides again). */
+        AiAssetsViewerBody: {
+            can_change: boolean;
         };
         /** @description One annotation as stored. */
         AnnotationBody: {
@@ -2907,6 +3317,131 @@ export interface components {
         /** @description A list of artifacts. */
         ArtifactList: {
             artifacts: components["schemas"]["ArtifactBody"][];
+        };
+        /** @description A project's auto-merge. */
+        AutoMergeBody: {
+            /** @description The auto-merge principal acts in this mode (`conditional` / `full`). */
+            acts: boolean;
+            /**
+             * @description The instance's `merge.allow_full_auto` (M4 close): while `false`,
+             *     `full` cannot be chosen and a `full` project merges only by a person.
+             */
+            allow_full_auto: boolean;
+            instance_stop: null | components["schemas"]["AutoMergeStopBody"];
+            /**
+             * @description `off`, `reserve`, `conditional` or `full` (`full`: a new project's
+             *     default; projects older than auto-merge start `off`).
+             */
+            mode: string;
+            mode_at: string | null;
+            /** Format: int64 */
+            mode_by: number | null;
+            /** Format: int64 */
+            project_id: number;
+            project_stop: null | components["schemas"]["AutoMergeStopBody"];
+            viewer: components["schemas"]["AutoMergeViewerBody"];
+        };
+        /** @description The merge request's last auto-merge state. */
+        AutoMergeStateBody: {
+            /** @description UTC, RFC 3339: when it last changed / was last looked at. */
+            changed_at: string;
+            checked_at: string;
+            /**
+             * @description The stop class (`stopped` only): `program_breakage`, `data_loss`,
+             *     `leak`, `developer_pc`, `not_assessed`, `emergency_stop`.
+             */
+            class: string | null;
+            /** @description The forge/risk rule or the check behind it. */
+            detail: string | null;
+            /** @description `FG-REVIEW-0026` (a stop) or `FG-REVIEW-0027` (an emergency stop). */
+            error_code: string | null;
+            /** @description The head it was decided on. */
+            head_sha: string;
+            /**
+             * @description A stable word: `risk_stop`, `required_check_failed`,
+             *     `pipeline_failed`, `merge_queue_checks_failed`, `instance_stopped`,
+             *     `project_stopped`, `draft`, `risk_pending`, `approvals_missing`,
+             *     `protected_path`, `dequeued_by_person`, `queued`, … .
+             */
+            reason: string;
+            /** @description The request id of the decision (the log line of a stop). */
+            request_id: string;
+            /** @description `queued`, `waiting`, `held` or `stopped`. */
+            state: string;
+        };
+        /** @description Who turned an emergency stop on, and when. */
+        AutoMergeStopBody: {
+            /** @description UTC, RFC 3339. */
+            at: string;
+            /** Format: int64 */
+            by: number | null;
+        };
+        /** @description What the caller could do now (a hint; the routes decide again). */
+        AutoMergeViewerBody: {
+            can_change_mode: boolean;
+            can_stop: boolean;
+        };
+        /** @description The merge request's latest autofix attempt. */
+        AutofixAttemptBody: {
+            /** Format: int64 */
+            attempt_id: number;
+            /** @description The bot's commit on the source branch (`applied`). */
+            commit_sha: string | null;
+            /**
+             * @description `FG-GIT-0037`, `FG-GIT-0038`, `FG-CI-0031`, `FG-REVIEW-0031`,
+             *     `FG-AUTH-0024` (`null`: none).
+             */
+            error_code: string | null;
+            /** @description The target branch's fixer (`null` while queued). */
+            fixer: string | null;
+            /** @description The head it started from. */
+            head_sha: string;
+            paths: components["schemas"]["AutofixPathBody"][];
+            /**
+             * @description A stable word (`applied`, `no_change`, `outside_fixer_paths`,
+             *     `migration`, `denied`, `disabled`, `head_moved`, `job_failed`, …).
+             */
+            reason: string | null;
+            /** @description The request id of the decision (its log lines). */
+            request_id: string;
+            /**
+             * @description `queued`, `running`, `applied`, `no_change`, `refused`, `proposed`,
+             *     `failed`, `skipped` or `superseded`.
+             */
+            state: string;
+            /** @description `pipeline_failed` or `conflict`. */
+            trigger: string;
+            /** @description UTC, RFC 3339. */
+            updated_at: string;
+        };
+        /** @description A project's autofix switch. */
+        AutofixBody: {
+            /** @description UTC, RFC 3339. */
+            changed_at: string | null;
+            /**
+             * Format: int64
+             * @description Who changed it last: the enabler (`null`: never set, or the caller
+             *     is no Maintainer — only one who may change it sees who did).
+             */
+            changed_by: number | null;
+            /**
+             * @description Off by default (no project fixes itself until a Maintainer turns it
+             *     on).
+             */
+            enabled: boolean;
+            /** Format: int64 */
+            project_id: number;
+            viewer: components["schemas"]["AutofixViewerBody"];
+        };
+        /** @description One path behind a refusal or a proposal. */
+        AutofixPathBody: {
+            path: string;
+            /** @description `migration`, `binary`, `protected_path`, `outside_fixer_paths`, … . */
+            reason: string;
+        };
+        /** @description What the caller could do now (a hint; the route decides again). */
+        AutofixViewerBody: {
+            can_change: boolean;
         };
         /** @description `PUT /api/v1/projects/{id}/integration-bindings/{integration_id}`. */
         BindProject: {
@@ -3182,6 +3717,12 @@ export interface components {
              * @description Send it back with every call on this job.
              */
             attempt: number;
+            /**
+             * @description M4 C14 (ADR-0017 Amendment C14): the job is an autofix fixer: run
+             *     `autofix.fixers.<name>` of the definition at `sha`, then upload the
+             *     work tree as `autofix.bundle` (one transport commit on `sha`).
+             */
+            autofix: boolean;
             /**
              * @description sha256 of the `.forge-ci.yml` bytes the pipeline was planned from:
              *     the runner reads the job's script from that file at `sha` and
@@ -3644,6 +4185,7 @@ export interface components {
              *     reserved).
              */
             path: string;
+            visibility?: null | components["schemas"]["VisibilityName"];
         };
         /** @description `POST /api/v1/admin/integrations`. */
         CreateIntegration: {
@@ -3821,6 +4363,44 @@ export interface components {
              * @description Pass as `before` for the next (older) page; `null`: no more.
              */
             next_before: number | null;
+        };
+        /** @description A deployment. */
+        DeploymentBody: {
+            approval_expires_at?: string | null;
+            approved_at?: string | null;
+            /** Format: int64 */
+            approved_by?: number | null;
+            commit_author_email?: string | null;
+            commit_author_name?: string | null;
+            /**
+             * @description The commit as git read it at the request (shown to the approver;
+             *     `None` for an automatic request).
+             */
+            commit_subject?: string | null;
+            created_at: string;
+            environment: string;
+            error_code?: string | null;
+            failed_target?: string | null;
+            finished_at?: string | null;
+            /** Format: int64 */
+            id: number;
+            previous_sha?: string | null;
+            /**
+             * Format: int64
+             * @description `None`: the system (an automatic deployment).
+             */
+            requested_by?: number | null;
+            sha: string;
+            started_at?: string | null;
+            /**
+             * @description `pending_approval`, `queued`, `running`, `succeeded`, `failed`,
+             *     `rolled_back`, `rollback_failed`, `blocked`.
+             */
+            status: string;
+        };
+        /** @description `GET …/deployments`. */
+        DeploymentList: {
+            deployments: components["schemas"]["DeploymentBody"][];
         };
         /** @description The approvals given on the head and target now. */
         DevStatusApprovalsBody: {
@@ -4307,6 +4887,24 @@ export interface components {
             /** @description `tree`, `blob`, `symlink` or `submodule`. */
             type: string;
         };
+        /** @description An environment and its targets. */
+        EnvironmentBody: {
+            /** Format: int32 */
+            approval_ttl_minutes: number;
+            auto_deploy_ref?: string | null;
+            auto_rollback: boolean;
+            /** @description `<start>/<end>` in UTC. */
+            freeze_windows: string[];
+            frozen_now: boolean;
+            requires_approval: boolean;
+            targets: components["schemas"]["TargetBody"][];
+            tier: string;
+            updated_at: string;
+        };
+        /** @description `GET …/deploy/environments`. */
+        EnvironmentList: {
+            environments: components["schemas"]["EnvironmentBody"][];
+        };
         Error: {
             error_code: string;
             request_id: string;
@@ -4457,6 +5055,16 @@ export interface components {
             /** @description `PBI-<n>`. */
             ref: string;
         };
+        /** @description One freeze window `[starts_at, ends_at)`, timestamps with a time zone. */
+        FreezeWindow: {
+            ends_at: string;
+            starts_at: string;
+        };
+        /** @description The instance's `merge.allow_full_auto`. */
+        FullAutoBody: {
+            allow_full_auto: boolean;
+            changed: null | components["schemas"]["AutoMergeStopBody"];
+        };
         /** @description One grant: a namespace a service account reports on one project. */
         GrantBody: {
             /** @description `ci` or `kanflow`. */
@@ -4470,6 +5078,8 @@ export interface components {
             created_at: string;
             description: string;
             display_name: string;
+            /** @description What applies: the narrowest on the chain to the top level. */
+            effective_visibility: string;
             /** Format: int64 */
             id: number;
             /** @description The path's last segment. */
@@ -4481,10 +5091,22 @@ export interface components {
              * @description The parent group; `null` at the top level.
              */
             parent_id: number | null;
+            /**
+             * @description Shown only because the caller holds a role below it: its identity
+             *     (ids, parent, path, names, visibility, creation time) with an empty
+             *     description and no role; its members and other subgroups stay
+             *     hidden.
+             */
+            pass_through: boolean;
             /** @description The current full path (`group/sub`). */
             path: string;
-            /** @description The caller's effective role (`guest` … `owner`); `null` without one. */
+            /**
+             * @description The caller's effective role (`guest` … `owner`); `null` without
+             *     one. (This is the viewer's role of plan 15 MR 3.)
+             */
             role: string | null;
+            /** @description The group's own setting, `private` or `internal` (plan 15 MR 3). */
+            visibility: string;
         };
         /** @description A page of groups. */
         GroupPage: {
@@ -4496,6 +5118,20 @@ export interface components {
             items: components["schemas"]["ListedGroup"][];
             /** @description Pass as `cursor` for the next page; `null` on the last one. */
             next_cursor: string | null;
+        };
+        /**
+         * @description `PATCH /api/v1/groups/{id}/visibility` → the group as it is now and
+         *     what the change did (or, with `preview`, would do).
+         */
+        GroupVisibilityBody: {
+            /**
+             * Format: int64
+             * @description The live projects below whose effective visibility changes with it.
+             */
+            affected_projects: number;
+            /** @description Written (`false` for a preview or when nothing changed). */
+            changed: boolean;
+            group: components["schemas"]["GroupBody"];
         };
         /** @description The answer of a heartbeat. */
         HeartbeatAnswer: {
@@ -4536,6 +5172,10 @@ export interface components {
              * @description Pass as `before` for the next (older) page; `null`: no more.
              */
             next_before: number | null;
+        };
+        /** @description The instance's emergency stop. */
+        InstanceAutoMergeBody: {
+            stop: null | components["schemas"]["AutoMergeStopBody"];
         };
         /** @description The service account an integration acts as. */
         IntegrationAccountBody: {
@@ -4747,16 +5387,26 @@ export interface components {
             created_at: string;
             description: string;
             display_name: string;
+            /** @description What applies: the narrowest on the chain to the top level. */
+            effective_visibility: string;
             /** Format: int64 */
             id: number;
             /** @description The path's last segment. */
             name: string;
             /** Format: int64 */
             namespace_id: number;
+            /**
+             * @description Shown only because the caller holds a role below it: its identity
+             *     (ids, path, names, visibility, creation time) with an empty
+             *     description and no role.
+             */
+            pass_through: boolean;
             /** @description The current full path (`group/sub`). */
             path: string;
             /** @description The caller's effective role (`guest` … `owner`); `null` without one. */
             role: string | null;
+            /** @description The group's own setting, `private` or `internal` (plan 15 MR 3). */
+            visibility: string;
         };
         /** @description The answer of a log append. */
         LogAnswer: {
@@ -4886,6 +5536,32 @@ export interface components {
             /** @description The target branch without `refs/heads/`. */
             target_branch: string;
             viewer: components["schemas"]["QueueViewerBody"];
+        };
+        /** @description A merge request's auto-merge. */
+        MergeRequestAutoMergeBody: {
+            /** @description The auto-merge principal acts in this mode. */
+            acts: boolean;
+            /**
+             * @description The instance's `merge.allow_full_auto` (M4 close): while `false`, a
+             *     `full` project merges only by a person (the state is `held`,
+             *     `full_auto_not_allowed`).
+             */
+            allow_full_auto: boolean;
+            auto_merge: null | components["schemas"]["AutoMergeStateBody"];
+            /** Format: int64 */
+            iid: number;
+            /** @description The project's `merge.auto`. */
+            mode: string;
+            /** @description The emergency stop in effect: `instance`, `project` (`null`: none). */
+            stop: string | null;
+        };
+        /** @description A merge request's autofix. */
+        MergeRequestAutofixBody: {
+            attempt: null | components["schemas"]["AutofixAttemptBody"];
+            /** @description The project's autofix switch. */
+            enabled: boolean;
+            /** Format: int64 */
+            iid: number;
         };
         /** @description One merge request as the API shows it. */
         MergeRequestBody: {
@@ -5143,6 +5819,13 @@ export interface components {
              */
             tombstones: number;
         };
+        /** @description `POST …/deployments`. */
+        NewDeployment: {
+            /** @description `dev`, `stg` or `prod`. */
+            environment: string;
+            /** @description The full commit id (lowercase hex). */
+            sha: string;
+        };
         /** @description `POST …/pipelines`. */
         NewPipelineRun: {
             /** @description The branch: `main` or `refs/heads/main`. */
@@ -5245,6 +5928,11 @@ export interface components {
             /** Format: int64 */
             id: number;
             image: string;
+            /**
+             * @description `when: manual` in `.forge-ci.yml` (M4 C12): started by a person;
+             *     stays `true` after it was started.
+             */
+            manual: boolean;
             name: string;
             /** @description The jobs it waits for. */
             needs: string[];
@@ -5252,7 +5940,10 @@ export interface components {
             secrets: string[];
             stage: string;
             started_at: string | null;
-            /** @description `created`, `pending`, `running`, `succeeded`, `failed`, `canceled`. */
+            /**
+             * @description `created`, `pending`, `running`, `succeeded`, `failed`,
+             *     `canceled`, `manual` (waits for a person: `…/play`).
+             */
             status: string;
             tags: string[];
             /** Format: int32 */
@@ -5282,6 +5973,67 @@ export interface components {
             /** @description The stable reason (crates/forge-ci/README.md). */
             reason: string;
             subject: string | null;
+        };
+        /** @description A schedule. */
+        PipelineScheduleBody: {
+            active: boolean;
+            created_at: string;
+            cron: string;
+            description: string;
+            /** Format: int64 */
+            id: number;
+            last_error_code: string | null;
+            /**
+             * @description What its last run did: `created` (`last_pipeline_id`),
+             *     `no_definition`, `ref_missing`, `refused` (FG-CI-0026: the owner may
+             *     not run pipelines now: the schedule was stopped), `failed`
+             *     (`last_error_code`), `busy` (its previous pipeline was still
+             *     running), `capped` (the hourly cap, FG-CI-0028).
+             */
+            last_outcome: string | null;
+            /** Format: int64 */
+            last_pipeline_id: number | null;
+            /** @description The due time of its last run. */
+            last_run_at: string | null;
+            /** @description When it runs next (RFC 3339, UTC); `null` when inactive. */
+            next_run_at: string | null;
+            /**
+             * Format: int64
+             * @description The person whose rights it runs with (who created it or last changed
+             *     its branch, rule or offset).
+             */
+            owner_id: number;
+            /** Format: int64 */
+            project_id: number;
+            /** @description `refs/heads/…`. */
+            ref: string;
+            updated_at: string;
+            /** Format: int32 */
+            utc_offset_minutes: number;
+        };
+        /** @description `POST …/pipeline-schedules`, `PUT …/{schedule_id}`. */
+        PipelineScheduleInput: {
+            /** @description Default `true`; `false` never runs. */
+            active?: boolean | null;
+            /**
+             * @description Five-field cron (`minute hour day-of-month month day-of-week`), at
+             *     most once every 5 minutes.
+             */
+            cron: string;
+            /** @description What it is for (1..=255 bytes, one line). */
+            description: string;
+            /** @description The branch: `main` or `refs/heads/main`. */
+            ref: string;
+            /**
+             * Format: int32
+             * @description The fixed UTC offset the rule is read at, in minutes (540 = JST,
+             *     420 = WIB); a quarter hour within −720..=840.
+             */
+            utc_offset_minutes: number;
+        };
+        /** @description `GET …/pipeline-schedules`. */
+        PipelineScheduleList: {
+            schedules: components["schemas"]["PipelineScheduleBody"][];
         };
         /**
          * @description Where an inline discussion sits: a line of one side of one version's
@@ -5462,6 +6214,10 @@ export interface components {
              */
             queued: boolean;
         };
+        /** @description `PUT …/ai-assets`. */
+        PutAiAssets: {
+            enabled: boolean;
+        };
         /** @description `PUT …/approval-rules/{name}`. */
         PutApprovalRule: {
             /**
@@ -5489,6 +6245,15 @@ export interface components {
             target_pattern?: string | null;
             /** @description Usernames who may approve for the rule. */
             users?: string[];
+        };
+        /** @description `PUT …/auto-merge`. */
+        PutAutoMerge: {
+            /** @description `off`, `reserve`, `conditional` or `full`. */
+            mode: string;
+        };
+        /** @description `PUT …/autofix`. */
+        PutAutofix: {
+            enabled: boolean;
         };
         /** @description `PUT …/ci/variables/{name}`. */
         PutCiVariable: {
@@ -5529,6 +6294,31 @@ export interface components {
              *     date).
              */
             warn_until: string;
+        };
+        /** @description `PUT …/deploy/environments/{tier}`. */
+        PutEnvironment: {
+            /**
+             * Format: int32
+             * @description How long a request waits for an approval and an approval for the
+             *     worker (1..=1440, default 60).
+             */
+            approval_ttl_minutes?: number | null;
+            /**
+             * @description Deploy the newest succeeded push pipeline of this branch
+             *     (`refs/heads/...`; never for prod).
+             */
+            auto_deploy_ref?: string | null;
+            /** @description Roll every target back when a deployment fails (never for prod). */
+            auto_rollback: boolean;
+            /** @description No deployment is requested or run inside these (at most 50). */
+            freeze_windows?: components["schemas"]["FreezeWindow"][];
+            /** @description A Maintainer approves each deployment (always true for prod). */
+            requires_approval: boolean;
+        };
+        /** @description `PUT /api/v1/admin/auto-merge/allow-full-auto`. */
+        PutFullAuto: {
+            /** @description Whether projects may select `full` and whether `full` acts. */
+            allowed: boolean;
         };
         /**
          * @description `PUT …/merge-rule` (absent fields: off / 0, except
@@ -5592,6 +6382,26 @@ export interface components {
              *     a configuration or CODEOWNERS path).
              */
             reset_approvals_on_push: boolean;
+        };
+        /** @description `PUT …/targets/{name}`. */
+        PutTarget: {
+            /** @description Default true. */
+            enabled?: boolean | null;
+            /** @description A DNS name or an IPv4 address (lowercase). */
+            host: string;
+            /** @description The base64 public key (the last field of a known_hosts line). */
+            host_key: string;
+            /** @description `ssh-ed25519`, `ecdsa-sha2-nistp256|384|521`, `rsa-sha2-512|256`. */
+            host_key_type: string;
+            /**
+             * Format: int32
+             * @description Default 22.
+             */
+            port?: number | null;
+            /** @description The registered script name run on the host. */
+            script: string;
+            /** @description The login user on the host. */
+            user: string;
         };
         /** @description The batch being tested (ADR-0030 §3, §5). */
         QueueBatchBody: {
@@ -5903,6 +6713,23 @@ export interface components {
             /** @description `branch`, `tag` or `commit` (a full commit id was given). */
             type: string;
         };
+        /** @description The revert merge request as opened. */
+        RevertBody: {
+            /** @description The revert commit (the new branch's tip). */
+            commit_sha: string;
+            /**
+             * @description The merge request that reverts `reverted_iid` (source
+             *     `revert/mr-<iid>`, target the reverted one's target).
+             */
+            merge_request: components["schemas"]["MergeRequestBody"];
+            /** @description The target's tip it was built on. */
+            parent_sha: string;
+            /**
+             * Format: int64
+             * @description The merged merge request it reverts.
+             */
+            reverted_iid: number;
+        };
         /**
          * @description A role in a request.
          * @enum {string}
@@ -6058,6 +6885,15 @@ export interface components {
             revoked_sessions: number;
             /** Format: int64 */
             user_id: number;
+        };
+        /** @description `PATCH /api/v1/groups/{id}/visibility` (plan 15 MR 3). */
+        SetGroupVisibility: {
+            /**
+             * @description Decide and count without writing: what the screen shows before a
+             *     narrowing is confirmed (`affected_projects`).
+             */
+            preview?: boolean;
+            visibility: components["schemas"]["VisibilityName"];
         };
         /** @description `PUT …/push-mirror`. */
         SetPushMirror: {
@@ -6342,6 +7178,38 @@ export interface components {
             /** @description Newest first within a series (`v` / `spec-v`), series by name. */
             versions: components["schemas"]["SpecVersionBody"][];
         };
+        /** @description One key as the API shows it. */
+        SshKeyBody: {
+            algorithm: string;
+            /** @description UTC, RFC 3339. */
+            created_at: string;
+            /** @description `SHA256:…` (what `ssh-keygen -l -E sha256 -f <key>.pub` prints). */
+            fingerprint: string;
+            /** Format: int64 */
+            id: number;
+            last_used_at: string | null;
+            /** @description `<algorithm> <base64>` (no comment). */
+            public_key: string;
+            title: string;
+        };
+        /** @description The caller's keys and the SSH server's facts. */
+        SshKeyList: {
+            items: components["schemas"]["SshKeyBody"][];
+            ssh: null | components["schemas"]["SshServerBody"];
+        };
+        /**
+         * @description The SSH server as clients see it (`null` while `git.ssh.enabled` is
+         *     off).
+         */
+        SshServerBody: {
+            /** @description `host:port` of clone URLs: `ssh://git@<clone_host>/<path>.git`. */
+            clone_host: string;
+            /**
+             * @description The host key fingerprints (`SHA256:…`) to compare on the first
+             *     connection.
+             */
+            host_key_fingerprints: string[];
+        };
         /** @description `POST …/discussions`. */
         StartDiscussion: {
             /** @description The first note: plain text / Markdown, 1 character to 60 KiB. */
@@ -6469,6 +7337,14 @@ export interface components {
              */
             can_merge: boolean;
             /**
+             * @description M4 C10 (added within `schema_version` 1): `POST …/revert` would be
+             *     allowed — the merge request is merged and the caller may open a
+             *     merge request and push a branch (a protection of `revert/*`, and
+             *     whether the revert conflicts, are decided by the revert itself).
+             *     Always `false` when acting for a person.
+             */
+            can_revert: boolean;
+            /**
              * @description `POST …/unapprove` would be allowed (pair it with `approved_by_me`:
              *     there may be nothing to withdraw).
              */
@@ -6481,6 +7357,19 @@ export interface components {
              *     exists (`false`: `work_item_link_missing`).
              */
             linked: boolean;
+        };
+        /** @description A target (its pin by fingerprint; never a private key). */
+        TargetBody: {
+            enabled: boolean;
+            host: string;
+            host_key_fingerprint: string;
+            host_key_type: string;
+            name: string;
+            /** Format: int32 */
+            port: number;
+            script: string;
+            updated_at: string;
+            user: string;
         };
         /** @description One token as the API shows it (never the secret or its hash). */
         TokenBody: {
@@ -7474,6 +8363,97 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_api_v1_admin_auto_merge_allow_full_auto: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutFullAuto"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FullAutoBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_admin_auto_merge_resume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceAutoMergeBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_admin_auto_merge_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceAutoMergeBody"];
+                };
+            };
             /** @description Error: registered code, localized message, request id */
             default: {
                 headers: {
@@ -8533,6 +9513,41 @@ export interface operations {
             };
         };
     };
+    patch_api_v1_groups_id_visibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGroupVisibility"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupVisibilityBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     post_api_v1_integrations_id_act_as_claim: {
         parameters: {
             query?: never;
@@ -9082,6 +10097,72 @@ export interface operations {
             };
         };
     };
+    get_api_v1_projects_id_ai_assets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiAssetsBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_api_v1_projects_id_ai_assets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutAiAssets"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiAssetsBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     get_api_v1_projects_id_approval_rules: {
         parameters: {
             query?: never;
@@ -9167,6 +10248,200 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_auto_merge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMergeBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_api_v1_projects_id_auto_merge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutAutoMerge"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMergeBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_auto_merge_resume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMergeBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_auto_merge_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMergeBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_autofix: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutofixBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_api_v1_projects_id_autofix: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutAutofix"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutofixBody"];
+                };
             };
             /** @description Error: registered code, localized message, request id */
             default: {
@@ -9401,6 +10676,208 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContextWorkItemBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_deploy_environments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentList"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_api_v1_projects_id_deploy_environments_tier: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                tier: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutEnvironment"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_api_v1_projects_id_deploy_environments_tier_targets_name: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                name: string;
+                tier: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutTarget"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_deployments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentList"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_deployments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDeployment"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_deployments_deployment_id_approve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deployment_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */
@@ -10291,6 +11768,70 @@ export interface operations {
             };
         };
     };
+    get_api_v1_projects_id_merge_requests_iid_auto_merge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                iid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeRequestAutoMergeBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_merge_requests_iid_autofix: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                iid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeRequestAutofixBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     post_api_v1_projects_id_merge_requests_iid_close: {
         parameters: {
             query?: never;
@@ -10827,6 +12368,38 @@ export interface operations {
             };
         };
     };
+    post_api_v1_projects_id_merge_requests_iid_revert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                iid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevertBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     get_api_v1_projects_id_merge_requests_iid_status: {
         parameters: {
             query?: never;
@@ -11189,6 +12762,138 @@ export interface operations {
             };
         };
     };
+    get_api_v1_projects_id_pipeline_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineScheduleList"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_pipeline_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PipelineScheduleInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineScheduleBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_api_v1_projects_id_pipeline_schedules_schedule_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                schedule_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PipelineScheduleInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineScheduleBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_api_v1_projects_id_pipeline_schedules_schedule_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                schedule_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     get_api_v1_projects_id_pipelines: {
         parameters: {
             query?: {
@@ -11441,6 +13146,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobLogPage"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_pipelines_pipeline_id_jobs_job_id_play: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                job_id: number;
+                pipeline_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */
@@ -13385,6 +15123,97 @@ export interface operations {
             header?: never;
             path: {
                 public_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_user_ssh_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshKeyList"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_user_ssh_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddSshKey"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshKeyBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_api_v1_user_ssh_keys_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
             };
             cookie?: never;
         };

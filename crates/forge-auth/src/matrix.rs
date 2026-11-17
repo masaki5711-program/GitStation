@@ -12,8 +12,9 @@ use crate::model::{AdmissionAccount, MembershipChange, RefKind, RefUpdate, Role}
 // Turning rows into principals and resources is only needed by the tests.
 #[cfg(test)]
 use crate::model::{
-    AccountKind, Credential, MembershipScope, NamespaceView, Principal, ProjectView, RefProtection,
-    ResolvedVia, Resource, Scope, TombstoneRelease, TransferTarget, UnresolvedReason, Visibility,
+    AccountKind, Credential, GroupSight, MembershipScope, NamespaceView, Principal, ProjectView,
+    RefProtection, ResolvedVia, Resource, Scope, TombstoneRelease, TransferTarget,
+    UnresolvedReason, Visibility,
 };
 #[cfg(test)]
 use forge_core::UserId;
@@ -149,11 +150,22 @@ pub(crate) enum Actor {
     /// A service account acting for the person `ME` (M3 S2, ADR-0025):
     /// `matrix_rows_act_as.rs`.
     ActAs(crate::matrix_rows_act_as::Via),
+    /// A person through an SSH key (M4 C13, ADR-0033 §2,
+    /// `Principal::ssh_key`): `matrix_rows_ssh.rs`. A Developer, a
+    /// Reporter, and an administrator who is not a member (an SSH key
+    /// lends no administrator right).
+    SshKeyDeveloper,
+    SshKeyReporter,
+    SshKeyAdmin,
     /// A registered CI runner (M4 C0, ADR-0029): `matrix_rows_ci.rs`.
     Runner,
     /// A CI job of `matrix_rows_ci::JOB_PROJECT` pinned at
     /// `matrix_rows_ci::JOB_SHA`, its token in this state.
     Job(crate::model::JobTokenState),
+    /// The auto-merge principal (M4 C9): `matrix_rows_auto_merge.rs`.
+    AutoMerge,
+    /// The autofix bot (M4 C14): `matrix_rows_autofix.rs`.
+    Autofix,
 }
 
 /// The resource in a row; the caller's role on it comes from the actor.
@@ -197,6 +209,19 @@ pub(crate) enum Fixture {
         update: RefUpdate,
         protected: Option<Role>,
     },
+    /// A merge request of a private project as the auto-merge principal
+    /// reaches it (M4 C9): the project's mode and emergency stop, pending
+    /// deletion when `deleted`.
+    /// A merge request's source branch as the autofix bot reaches it
+    /// (M4 C14): one case of `matrix_rows_autofix::Case`.
+    Autofix(crate::matrix_rows_autofix::Case),
+    AutoMerge {
+        mode: forge_core::auto_merge::AutoMergeMode,
+        stop: Option<forge_core::auto_merge::StopScope>,
+        deleted: bool,
+        /// The instance's `merge.allow_full_auto` (M4 close).
+        full_allowed: bool,
+    },
     /// A branch update on a private project whose Maintainer-level
     /// protection forbids direct pushes (M3 R6).
     RefNoDirectPush {
@@ -220,7 +245,30 @@ pub(crate) enum Fixture {
     InternalRef,
     /// A branch fast-forward on a project pending deletion.
     DeletedRef,
+    /// A group whose chain is internal (every group before plan 15 MR 3).
     Group,
+    /// A group whose effective visibility is private (plan 15 MR 3: the
+    /// group itself or one above it — the loader folds the chain, so an
+    /// internal group below a private one is this fixture too); the
+    /// caller holds no role below it.
+    PrivateGroup,
+    /// The same, the caller holding a role strictly below it: the
+    /// pass-through view (plan 15 §3.2).
+    PrivateGroupPassThrough,
+    /// A private group's path resolved (plan 15 MR 3); `descendant` = the
+    /// caller holds a role below it.
+    ResolvedPrivateGroup {
+        descendant: bool,
+    },
+    /// A membership change on a private group (plan 15 MR 3).
+    PrivateGroupMember(MembershipChange),
+    /// Moving a private project to a private group where the caller has
+    /// `target` (plan 15 MR 3: a target seen no more than as a
+    /// pass-through is the hidden target's 404).
+    TransferPrivateTarget {
+        target: Option<Role>,
+        descendant: bool,
+    },
     OwnNamespace,
     ForeignNamespace,
     /// Another user's personal namespace whose owner is a service account
@@ -252,6 +300,9 @@ pub(crate) enum Fixture {
     },
     /// Moving a group to a group the caller cannot see.
     GroupTransferHiddenTarget,
+    /// Renaming a private group the caller holds the actor's role on
+    /// (plan 15 MR 3).
+    GroupTransferPrivateSource,
     /// Moving a group to the top level.
     GroupTransferToTopLevel,
     /// Moving a group into the caller's own personal namespace (never).
@@ -588,8 +639,13 @@ impl Actor {
                 token_of(AccountKind::ServiceAccount, false, &[Scope::ActAs]).as_agent(true)
             }
             Actor::ActAs(via) => via.principal(),
+            Actor::SshKeyDeveloper | Actor::SshKeyReporter | Actor::SshKeyAdmin => {
+                Principal::ssh_key(ME, AccountKind::Human)
+            }
             Actor::Runner => crate::matrix_rows_ci::runner(),
             Actor::Job(state) => crate::matrix_rows_ci::job(state),
+            Actor::AutoMerge => Principal::auto_merge(),
+            Actor::Autofix => Principal::autofix(),
             Actor::NonMember
             | Actor::Guest
             | Actor::Reporter
@@ -605,7 +661,9 @@ impl Actor {
             Actor::Guest | Actor::GuestTokenReadApi | Actor::ServiceAccountGuestTokenRead => {
                 Some(Role::Guest)
             }
-            Actor::Reporter | Actor::ServiceAccountReporterTokenApi => Some(Role::Reporter),
+            Actor::Reporter | Actor::ServiceAccountReporterTokenApi | Actor::SshKeyReporter => {
+                Some(Role::Reporter)
+            }
             Actor::Developer
             | Actor::DevTokenReadRepository
             | Actor::DevTokenWriteRepository
@@ -629,13 +687,14 @@ impl Actor {
             | Actor::ServiceAccountDisabledTokenReadApi
             | Actor::AgentTokenReadRepository
             | Actor::ServiceAccountTokenReadRepository
-            | Actor::BotTokenReadRepository => Some(Role::Developer),
+            | Actor::BotTokenReadRepository
+            | Actor::SshKeyDeveloper => Some(Role::Developer),
             Actor::ServiceAccountTokenActAs | Actor::ServiceAccountAgentTokenActAs => {
                 Some(Role::Reporter)
             }
             Actor::ActAs(via) => via.person,
             // No membership: the job arm decides on the token alone.
-            Actor::Runner | Actor::Job(_) => None,
+            Actor::Runner | Actor::Job(_) | Actor::AutoMerge | Actor::Autofix => None,
             Actor::Maintainer
             | Actor::AgentMaintainerTokenApi
             | Actor::MaintainerTokenApi
@@ -666,7 +725,8 @@ impl Actor {
             | Actor::AdminTokenMergeApproveAdmin
             | Actor::AdminTokenReadApiAdmin
             | Actor::ServiceAccountNonMemberTokenReadApi
-            | Actor::BotNonMemberTokenReadApi => None,
+            | Actor::BotNonMemberTokenReadApi
+            | Actor::SshKeyAdmin => None,
         }
     }
 
@@ -742,8 +802,13 @@ impl Actor {
             | Actor::ServiceAccountTokenReadRepository
             | Actor::BotTokenReadRepository
             | Actor::ActAs(_)
+            | Actor::SshKeyDeveloper
+            | Actor::SshKeyReporter
+            | Actor::SshKeyAdmin
             | Actor::Runner
-            | Actor::Job(_) => None,
+            | Actor::Job(_)
+            | Actor::AutoMerge
+            | Actor::Autofix => None,
         }
     }
 
@@ -779,11 +844,21 @@ impl Fixture {
         let transfer = |source, target| Resource::Transfer { source, target };
         let group_transfer = |target| Resource::GroupTransfer {
             source_role: role,
+            source_sight: GroupSight::INTERNAL,
             target,
         };
         let hidden = TransferTarget::Group {
             role: None,
             visible: false,
+            sight: GroupSight::ROLE_ONLY,
+        };
+        let private_group = GroupSight {
+            visibility: Visibility::Private,
+            descendant: false,
+        };
+        let pass_through = GroupSight {
+            descendant: true,
+            ..private_group
         };
         let branch_ff = |project| Resource::Ref {
             project,
@@ -825,6 +900,13 @@ impl Fixture {
                 other_project,
                 other_job,
             } => crate::matrix_rows_ci::job_self(other_project, other_job),
+            Fixture::AutoMerge {
+                mode,
+                stop,
+                deleted,
+                full_allowed,
+            } => crate::matrix_rows_auto_merge::target_resource(mode, stop, deleted, full_allowed),
+            Fixture::Autofix(case) => crate::matrix_rows_autofix::target_resource(case),
             Fixture::Ref {
                 kind,
                 update,
@@ -866,7 +948,48 @@ impl Fixture {
             },
             Fixture::InternalRef => branch_ff(internal),
             Fixture::DeletedRef => branch_ff(deleted),
-            Fixture::Group => Resource::Group { role },
+            Fixture::Group => Resource::Group {
+                role,
+                sight: GroupSight::INTERNAL,
+            },
+            Fixture::PrivateGroup => Resource::Group {
+                role,
+                sight: private_group,
+            },
+            Fixture::PrivateGroupPassThrough => Resource::Group {
+                role,
+                sight: pass_through,
+            },
+            Fixture::ResolvedPrivateGroup { descendant } => resolved(
+                ResolvedVia::Live,
+                NamespaceView::Group {
+                    role,
+                    sight: if descendant {
+                        pass_through
+                    } else {
+                        private_group
+                    },
+                },
+            ),
+            Fixture::PrivateGroupMember(change) => member(
+                MembershipScope::Group {
+                    role,
+                    sight: private_group,
+                },
+                change,
+            ),
+            Fixture::TransferPrivateTarget { target, descendant } => transfer(
+                private,
+                TransferTarget::Group {
+                    role: target,
+                    visible: true,
+                    sight: if descendant {
+                        pass_through
+                    } else {
+                        private_group
+                    },
+                },
+            ),
             Fixture::OwnNamespace => Resource::Namespace {
                 owner: ME,
                 owner_kind: actor.kind(),
@@ -891,6 +1014,7 @@ impl Fixture {
                 TransferTarget::Group {
                     role: target,
                     visible: true,
+                    sight: GroupSight::INTERNAL,
                 },
             ),
             Fixture::TransferHiddenTarget => transfer(private, hidden),
@@ -914,13 +1038,20 @@ impl Fixture {
                 TransferTarget::Group {
                     role: Some(Role::Owner),
                     visible: true,
+                    sight: GroupSight::INTERNAL,
                 },
             ),
             Fixture::GroupTransfer { target } => group_transfer(TransferTarget::Group {
                 role: target,
                 visible: true,
+                sight: GroupSight::INTERNAL,
             }),
             Fixture::GroupTransferHiddenTarget => group_transfer(hidden),
+            Fixture::GroupTransferPrivateSource => Resource::GroupTransfer {
+                source_role: role,
+                source_sight: private_group,
+                target: TransferTarget::CurrentParent { top_level: false },
+            },
             Fixture::GroupTransferToTopLevel => group_transfer(TransferTarget::TopLevel),
             Fixture::GroupTransferToNamespace => {
                 group_transfer(TransferTarget::PersonalNamespace {
@@ -967,9 +1098,18 @@ impl Fixture {
             Fixture::DeletedProjectMember(change) => {
                 member(MembershipScope::Project(deleted), change)
             }
-            Fixture::GroupMember(change) => member(MembershipScope::Group { role }, change),
+            Fixture::GroupMember(change) => member(
+                MembershipScope::Group {
+                    role,
+                    sight: GroupSight::INTERNAL,
+                },
+                change,
+            ),
             Fixture::GroupLastOwnerRemoval => Resource::Membership {
-                scope: MembershipScope::Group { role },
+                scope: MembershipScope::Group {
+                    role,
+                    sight: GroupSight::INTERNAL,
+                },
                 change: MembershipChange::Remove { from: Role::Owner },
                 removes_last_owner: true,
             },
@@ -987,7 +1127,10 @@ impl Fixture {
                 removes_last_owner: true,
             },
             Fixture::GroupLastOwnerDemotion => Resource::Membership {
-                scope: MembershipScope::Group { role },
+                scope: MembershipScope::Group {
+                    role,
+                    sight: GroupSight::INTERNAL,
+                },
                 change: MembershipChange::Change {
                     from: Role::Owner,
                     to: Role::Maintainer,
@@ -999,11 +1142,17 @@ impl Fixture {
                 MembershipChange::Missing { to },
             ),
             Fixture::GroupMissingMember(to) => member(
-                MembershipScope::Group { role },
+                MembershipScope::Group {
+                    role,
+                    sight: GroupSight::INTERNAL,
+                },
                 MembershipChange::Missing { to },
             ),
             Fixture::SubgroupLastDirectOwner(to) => member(
-                MembershipScope::Group { role },
+                MembershipScope::Group {
+                    role,
+                    sight: GroupSight::INTERNAL,
+                },
                 match to {
                     None => MembershipChange::Remove { from: Role::Owner },
                     Some(to) => MembershipChange::Change {
@@ -1075,7 +1224,13 @@ impl Fixture {
                 resolved(ResolvedVia::Live, NamespaceView::Project(deleted))
             }
             Fixture::MovedPrivate => resolved(ResolvedVia::Moved, NamespaceView::Project(private)),
-            Fixture::ResolvedGroup => resolved(ResolvedVia::Live, NamespaceView::Group { role }),
+            Fixture::ResolvedGroup => resolved(
+                ResolvedVia::Live,
+                NamespaceView::Group {
+                    role,
+                    sight: GroupSight::INTERNAL,
+                },
+            ),
             Fixture::ResolvedUser => resolved(ResolvedVia::Live, NamespaceView::User),
             Fixture::Absent => Resource::Unresolved(UnresolvedReason::Absent),
             Fixture::DeletedTombstone => Resource::Unresolved(UnresolvedReason::TombstoneDeleted),
@@ -1236,16 +1391,26 @@ pub(crate) static ROWS: std::sync::LazyLock<Vec<Row>> = std::sync::LazyLock::new
         crate::matrix_rows_webhooks::WEBHOOK_ROWS.as_slice(),
         crate::matrix_rows_ci_variables::CI_VARIABLE_ROWS,
         crate::matrix_rows_deploy::DEPLOY_ROWS,
+        crate::matrix_rows_ci_variables::SCHEDULE_ROWS,
+        crate::matrix_rows_ci_variables::PLAY_PROTECTED_ROWS,
         crate::matrix_rows_activity::ACTIVITY_ROWS,
+        crate::matrix_rows_group_visibility::GROUP_VISIBILITY_ROWS,
         crate::matrix_rows_mirror::MIRROR_ROWS.as_slice(),
         crate::matrix_rows_doc_lint::DOC_LINT_ROWS,
         crate::matrix_rows_pipelines::PIPELINE_ROWS.as_slice(),
         crate::matrix_rows_merge_queue::MERGE_QUEUE_ROWS.as_slice(),
+        crate::matrix_rows_revert::REVERT_ROWS,
+        crate::matrix_rows_auto_merge::AUTO_MERGE_ROWS.as_slice(),
+        crate::matrix_rows_ai_assets::AI_ASSETS_ROWS,
+        &crate::matrix_rows_auto_merge::generated_denies(),
+        crate::matrix_rows_autofix::AUTOFIX_ROWS.as_slice(),
+        &crate::matrix_rows_autofix::generated_denies(),
         crate::matrix_rows_ci_outputs::CI_OUTPUT_ROWS.as_slice(),
         crate::matrix_rows_spec_refs::SPEC_REF_ROWS,
         crate::matrix_rows_spec_refs::SPEC_READ_ROWS,
         crate::matrix_rows_spec_refs::CONTEXT_READ_ROWS,
         crate::matrix_rows_repo_copy::REPO_COPY_ROWS,
+        crate::matrix_rows_ssh::SSH_ROWS,
         crate::matrix_rows_ci::CI_ROWS,
         crate::matrix_rows_ci::RUNNER_ROWS.as_slice(),
         crate::matrix_rows_ci::JOB_ARTIFACT_ROWS.as_slice(),

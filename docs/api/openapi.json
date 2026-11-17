@@ -34,6 +34,27 @@
         ],
         "type": "object"
       },
+      "AddSshKey": {
+        "additionalProperties": false,
+        "description": "`POST /api/v1/user/ssh-keys`.",
+        "properties": {
+          "key": {
+            "description": "One public key line: `ssh-ed25519 AAAA… [comment]` (Ed25519 or\nECDSA P-256 / P-384 / P-521).",
+            "type": "string"
+          },
+          "title": {
+            "description": "1..=100 characters; empty or absent = the key's comment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
       "AdminUser": {
         "additionalProperties": false,
         "description": "One user as the administration sees it (no e-mail or other personal\nidentifiers: the read pool never has them).",
@@ -100,6 +121,60 @@
           "items",
           "next_cursor",
           "has_more"
+        ],
+        "type": "object"
+      },
+      "AiAssetsBody": {
+        "additionalProperties": false,
+        "description": "A project's `ai_assets.enabled`.",
+        "properties": {
+          "changed_at": {
+            "description": "UTC, RFC 3339 (`null`: never changed).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changed_by": {
+            "format": "int64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "On: the AI asset lint, `forge/risk`'s `ai_case_raw_data` (stop) and\n`ai_asset` (warn) and asset releases apply. Off (the default): none.",
+            "type": "boolean"
+          },
+          "project_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "viewer": {
+            "$ref": "#/components/schemas/AiAssetsViewerBody"
+          }
+        },
+        "required": [
+          "project_id",
+          "enabled",
+          "changed_by",
+          "changed_at",
+          "viewer"
+        ],
+        "type": "object"
+      },
+      "AiAssetsViewerBody": {
+        "additionalProperties": false,
+        "description": "What the caller could do now (a hint; the route decides again).",
+        "properties": {
+          "can_change": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "can_change"
         ],
         "type": "object"
       },
@@ -601,6 +676,334 @@
         },
         "required": [
           "artifacts"
+        ],
+        "type": "object"
+      },
+      "AutoMergeBody": {
+        "additionalProperties": false,
+        "description": "A project's auto-merge.",
+        "properties": {
+          "acts": {
+            "description": "The auto-merge principal acts in this mode (`conditional` / `full`).",
+            "type": "boolean"
+          },
+          "allow_full_auto": {
+            "description": "The instance's `merge.allow_full_auto` (M4 close): while `false`,\n`full` cannot be chosen and a `full` project merges only by a person.",
+            "type": "boolean"
+          },
+          "instance_stop": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AutoMergeStopBody",
+                "description": "The instance's emergency stop (`null`: off)."
+              }
+            ]
+          },
+          "mode": {
+            "description": "`off`, `reserve`, `conditional` or `full` (`full`: a new project's\ndefault; projects older than auto-merge start `off`).",
+            "type": "string"
+          },
+          "mode_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode_by": {
+            "format": "int64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "project_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project_stop": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AutoMergeStopBody",
+                "description": "The project's emergency stop (`null`: off)."
+              }
+            ]
+          },
+          "viewer": {
+            "$ref": "#/components/schemas/AutoMergeViewerBody"
+          }
+        },
+        "required": [
+          "project_id",
+          "mode",
+          "acts",
+          "allow_full_auto",
+          "mode_by",
+          "mode_at",
+          "project_stop",
+          "instance_stop",
+          "viewer"
+        ],
+        "type": "object"
+      },
+      "AutoMergeStateBody": {
+        "additionalProperties": false,
+        "description": "The merge request's last auto-merge state.",
+        "properties": {
+          "changed_at": {
+            "description": "UTC, RFC 3339: when it last changed / was last looked at.",
+            "type": "string"
+          },
+          "checked_at": {
+            "type": "string"
+          },
+          "class": {
+            "description": "The stop class (`stopped` only): `program_breakage`, `data_loss`,\n`leak`, `developer_pc`, `not_assessed`, `emergency_stop`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "The forge/risk rule or the check behind it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_code": {
+            "description": "`FG-REVIEW-0026` (a stop) or `FG-REVIEW-0027` (an emergency stop).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "head_sha": {
+            "description": "The head it was decided on.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "A stable word: `risk_stop`, `required_check_failed`,\n`pipeline_failed`, `merge_queue_checks_failed`, `instance_stopped`,\n`project_stopped`, `draft`, `risk_pending`, `approvals_missing`,\n`protected_path`, `dequeued_by_person`, `queued`, … .",
+            "type": "string"
+          },
+          "request_id": {
+            "description": "The request id of the decision (the log line of a stop).",
+            "type": "string"
+          },
+          "state": {
+            "description": "`queued`, `waiting`, `held` or `stopped`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "class",
+          "reason",
+          "detail",
+          "error_code",
+          "head_sha",
+          "request_id",
+          "changed_at",
+          "checked_at"
+        ],
+        "type": "object"
+      },
+      "AutoMergeStopBody": {
+        "additionalProperties": false,
+        "description": "Who turned an emergency stop on, and when.",
+        "properties": {
+          "at": {
+            "description": "UTC, RFC 3339.",
+            "type": "string"
+          },
+          "by": {
+            "format": "int64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "by",
+          "at"
+        ],
+        "type": "object"
+      },
+      "AutoMergeViewerBody": {
+        "additionalProperties": false,
+        "description": "What the caller could do now (a hint; the routes decide again).",
+        "properties": {
+          "can_change_mode": {
+            "type": "boolean"
+          },
+          "can_stop": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "can_change_mode",
+          "can_stop"
+        ],
+        "type": "object"
+      },
+      "AutofixAttemptBody": {
+        "additionalProperties": false,
+        "description": "The merge request's latest autofix attempt.",
+        "properties": {
+          "attempt_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "commit_sha": {
+            "description": "The bot's commit on the source branch (`applied`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_code": {
+            "description": "`FG-GIT-0037`, `FG-GIT-0038`, `FG-CI-0031`, `FG-REVIEW-0031`,\n`FG-AUTH-0024` (`null`: none).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fixer": {
+            "description": "The target branch's fixer (`null` while queued).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "head_sha": {
+            "description": "The head it started from.",
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "$ref": "#/components/schemas/AutofixPathBody"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "A stable word (`applied`, `no_change`, `outside_fixer_paths`,\n`migration`, `denied`, `disabled`, `head_moved`, `job_failed`, …).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_id": {
+            "description": "The request id of the decision (its log lines).",
+            "type": "string"
+          },
+          "state": {
+            "description": "`queued`, `running`, `applied`, `no_change`, `refused`, `proposed`,\n`failed`, `skipped` or `superseded`.",
+            "type": "string"
+          },
+          "trigger": {
+            "description": "`pipeline_failed` or `conflict`.",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "UTC, RFC 3339.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "trigger",
+          "fixer",
+          "state",
+          "reason",
+          "paths",
+          "commit_sha",
+          "error_code",
+          "head_sha",
+          "request_id",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AutofixBody": {
+        "additionalProperties": false,
+        "description": "A project's autofix switch.",
+        "properties": {
+          "changed_at": {
+            "description": "UTC, RFC 3339.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changed_by": {
+            "description": "Who changed it last: the enabler (`null`: never set, or the caller\nis no Maintainer — only one who may change it sees who did).",
+            "format": "int64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "Off by default (no project fixes itself until a Maintainer turns it\non).",
+            "type": "boolean"
+          },
+          "project_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "viewer": {
+            "$ref": "#/components/schemas/AutofixViewerBody"
+          }
+        },
+        "required": [
+          "project_id",
+          "enabled",
+          "changed_by",
+          "changed_at",
+          "viewer"
+        ],
+        "type": "object"
+      },
+      "AutofixPathBody": {
+        "additionalProperties": false,
+        "description": "One path behind a refusal or a proposal.",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "`migration`, `binary`, `protected_path`, `outside_fixer_paths`, … .",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "AutofixViewerBody": {
+        "additionalProperties": false,
+        "description": "What the caller could do now (a hint; the route decides again).",
+        "properties": {
+          "can_change": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "can_change"
         ],
         "type": "object"
       },
@@ -1358,6 +1761,10 @@
             "format": "int32",
             "type": "integer"
           },
+          "autofix": {
+            "description": "M4 C14 (ADR-0017 Amendment C14): the job is an autofix fixer: run\n`autofix.fixers.<name>` of the definition at `sha`, then upload the\nwork tree as `autofix.bundle` (one transport commit on `sha`).",
+            "type": "boolean"
+          },
           "definition_hash": {
             "description": "sha256 of the `.forge-ci.yml` bytes the pipeline was planned from:\nthe runner reads the job's script from that file at `sha` and\nrefuses other bytes.",
             "type": [
@@ -1456,7 +1863,8 @@
           "secrets",
           "lease_until",
           "job_token",
-          "job_token_expires_at"
+          "job_token_expires_at",
+          "autofix"
         ],
         "type": "object"
       },
@@ -2677,6 +3085,17 @@
           "path": {
             "description": "The path segment (ADR-0015 rules; a top-level name must not be\nreserved).",
             "type": "string"
+          },
+          "visibility": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VisibilityName",
+                "description": "`private` (the default: widened when it should be shown, plan 15\n§6) or `internal`; `internal` below a private group is\n`FG-REPO-0033`."
+              }
+            ]
           }
         },
         "required": [
@@ -5104,6 +5523,31 @@
         ],
         "type": "object"
       },
+      "FullAutoBody": {
+        "additionalProperties": false,
+        "description": "The instance's `merge.allow_full_auto`.",
+        "properties": {
+          "allow_full_auto": {
+            "type": "boolean"
+          },
+          "changed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AutoMergeStopBody",
+                "description": "Who changed it last, and when (`null`: never changed)."
+              }
+            ]
+          }
+        },
+        "required": [
+          "allow_full_auto",
+          "changed"
+        ],
+        "type": "object"
+      },
       "GrantBody": {
         "additionalProperties": false,
         "description": "One grant: a namespace a service account reports on one project.",
@@ -5138,6 +5582,10 @@
           "display_name": {
             "type": "string"
           },
+          "effective_visibility": {
+            "description": "What applies: the narrowest on the chain to the top level.",
+            "type": "string"
+          },
           "id": {
             "format": "int64",
             "minimum": 1,
@@ -5161,16 +5609,24 @@
               "null"
             ]
           },
+          "pass_through": {
+            "description": "Shown only because the caller holds a role below it: its identity\n(ids, parent, path, names, visibility, creation time) with an empty\ndescription and no role; its members and other subgroups stay\nhidden.",
+            "type": "boolean"
+          },
           "path": {
             "description": "The current full path (`group/sub`).",
             "type": "string"
           },
           "role": {
-            "description": "The caller's effective role (`guest` … `owner`); `null` without one.",
+            "description": "The caller's effective role (`guest` … `owner`); `null` without\none. (This is the viewer's role of plan 15 MR 3.)",
             "type": [
               "string",
               "null"
             ]
+          },
+          "visibility": {
+            "description": "The group's own setting, `private` or `internal` (plan 15 MR 3).",
+            "type": "string"
           }
         },
         "required": [
@@ -5182,7 +5638,10 @@
           "display_name",
           "description",
           "created_at",
-          "role"
+          "role",
+          "visibility",
+          "effective_visibility",
+          "pass_through"
         ],
         "type": "object"
       },
@@ -5212,6 +5671,31 @@
           "items",
           "next_cursor",
           "has_more"
+        ],
+        "type": "object"
+      },
+      "GroupVisibilityBody": {
+        "additionalProperties": false,
+        "description": "`PATCH /api/v1/groups/{id}/visibility` → the group as it is now and\nwhat the change did (or, with `preview`, would do).",
+        "properties": {
+          "affected_projects": {
+            "description": "The live projects below whose effective visibility changes with it.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "changed": {
+            "description": "Written (`false` for a preview or when nothing changed).",
+            "type": "boolean"
+          },
+          "group": {
+            "$ref": "#/components/schemas/GroupBody"
+          }
+        },
+        "required": [
+          "group",
+          "changed",
+          "affected_projects"
         ],
         "type": "object"
       },
@@ -5332,6 +5816,26 @@
         "required": [
           "items",
           "next_before"
+        ],
+        "type": "object"
+      },
+      "InstanceAutoMergeBody": {
+        "additionalProperties": false,
+        "description": "The instance's emergency stop.",
+        "properties": {
+          "stop": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AutoMergeStopBody"
+              }
+            ]
+          }
+        },
+        "required": [
+          "stop"
         ],
         "type": "object"
       },
@@ -5847,6 +6351,10 @@
           "display_name": {
             "type": "string"
           },
+          "effective_visibility": {
+            "description": "What applies: the narrowest on the chain to the top level.",
+            "type": "string"
+          },
           "id": {
             "format": "int64",
             "minimum": 1,
@@ -5861,6 +6369,10 @@
             "minimum": 1,
             "type": "integer"
           },
+          "pass_through": {
+            "description": "Shown only because the caller holds a role below it: its identity\n(ids, path, names, visibility, creation time) with an empty\ndescription and no role.",
+            "type": "boolean"
+          },
           "path": {
             "description": "The current full path (`group/sub`).",
             "type": "string"
@@ -5871,6 +6383,10 @@
               "string",
               "null"
             ]
+          },
+          "visibility": {
+            "description": "The group's own setting, `private` or `internal` (plan 15 MR 3).",
+            "type": "string"
           }
         },
         "required": [
@@ -5881,7 +6397,10 @@
           "display_name",
           "description",
           "created_at",
-          "role"
+          "role",
+          "visibility",
+          "effective_visibility",
+          "pass_through"
         ],
         "type": "object"
       },
@@ -6227,6 +6746,86 @@
           "entries",
           "recent",
           "viewer"
+        ],
+        "type": "object"
+      },
+      "MergeRequestAutoMergeBody": {
+        "additionalProperties": false,
+        "description": "A merge request's auto-merge.",
+        "properties": {
+          "acts": {
+            "description": "The auto-merge principal acts in this mode.",
+            "type": "boolean"
+          },
+          "allow_full_auto": {
+            "description": "The instance's `merge.allow_full_auto` (M4 close): while `false`, a\n`full` project merges only by a person (the state is `held`,\n`full_auto_not_allowed`).",
+            "type": "boolean"
+          },
+          "auto_merge": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AutoMergeStateBody"
+              }
+            ]
+          },
+          "iid": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "description": "The project's `merge.auto`.",
+            "type": "string"
+          },
+          "stop": {
+            "description": "The emergency stop in effect: `instance`, `project` (`null`: none).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "iid",
+          "mode",
+          "acts",
+          "allow_full_auto",
+          "stop",
+          "auto_merge"
+        ],
+        "type": "object"
+      },
+      "MergeRequestAutofixBody": {
+        "additionalProperties": false,
+        "description": "A merge request's autofix.",
+        "properties": {
+          "attempt": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AutofixAttemptBody"
+              }
+            ]
+          },
+          "enabled": {
+            "description": "The project's autofix switch.",
+            "type": "boolean"
+          },
+          "iid": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "iid",
+          "enabled",
+          "attempt"
         ],
         "type": "object"
       },
@@ -7113,6 +7712,10 @@
           "image": {
             "type": "string"
           },
+          "manual": {
+            "description": "`when: manual` in `.forge-ci.yml` (M4 C12): started by a person;\nstays `true` after it was started.",
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           },
@@ -7140,7 +7743,7 @@
             ]
           },
           "status": {
-            "description": "`created`, `pending`, `running`, `succeeded`, `failed`, `canceled`.",
+            "description": "`created`, `pending`, `running`, `succeeded`, `failed`,\n`canceled`, `manual` (waits for a person: `…/play`).",
             "type": "string"
           },
           "tags": {
@@ -7170,6 +7773,7 @@
           "tags",
           "secrets",
           "status",
+          "manual",
           "attempt",
           "error_code",
           "created_at",
@@ -7228,6 +7832,157 @@
           "line",
           "reason",
           "subject"
+        ],
+        "type": "object"
+      },
+      "PipelineScheduleBody": {
+        "additionalProperties": false,
+        "description": "A schedule.",
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "last_error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_outcome": {
+            "description": "What its last run did: `created` (`last_pipeline_id`),\n`no_definition`, `ref_missing`, `refused` (FG-CI-0026: the owner may\nnot run pipelines now: the schedule was stopped), `failed`\n(`last_error_code`), `busy` (its previous pipeline was still\nrunning), `capped` (the hourly cap, FG-CI-0028).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_pipeline_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_run_at": {
+            "description": "The due time of its last run.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_run_at": {
+            "description": "When it runs next (RFC 3339, UTC); `null` when inactive.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_id": {
+            "description": "The person whose rights it runs with (who created it or last changed\nits branch, rule or offset).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "ref": {
+            "description": "`refs/heads/…`.",
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "utc_offset_minutes": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "description",
+          "ref",
+          "cron",
+          "utc_offset_minutes",
+          "active",
+          "owner_id",
+          "next_run_at",
+          "last_run_at",
+          "last_outcome",
+          "last_pipeline_id",
+          "last_error_code",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "PipelineScheduleInput": {
+        "additionalProperties": false,
+        "description": "`POST …/pipeline-schedules`, `PUT …/{schedule_id}`.",
+        "properties": {
+          "active": {
+            "description": "Default `true`; `false` never runs.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "cron": {
+            "description": "Five-field cron (`minute hour day-of-month month day-of-week`), at\nmost once every 5 minutes.",
+            "type": "string"
+          },
+          "description": {
+            "description": "What it is for (1..=255 bytes, one line).",
+            "type": "string"
+          },
+          "ref": {
+            "description": "The branch: `main` or `refs/heads/main`.",
+            "type": "string"
+          },
+          "utc_offset_minutes": {
+            "description": "The fixed UTC offset the rule is read at, in minutes (540 = JST,\n420 = WIB); a quarter hour within −720..=840.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "description",
+          "ref",
+          "cron",
+          "utc_offset_minutes"
+        ],
+        "type": "object"
+      },
+      "PipelineScheduleList": {
+        "additionalProperties": false,
+        "description": "`GET …/pipeline-schedules`.",
+        "properties": {
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineScheduleBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "schedules"
         ],
         "type": "object"
       },
@@ -7669,6 +8424,19 @@
         ],
         "type": "object"
       },
+      "PutAiAssets": {
+        "additionalProperties": false,
+        "description": "`PUT …/ai-assets`.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "PutApprovalRule": {
         "additionalProperties": false,
         "description": "`PUT …/approval-rules/{name}`.",
@@ -7710,6 +8478,33 @@
         "required": [
           "required_approvals",
           "expected_updated_at"
+        ],
+        "type": "object"
+      },
+      "PutAutoMerge": {
+        "additionalProperties": false,
+        "description": "`PUT …/auto-merge`.",
+        "properties": {
+          "mode": {
+            "description": "`off`, `reserve`, `conditional` or `full`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
+      "PutAutofix": {
+        "additionalProperties": false,
+        "description": "`PUT …/autofix`.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
         ],
         "type": "object"
       },
@@ -7816,6 +8611,20 @@
         "required": [
           "requires_approval",
           "auto_rollback"
+        ],
+        "type": "object"
+      },
+      "PutFullAuto": {
+        "additionalProperties": false,
+        "description": "`PUT /api/v1/admin/auto-merge/allow-full-auto`.",
+        "properties": {
+          "allowed": {
+            "description": "Whether projects may select `full` and whether `full` acts.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
         ],
         "type": "object"
       },
@@ -8824,6 +9633,37 @@
         ],
         "type": "object"
       },
+      "RevertBody": {
+        "additionalProperties": false,
+        "description": "The revert merge request as opened.",
+        "properties": {
+          "commit_sha": {
+            "description": "The revert commit (the new branch's tip).",
+            "type": "string"
+          },
+          "merge_request": {
+            "$ref": "#/components/schemas/MergeRequestBody",
+            "description": "The merge request that reverts `reverted_iid` (source\n`revert/mr-<iid>`, target the reverted one's target)."
+          },
+          "parent_sha": {
+            "description": "The target's tip it was built on.",
+            "type": "string"
+          },
+          "reverted_iid": {
+            "description": "The merged merge request it reverts.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "merge_request",
+          "reverted_iid",
+          "commit_sha",
+          "parent_sha"
+        ],
+        "type": "object"
+      },
       "RoleName": {
         "description": "A role in a request.",
         "enum": [
@@ -9302,6 +10142,23 @@
         "required": [
           "user_id",
           "revoked_sessions"
+        ],
+        "type": "object"
+      },
+      "SetGroupVisibility": {
+        "additionalProperties": false,
+        "description": "`PATCH /api/v1/groups/{id}/visibility` (plan 15 MR 3).",
+        "properties": {
+          "preview": {
+            "description": "Decide and count without writing: what the screen shows before a\nnarrowing is confirmed (`affected_projects`).",
+            "type": "boolean"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/VisibilityName"
+          }
+        },
+        "required": [
+          "visibility"
         ],
         "type": "object"
       },
@@ -10127,6 +10984,100 @@
         ],
         "type": "object"
       },
+      "SshKeyBody": {
+        "additionalProperties": false,
+        "description": "One key as the API shows it.",
+        "properties": {
+          "algorithm": {
+            "type": "string"
+          },
+          "created_at": {
+            "description": "UTC, RFC 3339.",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "`SHA256:…` (what `ssh-keygen -l -E sha256 -f <key>.pub` prints).",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_key": {
+            "description": "`<algorithm> <base64>` (no comment).",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "algorithm",
+          "fingerprint",
+          "public_key",
+          "created_at",
+          "last_used_at"
+        ],
+        "type": "object"
+      },
+      "SshKeyList": {
+        "additionalProperties": false,
+        "description": "The caller's keys and the SSH server's facts.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SshKeyBody"
+            },
+            "type": "array"
+          },
+          "ssh": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SshServerBody"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "ssh"
+        ],
+        "type": "object"
+      },
+      "SshServerBody": {
+        "additionalProperties": false,
+        "description": "The SSH server as clients see it (`null` while `git.ssh.enabled` is\noff).",
+        "properties": {
+          "clone_host": {
+            "description": "`host:port` of clone URLs: `ssh://git@<clone_host>/<path>.git`.",
+            "type": "string"
+          },
+          "host_key_fingerprints": {
+            "description": "The host key fingerprints (`SHA256:…`) to compare on the first\nconnection.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "clone_host",
+          "host_key_fingerprints"
+        ],
+        "type": "object"
+      },
       "StartDiscussion": {
         "additionalProperties": false,
         "description": "`POST …/discussions`.",
@@ -10459,6 +11410,10 @@
             "description": "`POST …/merge` would be allowed (the target's minimum push role;\nwhether the merge request may merge now is `mergeable`).",
             "type": "boolean"
           },
+          "can_revert": {
+            "description": "M4 C10 (added within `schema_version` 1): `POST …/revert` would be\nallowed — the merge request is merged and the caller may open a\nmerge request and push a branch (a protection of `revert/*`, and\nwhether the revert conflicts, are decided by the revert itself).\nAlways `false` when acting for a person.",
+            "type": "boolean"
+          },
           "can_unapprove": {
             "description": "`POST …/unapprove` would be allowed (pair it with `approved_by_me`:\nthere may be nothing to withdraw).",
             "type": "boolean"
@@ -10469,7 +11424,8 @@
           "can_unapprove",
           "can_merge",
           "can_mark_ready",
-          "approved_by_me"
+          "approved_by_me",
+          "can_revert"
         ],
         "type": "object"
       },
@@ -12459,6 +13415,104 @@
         "x-forge-action": "WebShell"
       }
     },
+    "/api/v1/admin/auto-merge/allow-full-auto": {
+      "put": {
+        "operationId": "put_api_v1_admin_auto_merge_allow_full_auto",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutFullAuto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FullAutoBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "The instance's merge.allow_full_auto ({\"allowed\": bool}): while not allowed, no project can choose full (FG-REVIEW-0032) and projects set to full merge only by a person (people only; an administrator's web session); audited",
+        "x-forge-action": "AutoMergeFullAutoManage",
+        "x-forge-max-body-bytes": 256
+      }
+    },
+    "/api/v1/admin/auto-merge/resume": {
+      "post": {
+        "operationId": "post_api_v1_admin_auto_merge_resume",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceAutoMergeBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Resume auto-merge on the instance (people only; an administrator, a token needs admin); audited",
+        "x-forge-action": "AutoMergeInstanceStopToggle"
+      }
+    },
+    "/api/v1/admin/auto-merge/stop": {
+      "post": {
+        "operationId": "post_api_v1_admin_auto_merge_stop",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceAutoMergeBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Emergency stop of auto-merge on the whole instance (people only; an administrator, a token needs admin); audited",
+        "x-forge-action": "AutoMergeInstanceStopToggle"
+      }
+    },
     "/api/v1/admin/integrations": {
       "get": {
         "operationId": "get_api_v1_admin_integrations",
@@ -13918,6 +14972,58 @@
         "x-forge-max-body-bytes": 4096
       }
     },
+    "/api/v1/groups/{id}/visibility": {
+      "patch": {
+        "operationId": "patch_api_v1_groups_id_visibility",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetGroupVisibility"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupVisibilityBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Change (or preview) a group's visibility (group Owner, web session)",
+        "x-forge-action": "GroupVisibilityChange",
+        "x-forge-max-body-bytes": 16384
+      }
+    },
     "/api/v1/integrations/{id}/act-as/claim": {
       "post": {
         "operationId": "post_api_v1_integrations_id_act_as_claim",
@@ -14748,6 +15854,97 @@
         "x-forge-max-body-bytes": 16384
       }
     },
+    "/api/v1/projects/{id}/ai-assets": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_ai_assets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiAssetsBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A project's ai_assets.enabled: whether the AI asset lint, the forge/risk rules ai_case_raw_data (stop) and ai_asset (warn) and asset releases apply (off by default), who changed it last and when",
+        "x-forge-action": "ProjectRead"
+      },
+      "put": {
+        "operationId": "put_api_v1_projects_id_ai_assets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutAiAssets"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiAssetsBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Turn a project's ai_assets.enabled on or off (people only; Maintainer and above in a web session, never an agent, a bot, a service account or the auto-merge principal); audited. Off stops the lint, the two rules and new releases only",
+        "x-forge-action": "AiAssetsSettingManage",
+        "x-forge-max-body-bytes": 256
+      }
+    },
     "/api/v1/projects/{id}/approval-rules": {
       "get": {
         "operationId": "get_api_v1_projects_id_approval_rules",
@@ -14887,6 +16084,270 @@
         "summary": "Create or replace an approval rule (people only; Maintainer)",
         "x-forge-action": "ApprovalRuleManage",
         "x-forge-max-body-bytes": 16384
+      }
+    },
+    "/api/v1/projects/{id}/auto-merge": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_auto_merge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoMergeBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A project's auto-merge: its merge.auto (off, reserve, conditional, full; a new project is full, projects older than auto-merge start off), the project's and the instance's emergency stop with who and when (as the repository browse API)",
+        "x-forge-action": "MergeQueueRead"
+      },
+      "put": {
+        "operationId": "put_api_v1_projects_id_auto_merge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutAutoMerge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoMergeBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Change a project's merge.auto (people only; the Owner in a web session); audited",
+        "x-forge-action": "AutoMergeSettingsManage",
+        "x-forge-max-body-bytes": 256
+      }
+    },
+    "/api/v1/projects/{id}/auto-merge/resume": {
+      "post": {
+        "operationId": "post_api_v1_projects_id_auto_merge_resume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoMergeBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Resume the project's auto-merge after an emergency stop (people only; Maintainer); audited",
+        "x-forge-action": "AutoMergeStopToggle"
+      }
+    },
+    "/api/v1/projects/{id}/auto-merge/stop": {
+      "post": {
+        "operationId": "post_api_v1_projects_id_auto_merge_stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoMergeBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Emergency stop of the project's auto-merge: nothing is added to the merge queue automatically and queued auto-merge entries wait; people still merge (people only; Maintainer); audited",
+        "x-forge-action": "AutoMergeStopToggle"
+      }
+    },
+    "/api/v1/projects/{id}/autofix": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_autofix",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutofixBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A project's deterministic autofix switch (off by default), who changed it last and when; a hint whether the caller may change it",
+        "x-forge-action": "ProjectRead"
+      },
+      "put": {
+        "operationId": "put_api_v1_projects_id_autofix",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutAutofix"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutofixBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Turn a project's deterministic autofix on or off (people only; Maintainer; the caller becomes the enabler the bot's pushes are decided with); audited",
+        "x-forge-action": "AutofixSettingsManage",
+        "x-forge-max-body-bytes": 128
       }
     },
     "/api/v1/projects/{id}/ci/variables": {
@@ -17002,6 +18463,104 @@
         "x-forge-max-body-bytes": 16384
       }
     },
+    "/api/v1/projects/{id}/merge-requests/{iid}/auto-merge": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_merge_requests_iid_auto_merge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeRequestAutoMergeBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "What auto-merge did with a merge request: the project's mode, the emergency stop in effect, and its last state (queued, waiting, held, stopped) with the stop class, a stable reason, the forge/risk rule or check behind it and FG-REVIEW-0026 / 0027 (null: none for its current head) (as the repository browse API)",
+        "x-forge-action": "MergeRequestRead"
+      }
+    },
+    "/api/v1/projects/{id}/merge-requests/{iid}/autofix": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_merge_requests_iid_autofix",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeRequestAutofixBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "What the deterministic autofix did with a merge request: whether the project's autofix is on and its latest attempt (trigger, fixer, state, a stable reason, the paths behind a refusal or proposal, the bot's commit, FG-GIT-0037 / 0038, FG-CI-0031, FG-REVIEW-0031, FG-AUTH-0024) (null: none) (as the repository browse API)",
+        "x-forge-action": "MergeRequestRead"
+      }
+    },
     "/api/v1/projects/{id}/merge-requests/{iid}/close": {
       "post": {
         "operationId": "post_api_v1_projects_id_merge_requests_iid_close",
@@ -17874,6 +19433,55 @@
         "x-forge-action": "MergeRequestReopen"
       }
     },
+    "/api/v1/projects/{id}/merge-requests/{iid}/revert": {
+      "post": {
+        "operationId": "post_api_v1_projects_id_merge_requests_iid_revert",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevertBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Revert a merged merge request in one step: opens a merge request from the new branch revert/mr-<iid> (one revert commit on the target's tip) into the target. Decided as opening a merge request (Developer; a token needs api) and pushing the branch (a token needs write_repository; a protected revert/* refuses, FG-GIT-0008). 409 FG-REVIEW-0029 (not merged, branch exists, nothing to revert) or FG-REVIEW-0030 (the revert conflicts: nothing is opened)",
+        "x-forge-action": "MergeRequestCreate"
+      }
+    },
     "/api/v1/projects/{id}/merge-requests/{iid}/status": {
       "get": {
         "operationId": "get_api_v1_projects_id_merge_requests_iid_status",
@@ -18435,6 +20043,201 @@
         "x-forge-max-body-bytes": 4096
       }
     },
+    "/api/v1/projects/{id}/pipeline-schedules": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_pipeline_schedules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineScheduleList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A project's pipeline schedules (at most 20): branch, cron and UTC offset, active, owner (whose rights it runs with), next time, last run and its outcome (project readers)",
+        "x-forge-action": "PipelineRead"
+      },
+      "post": {
+        "operationId": "post_api_v1_projects_id_pipeline_schedules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PipelineScheduleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineScheduleBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Create a pipeline schedule ({\"description\", \"ref\", \"cron\", \"utc_offset_minutes\", \"active\"?}): 201; the caller becomes its owner and it runs with the owner's rights at each run, never with secrets; 400 FG-WEB-0006 (param, reason) for a bad value; 409 FG-CI-0027 past 20 per project (people only; Maintainer)",
+        "x-forge-action": "PipelineScheduleManage",
+        "x-forge-max-body-bytes": 4096
+      }
+    },
+    "/api/v1/projects/{id}/pipeline-schedules/{schedule_id}": {
+      "delete": {
+        "operationId": "delete_api_v1_projects_id_pipeline_schedules_schedule_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Delete a pipeline schedule: 204; 404 FG-REPO-0005 without it (people only; Maintainer)",
+        "x-forge-action": "PipelineScheduleManage"
+      },
+      "put": {
+        "operationId": "put_api_v1_projects_id_pipeline_schedules_schedule_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PipelineScheduleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineScheduleBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Replace a pipeline schedule's settings (the same body): 200; the caller becomes its owner when the branch, rule or offset changes or after the owner was refused (a description or pause/resume edit keeps the owner); 404 FG-REPO-0005 without it (people only; Maintainer)",
+        "x-forge-action": "PipelineScheduleManage",
+        "x-forge-max-body-bytes": 4096
+      }
+    },
     "/api/v1/projects/{id}/pipelines": {
       "get": {
         "operationId": "get_api_v1_projects_id_pipelines",
@@ -18913,6 +20716,67 @@
         },
         "summary": "One page of a CI job attempt's log (attempt: default the current one; from: the first chunk, 0-based): whole chunks, at most 256 / 1 MiB, secrets masked as [MASKED]; next_from names the next page, complete says the attempt is over; 404 FG-REPO-0005 without such a pipeline, job or attempt; 403 FG-AUTH-0022 to an AI agent audience unless the pipeline's commit and the default branch's tip are both measured open (project readers)",
         "x-forge-action": "CiLogRead"
+      }
+    },
+    "/api/v1/projects/{id}/pipelines/{pipeline_id}/jobs/{job_id}/play": {
+      "post": {
+        "operationId": "post_api_v1_projects_id_pipelines_pipeline_id_jobs_job_id_play",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Start a `when: manual` job: 200 the pipeline (the job pending for a runner, a finished pipeline running again); 404 FG-REPO-0005 without the pipeline or job; 409 FG-CI-0003 operation=play when the job is not waiting for a person (not_manual), the pipeline is cancelled, invalid or error (pipeline_state), or a job it needs has not succeeded (needs_not_succeeded). Secrets reach it only as its pipeline allows (Developer)",
+        "x-forge-action": "PipelineCreate"
       }
     },
     "/api/v1/projects/{id}/pipelines/{pipeline_id}/retry": {
@@ -21765,6 +23629,107 @@
         },
         "summary": "End one of the caller's web sessions (sessions only)",
         "x-forge-action": "SessionRevoke"
+      }
+    },
+    "/api/v1/user/ssh-keys": {
+      "get": {
+        "operationId": "get_api_v1_user_ssh_keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshKeyList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "The caller's SSH public keys and the SSH server's host and host key fingerprints",
+        "x-forge-action": "SshKeyList"
+      },
+      "post": {
+        "operationId": "post_api_v1_user_ssh_keys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSshKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshKeyBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Add an SSH public key for the caller (web sessions only; Ed25519 / ECDSA)",
+        "x-forge-action": "SshKeyAdd",
+        "x-forge-max-body-bytes": 10240
+      }
+    },
+    "/api/v1/user/ssh-keys/{id}": {
+      "delete": {
+        "operationId": "delete_api_v1_user_ssh_keys_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Delete one of the caller's SSH keys",
+        "x-forge-action": "SshKeyDelete"
       }
     },
     "/api/v1/user/tokens": {

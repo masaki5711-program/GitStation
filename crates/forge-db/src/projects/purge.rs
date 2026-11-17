@@ -553,6 +553,22 @@ async fn finish_steps(
         "projects.purge.finish.merge_settings",
     )
     .await?;
+    // M4 C14: autofix's rows (the attempts point at the merge requests,
+    // the pipelines and the jobs).
+    delete_rows(
+        tx,
+        "DELETE FROM forge.autofix_attempts WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.autofix_attempts",
+    )
+    .await?;
+    delete_rows(
+        tx,
+        "DELETE FROM forge.project_autofix WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.project_autofix",
+    )
+    .await?;
     // M4 C6 review: the secrets released to the project's jobs (they
     // point at the jobs).
     delete_rows(
@@ -601,6 +617,15 @@ async fn finish_steps(
         "DELETE FROM forge.ci_job_tokens WHERE project_id = $1",
         project.get(),
         "projects.purge.finish.ci_job_tokens",
+    )
+    .await?;
+    // M4 C12: the project's pipeline schedules (audited on the project:
+    // the project.purged row covers them).
+    delete_rows(
+        tx,
+        "DELETE FROM forge.ci_pipeline_schedules WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.ci_pipeline_schedules",
     )
     .await?;
     // M4 C2: the CI jobs, then their pipelines.
@@ -659,6 +684,29 @@ async fn finish_steps(
         "DELETE FROM forge.repository_history_imports WHERE project_id = $1",
         project.get(),
         "projects.purge.finish.repository_history_imports",
+    )
+    .await?;
+    // M4 C9: auto-merge's rows of the project.
+    delete_rows(
+        tx,
+        "DELETE FROM forge.auto_merge_states WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.auto_merge_states",
+    )
+    .await?;
+    delete_rows(
+        tx,
+        "DELETE FROM forge.project_auto_merge WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.project_auto_merge",
+    )
+    .await?;
+    // Plan 17 P17-3: the project's ai_assets.enabled.
+    delete_rows(
+        tx,
+        "DELETE FROM forge.project_ai_assets WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.project_ai_assets",
     )
     .await?;
     // M4 C8: the merge queue — entries reference the batches, the queues,

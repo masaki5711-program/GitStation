@@ -7,7 +7,9 @@
 //! which both sides must agree on — and on `forge-doc`, the pure document
 //! parsing, formatting and lint `gstn doc` shares with the server's
 //! `forge/doc-lint` — and on `forge-ci`, the pure `.forge-ci.yml` lint and
-//! plan of `gstn ci` (contract 9, ADR-0020 Amendment M4 C1); on no server crate (no `forge-core`, `forge-db`,
+//! plan of `gstn ci` (contract 9, ADR-0020 Amendment M4 C1) — and on
+//! `forge-agent`, the pure agent part checks of `gstn agent verify`
+//! (contract 9, ADR-0032); on no server crate (no `forge-core`, `forge-db`,
 //! `forge-auth`, `forge-web`): it talks to the server over HTTP and nothing
 //! else. No server crate may depend on it. `Cargo.toml` of the server crates
 //! is checked by `client_depends_only_on_forge_errors_and_forge_doc` below.
@@ -19,6 +21,9 @@ pub use forge_ci;
 
 pub mod activity;
 pub mod admin;
+// Plan 16 A1 (ADR-0032): `gstn agent verify`, local only.
+pub mod agent;
+pub mod ai_asset;
 pub mod app;
 pub mod browse;
 pub mod checks;
@@ -39,6 +44,7 @@ pub mod mr_approvals;
 pub mod mr_conditions;
 pub mod mr_discussions;
 pub mod mr_merge;
+pub mod mr_revert;
 pub mod mr_work_items;
 pub mod notifications;
 pub mod registry;
@@ -56,12 +62,18 @@ pub mod webhooks;
 pub mod ci_variables;
 // M4 C11: deployments.
 pub mod deploy;
+// M4 C12: pipeline schedules.
+pub mod pipeline_schedules;
 // M4 C6: `gstn pipeline artifact-download`.
 pub mod pipeline_artifacts;
 // M3 O2: the push mirror to GitLab.
 pub mod mirror;
 // M4 C2: CI pipelines.
 pub mod merge_queue;
+// M4 C9: auto-merge.
+pub mod auto_merge;
+// M4 C14: the deterministic autofix.
+pub mod autofix;
 pub mod pipelines;
 // Plan 13 Q13: the document lint migration setting.
 pub mod doc_migration;

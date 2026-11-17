@@ -58,9 +58,12 @@ use forge_core::act_as::{assertion_invalid, Intent};
 pub fn act_as_admission(token: &Principal) -> Result<(), ForgeError> {
     let scopes = match token.credential() {
         Credential::Token(scopes) => scopes.as_slice(),
-        Credential::Session | Credential::ActAs(_) | Credential::Runner(_) | Credential::Job(_) => {
-            return Err(refused("act_as_requires_service_account"))
-        }
+        Credential::Session
+        | Credential::ActAs(_)
+        | Credential::Runner(_)
+        | Credential::Job(_)
+        | Credential::AutoMerge
+        | Credential::Autofix => return Err(refused("act_as_requires_service_account")),
     };
     credential_checks(token.account_kind(), scopes, token.is_agent())
 }
@@ -180,6 +183,8 @@ fn decide_rule(
             | Resource::PinnedCopy(_)
             | Resource::RunnerJob(_)
             | Resource::JobSelf(_)
+            | Resource::AutoMerge(_)
+            | Resource::Autofix(_)
             | Resource::Deployment(_)
             | Resource::Ref { .. }
             | Resource::Transfer { .. }
@@ -225,6 +230,8 @@ fn decide_rule(
         | Resource::PinnedCopy(_)
         | Resource::RunnerJob(_)
         | Resource::JobSelf(_)
+        | Resource::AutoMerge(_)
+        | Resource::Autofix(_)
         | Resource::Deployment(_)
         | Resource::Transfer { .. }
         | Resource::GroupTransfer { .. }
@@ -373,6 +380,8 @@ fn project_view(resource: &Resource) -> Option<&ProjectView> {
         | Resource::PinnedCopy(_)
         | Resource::RunnerJob(_)
         | Resource::JobSelf(_)
+        | Resource::AutoMerge(_)
+        | Resource::Autofix(_)
         | Resource::Deployment(_)
         | Resource::Transfer { .. }
         | Resource::GroupTransfer { .. }
@@ -465,6 +474,8 @@ fn capped(inner: &Resource, via: Option<Role>) -> Result<Resource, ForgeError> {
         | Resource::PinnedCopy(_)
         | Resource::RunnerJob(_)
         | Resource::JobSelf(_)
+        | Resource::AutoMerge(_)
+        | Resource::Autofix(_)
         | Resource::Deployment(_)
         | Resource::Transfer { .. }
         | Resource::GroupTransfer { .. }

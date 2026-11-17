@@ -45,6 +45,22 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "/api/v1/user/tokens/{id}",
         Coverage::Command("token revoke"),
     ),
+    // M4 C13: your SSH keys (ADR-0033 §2).
+    (
+        "GET",
+        "/api/v1/user/ssh-keys",
+        Coverage::Command("ssh-key list"),
+    ),
+    (
+        "POST",
+        "/api/v1/user/ssh-keys",
+        Coverage::BrowserOnly("sessions only: a token never adds an SSH key (FG-AUTH-0002 session_required); add it in the browser"),
+    ),
+    (
+        "DELETE",
+        "/api/v1/user/ssh-keys/{id}",
+        Coverage::Command("ssh-key delete"),
+    ),
     // M3 N1: your own notification settings.
     (
         "GET",
@@ -272,6 +288,12 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "POST",
         "/api/v1/groups/{id}/subgroups",
         Coverage::Command("group create"),
+    ),
+    // Plan 15 MR 3: who may see a group is decided in a session.
+    (
+        "PATCH",
+        "/api/v1/groups/{id}/visibility",
+        Coverage::BrowserOnly("sessions only: a token never changes a group's visibility (FG-AUTH-0002 session_required); change it in the browser"),
     ),
     (
         "POST",
@@ -543,6 +565,12 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "/api/v1/projects/{id}/merge-requests/{iid}/merge",
         Coverage::Command("mr merge-status"),
     ),
+    // M4 C10: one-step revert.
+    (
+        "POST",
+        "/api/v1/projects/{id}/merge-requests/{iid}/revert",
+        Coverage::Command("mr revert"),
+    ),
     // M3 R5 (ADR-0024 §8): approvals and approval rules.
     (
         "POST",
@@ -764,6 +792,32 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "/api/v1/projects/{id}/pipelines/{pipeline_id}/retry",
         Coverage::Command("pipeline retry"),
     ),
+    // M4 C12 (plan 14): a manual job's start and the pipeline schedules.
+    (
+        "POST",
+        "/api/v1/projects/{id}/pipelines/{pipeline_id}/jobs/{job_id}/play",
+        Coverage::Command("pipeline play"),
+    ),
+    (
+        "GET",
+        "/api/v1/projects/{id}/pipeline-schedules",
+        Coverage::Command("pipeline schedule list"),
+    ),
+    (
+        "POST",
+        "/api/v1/projects/{id}/pipeline-schedules",
+        Coverage::Command("pipeline schedule create"),
+    ),
+    (
+        "PUT",
+        "/api/v1/projects/{id}/pipeline-schedules/{schedule_id}",
+        Coverage::Command("pipeline schedule update"),
+    ),
+    (
+        "DELETE",
+        "/api/v1/projects/{id}/pipeline-schedules/{schedule_id}",
+        Coverage::Command("pipeline schedule delete"),
+    ),
     // M4 C5 (plan 14): CI outputs, decided on their marks.
     (
         "GET",
@@ -805,6 +859,75 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "GET",
         "/api/v1/projects/{id}/merge-requests/{iid}/merge-queue",
         Coverage::Command("queue status"),
+    ),
+    // M4 C9 (ADR-0017 Amendment 2026-11-13): auto-merge.
+    (
+        "GET",
+        "/api/v1/projects/{id}/auto-merge",
+        Coverage::Command("auto-merge status"),
+    ),
+    // Plan 17 P17-3 (ADR-0035): a project's ai_assets.enabled.
+    (
+        "GET",
+        "/api/v1/projects/{id}/ai-assets",
+        Coverage::Command("ai-asset status"),
+    ),
+    (
+        "PUT",
+        "/api/v1/projects/{id}/ai-assets",
+        Coverage::BrowserOnly("sessions only: a Maintainer turns ai_assets.enabled on or off in the browser (FG-AUTH-0002 session_required for a token)"),
+    ),
+    (
+        "PUT",
+        "/api/v1/projects/{id}/auto-merge",
+        Coverage::BrowserOnly("sessions only: the Owner changes merge.auto in the browser (FG-AUTH-0002 session_required for a token)"),
+    ),
+    (
+        "POST",
+        "/api/v1/projects/{id}/auto-merge/stop",
+        Coverage::Command("auto-merge stop"),
+    ),
+    (
+        "POST",
+        "/api/v1/projects/{id}/auto-merge/resume",
+        Coverage::Command("auto-merge resume"),
+    ),
+    (
+        "POST",
+        "/api/v1/admin/auto-merge/stop",
+        Coverage::Command("auto-merge instance-stop"),
+    ),
+    (
+        "POST",
+        "/api/v1/admin/auto-merge/resume",
+        Coverage::Command("auto-merge instance-resume"),
+    ),
+    // M4 close: the instance's merge.allow_full_auto.
+    (
+        "PUT",
+        "/api/v1/admin/auto-merge/allow-full-auto",
+        Coverage::BrowserOnly("sessions only: an administrator allows full auto-merge in the browser (FG-AUTH-0002 session_required for a token); runbook auto-merge"),
+    ),
+    (
+        "GET",
+        "/api/v1/projects/{id}/merge-requests/{iid}/auto-merge",
+        Coverage::Command("auto-merge mr"),
+    ),
+    // M4 C14 (ADR-0017 Amendment C14): the deterministic autofix.
+    (
+        "GET",
+        "/api/v1/projects/{id}/autofix",
+        Coverage::Command("autofix status"),
+    ),
+    (
+        "PUT",
+        "/api/v1/projects/{id}/autofix",
+        Coverage::Command("autofix enable"),
+    ),
+    (
+        "GET",
+        "/api/v1/projects/{id}/merge-requests/{iid}/autofix",
+        Coverage::Command("autofix mr"),
     ),
     // M4 C6 (ADR-0029 decision 8): a project's CI variables.
     (
@@ -1016,6 +1139,14 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     (
         "ci plan",
         "plan 14 C1: the execution plan of the working tree's .forge-ci.yml with forge-ci; nothing is sent",
+    ),
+    (
+        "ai-asset lint",
+        "plan 17 P17-3: the AI asset lint on the working tree with forge-doc; nothing is sent",
+    ),
+    (
+        "agent verify",
+        "plan 16 A1: checks the working tree's agent configuration against agent.lock.json and the part signatures with forge-agent and local keys; nothing is sent",
     ),
     ("help", "describes the commands from the registry"),
     ("schema", "describes one command from the registry"),

@@ -624,6 +624,55 @@
       "removeConfirm": "Hapus syarat",
       "removed": "Syarat merge {{pattern}} dihapus."
     },
+    "autofix": {
+      "title": "Perbaikan otomatis",
+      "intro": "Saat pipeline merge request gagal atau berkonflik dengan branch tujuan, GitStation dapat menjalankan perbaikan yang terdaftar di autofix.fixers pada .forge-ci.yml branch tujuan (format, lint --fix, pembuatan ulang lock file) dan menambahkan hasilnya sebagai commit bot perbaikan otomatis.",
+      "on": "Perbaikan otomatis aktif.",
+      "off": "Perbaikan otomatis nonaktif (bawaan).",
+      "changedAt": "(diubah {{at}})",
+      "scope": "Bot hanya mengubah jalur yang tercantum di paths perbaikan, tidak pernah branch yang dilindungi. Migrasi, file biner, dan jalur yang dilindungi hanya diusulkan. Commit bot membatalkan semua persetujuan.",
+      "turnOn": "Aktifkan perbaikan otomatis",
+      "turnOff": "Nonaktifkan perbaikan otomatis",
+      "turnedOn": "Perbaikan otomatis aktif. Commit bot juga diperiksa dengan peran Anda.",
+      "turnedOff": "Perbaikan otomatis nonaktif.",
+      "maintainerOnly": "Hanya Maintainer (atau lebih tinggi) yang dapat mengaktifkan atau menonaktifkan perbaikan otomatis."
+    },
+    "autoMerge": {
+      "title": "Merge otomatis",
+      "intro": "Saat merge request dapat digabung, merge otomatis GitStation memasukkannya ke antrean merge dan menggabungkannya bila pengujian antrean hijau. Persetujuan dan aturan cabang terlindungi tetap berlaku.",
+      "mode": {
+        "off": "Mati (orang yang menggabungkan)",
+        "reserve": "Hanya reservasi (orang menekan \"Gabung saat siap\")",
+        "conditional": "Bersyarat (perubahan autentikasi, migrasi, atau konfigurasi menunggu orang)",
+        "full": "Sepenuhnya otomatis (bawaan proyek baru)"
+      },
+      "current": "Mode saat ini: {{mode}}",
+      "modeLabel": "Mode merge otomatis",
+      "stopsOnly": "Merge otomatis hanya berhenti bila perubahan berpotensi merusak program, menghapus data basis data, membocorkan rahasia, atau mengubah kode yang berjalan di PC pengembang, dan saat penghentian darurat. Peringatan tidak menghentikannya.",
+      "save": "Simpan mode",
+      "saved": "Mode sekarang \"{{mode}}\".",
+      "ownerOnly": "Hanya Owner proyek yang dapat mengubah mode (masuk lewat web).",
+      "stop": "Hentikan darurat merge otomatis",
+      "resume": "Lanjutkan merge otomatis",
+      "stopped": "Merge otomatis dihentikan. Merge request otomatis di antrean menunggu. Orang tetap dapat menggabungkan.",
+      "resumed": "Merge otomatis berjalan lagi.",
+      "projectStopped": "Merge otomatis proyek ini sedang dihentikan darurat (sejak {{at}}).",
+      "instanceStopped": "Administrator menghentikan merge otomatis untuk semua (sejak {{at}}).",
+      "fullNotAllowed": "Administrator tidak mengizinkan merge otomatis penuh di server ini. Proyek dengan \"Sepenuhnya otomatis\" digabung oleh orang."
+    },
+    "aiAssets": {
+      "title": "Aset AI",
+      "intro": "Aktifkan hanya bila repositori ini menyimpan aset AI pusat PFS (skill, playbook, model, kasus evaluasi). Maka pemeriksaan aset, aturan yang menghentikan auto-merge bila kasus evaluasi berisi data mentah, aturan yang menampilkan perubahan aset di merge request sebagai \"perubahan aset AI\", dan rilis aset berlaku untuk proyek ini. Proyek lain tidak berubah.",
+      "on": "Pemeriksaan dan aturan aset AI: aktif",
+      "off": "Pemeriksaan dan aturan aset AI: nonaktif (bawaan)",
+      "changedAt": "Terakhir diubah: {{at}}",
+      "turnOn": "Aktifkan pemeriksaan aset AI",
+      "turnOff": "Nonaktifkan pemeriksaan aset AI",
+      "turnedOn": "Pemeriksaan dan aturan aset AI aktif.",
+      "turnedOff": "Pemeriksaan dan aturan aset AI nonaktif.",
+      "maintainerOnly": "Hanya Maintainer ke atas yang dapat mengubahnya, masuk lewat web (bukan agen, bot, atau akun layanan).",
+      "offKeeps": "Menonaktifkan tetap menyimpan riwayat, rilis sebelumnya, tanda tangan, dan catatan deploy; hanya pemeriksaan, aturan, dan rilis baru yang berhenti."
+    },
     "docLint": {
       "title": "Pemeriksaan dokumen selama migrasi",
       "intro": "Referensi rusak antar dokumen adalah error di pemeriksaan forge/doc-lint. Selama dokumen dipindahkan ke GitStation, Anda dapat menjadikannya peringatan sampai suatu tanggal. Setelah tanggal itu, otomatis menjadi error lagi.",
@@ -682,6 +731,33 @@
     "leaveBody": "Token hanya ditampilkan sekali. Jika pergi sekarang, token hilang permanen dan Anda harus membuat yang baru.",
     "leaveConfirm": "Pergi dan buang token",
     "createdStatus": "Token dibuat."
+  },
+  "sshKeys": {
+    "title": "Kunci SSH",
+    "explain": "Dengan kunci SSH Anda dapat melakukan git clone, fetch, dan push melalui SSH. Gunakan kunci milik Anda sendiri (Ed25519 atau ECDSA).",
+    "disabled": "SSH dinonaktifkan di server ini. Gunakan URL HTTPS dan token akses.",
+    "cloneHow": "Clone melalui SSH:",
+    "hostKey": "Pada koneksi pertama, pastikan sidik jari kunci host yang ditampilkan sama dengan ini:",
+    "none": "Belum ada kunci SSH.",
+    "keyTitle": "Nama",
+    "fingerprint": "Sidik jari",
+    "added": "Ditambahkan",
+    "lastUsed": "Terakhir digunakan",
+    "never": "Belum pernah",
+    "delete": "Hapus",
+    "deleteOf": "Hapus {{title}}",
+    "deleteTitle": "Hapus kunci SSH ini?",
+    "deleteBody": "Kunci {{title}} tidak dapat lagi digunakan untuk git melalui SSH. Ini tidak dapat dibatalkan (kunci yang sama dapat ditambahkan lagi).",
+    "add": "Tambah kunci SSH",
+    "key": "Kunci publik",
+    "keyHelp": "Tempelkan isi ~/.ssh/id_ed25519.pub (satu baris, ssh-ed25519 AAAA…). Jangan pernah menempelkan kunci privat.",
+    "keyRequired": "Tempelkan kunci publik.",
+    "keyInvalid": "Tempelkan satu baris kunci publik Ed25519 atau ECDSA (RSA tidak diterima).",
+    "titleHelp": "Nama yang menunjukkan perangkat pemilik kunci. Kosong: komentar kunci. Hingga 100 karakter.",
+    "titleLong": "Nama terlalu panjang (hingga 100 karakter).",
+    "addButton": "Tambah kunci",
+    "addedStatus": "Kunci SSH {{title}} ditambahkan.",
+    "copyFingerprint": "Salin sidik jari"
   },
   "trash": {
     "dateUnknown": "Menunggu penghapusan",
@@ -1040,7 +1116,8 @@
       "mr_approved": "Merge request disetujui",
       "mr_merged": "Merge request digabung",
       "mr_commented": "Komentar pada merge request",
-      "mr_conflict_predicted": "Kemungkinan konflik dengan merge request lain"
+      "mr_conflict_predicted": "Kemungkinan konflik dengan merge request lain",
+      "mr_revert_drafted": "Pipeline gagal setelah merge (draf pembatalan)"
     }
   },
   "inbox": {
@@ -1076,6 +1153,7 @@
       "commented": "{{actor}} mengomentari merge request Anda",
       "commentedBySystem": "Merge request Anda mendapat komentar baru",
       "conflictPredicted": "Merge request Anda kemungkinan berkonflik dengan merge request lain",
+      "revertDrafted": "Pipeline gagal setelah ini di-merge. Periksa draf pembatalannya.",
       "other": "Ada notifikasi baru tentang merge request Anda"
     }
   },
@@ -1364,7 +1442,8 @@
       "skipped": "Tidak ada yang dijalankan",
       "invalid": "Definisi salah",
       "error": "Gagal dibaca",
-      "created": "Menunggu giliran"
+      "created": "Menunggu giliran",
+      "manual": "Manual"
     },
     "source": {
       "push": "push",
@@ -1397,7 +1476,10 @@
       "pendingOperate": "Menunggu dimulai. Akan berjalan saat runner tersedia. Untuk menghentikannya, tekan \"Batalkan\".",
       "pendingAsk": "Menunggu dimulai. Akan berjalan saat runner tersedia. Jika perlu dihentikan, minta Developer atau lebih tinggi di proyek ini.",
       "runningOperate": "Sedang berjalan. Hasilnya akan muncul di halaman ini. Untuk menghentikannya, tekan \"Batalkan\".",
-      "runningAsk": "Sedang berjalan. Hasilnya akan muncul di halaman ini. Jika perlu dihentikan, minta Developer atau lebih tinggi di proyek ini."
+      "runningAsk": "Sedang berjalan. Hasilnya akan muncul di halaman ini. Jika perlu dihentikan, minta Developer atau lebih tinggi di proyek ini.",
+      "manualOperate": "Tugas “{{job}}” dimulai secara manual. Tekan “Jalankan” bila sudah siap.",
+      "manualAsk": "Tugas “{{job}}” dimulai secara manual. Untuk menjalankannya, minta anggota Developer ke atas di proyek ini.",
+      "manualAskProtected": "Tugas “{{job}}” dimulai secara manual. Tugas ini berjalan pada cabang yang dilindungi, jadi untuk menjalankannya minta Maintainer ke atas di proyek ini."
     },
     "problems": {
       "title": "Kesalahan di .forge-ci.yml",
@@ -1423,7 +1505,11 @@
       "attempt": "percobaan ke-{{attempt}}",
       "needs": "menunggu: {{needs}}",
       "log": "Log",
-      "logOf": "Log job \"{{job}}\""
+      "logOf": "Log job \"{{job}}\"",
+      "play": "Jalankan",
+      "playing": "Memulai…",
+      "playOf": "Jalankan tugas “{{job}}”",
+      "manual": "Dimulai manual"
     },
     "log": {
       "title": "Log job \"{{job}}\"",
@@ -1440,7 +1526,48 @@
     "cancelConfirm": "Ini menghentikan job yang sedang berjalan. Batalkan pipeline?",
     "cancelYes": "Ya, batalkan",
     "cancelNo": "Biarkan berjalan",
-    "span": "{{from}} – {{to}}"
+    "span": "{{from}} – {{to}}",
+    "schedules": {
+      "title": "Jadwal",
+      "subtitle": "Menjalankan pipeline sebuah cabang pada waktu tertentu. Jadwal berjalan dengan hak orang yang terakhir menyimpannya dan tidak memakai rahasia.",
+      "open": "Lihat jadwal",
+      "add": "Tambah jadwal",
+      "listLabel": "Jadwal pipeline",
+      "empty": "Belum ada jadwal.",
+      "emptyManage": "Pakai “Tambah jadwal” untuk memilih cabang dan waktu.",
+      "emptyAsk": "Untuk membuatnya, minta anggota Maintainer ke atas di proyek ini.",
+      "active": "Aktif",
+      "paused": "Dihentikan",
+      "next": "Berikutnya {{time}}",
+      "owner": "Pemilik: pengguna #{{id}}",
+      "ownerYou": "Pemilik: Anda",
+      "edit": "Ubah",
+      "delete": "Hapus",
+      "deleteConfirm": "Hapus jadwal “{{name}}”?",
+      "deleteYes": "Ya, hapus",
+      "newTitle": "Tambah jadwal",
+      "editTitle": "Ubah jadwal",
+      "description": "Deskripsi",
+      "branch": "Cabang",
+      "cron": "Aturan waktu (cron)",
+      "cronHelp": "Lima bagian: menit jam tanggal bulan hari. Contoh: 0 2 * * * setiap hari pukul 2:00, 30 6 * * 1-5 hari kerja pukul 6:30. Paling sering sekali setiap 5 menit.",
+      "offset": "Zona waktu",
+      "activeLabel": "Aktif",
+      "ownerHelp": "Mengubah cabang atau aturan waktu menjadikan Anda pemilik; sejak itu jadwal berjalan dengan hak Anda. Mengubah deskripsi atau menghentikan dan melanjutkan tidak mengubah pemilik.",
+      "save": "Simpan",
+      "saving": "Menyimpan…",
+      "last": {
+        "never": "Belum pernah berjalan.",
+        "created": "Jalankan terakhir memulai sebuah pipeline.",
+        "noDefinition": "Jalankan terakhir tidak memulai apa pun: ujung cabang tidak memiliki .forge-ci.yml. Tambahkan berkasnya lalu push.",
+        "refMissing": "Jalankan terakhir tidak memulai apa pun: cabang {{branch}} tidak ada. Buat cabangnya, atau pilih cabang lain lewat “Ubah”.",
+        "refusedManage": "Dihentikan: pemilik tidak lagi boleh menjalankan pipeline. Aktifkan lewat “Ubah” lalu simpan agar berjalan dengan hak Anda.",
+        "refusedAsk": "Dihentikan: pemilik tidak lagi boleh menjalankan pipeline. Minta Maintainer proyek ini menyimpannya ulang.",
+        "failed": "Jalankan terakhir tidak dapat membuat pipeline. Minta administrator memeriksa jadwal #{{id}}.",
+        "busy": "Jalankan terakhir tidak memulai apa pun: pipeline sebelumnya masih berjalan.",
+        "capped": "Jalankan terakhir tidak memulai apa pun: pipeline terjadwal mencapai batas per jam. Jadwal berjalan lagi pada waktu berikutnya."
+      }
+    }
   },
   "editor": {
     "newTitle": "Berkas baru",
@@ -1522,6 +1649,56 @@
       "openMr": "Buka merge request"
     }
   },
+  "autofix": {
+    "label": "Perbaikan otomatis:",
+    "line": {
+      "running": "perbaikan {{fixer}} sedang berjalan pada merge request ini.",
+      "applied": "diperbaiki otomatis: {{fixer}} menambahkan commit {{sha}} (persetujuan dimulai lagi). Periksa pipeline yang baru.",
+      "proposed": "tidak di-commit: perbaikan {{fixer}} menyentuh {{paths}} (migrasi, file biner, atau jalur yang dilindungi). Jalankan perbaikan itu sendiri lalu push.",
+      "refused": "perbaikan otomatis ditolak: perbaikan mengubah {{paths}} di luar yang boleh diubah. Tidak ada yang di-commit. Beri tahu administrator (ID permintaan {{requestId}}).",
+      "failed": "job perbaikan {{fixer}} gagal; tidak ada yang berubah. Periksa log-nya di Pipeline.",
+      "denied": "bot perbaikan otomatis tidak boleh menulis branch ini (branch dilindungi, atau peran pembuat). Perbaiki secara manual."
+    }
+  },
+  "autoMerge": {
+    "label": "Merge otomatis:",
+    "why": {
+      "instance_stopped": "administrator menghentikan merge otomatis untuk semua.",
+      "project_stopped": "merge otomatis proyek ini sedang dihentikan darurat.",
+      "data_loss": "dihentikan: perubahan berpotensi menghapus data basis data ({{detail}}).",
+      "leak": "dihentikan: perubahan berpotensi membocorkan data pribadi atau rahasia ({{detail}}).",
+      "developer_pc": "dihentikan: perubahan menyentuh kode yang berjalan di PC pengembang (.claude, CLAUDE.md, .mcp.json, submodul) ({{detail}}).",
+      "breakage_check": "dihentikan: pemeriksaan wajib {{detail}} merah.",
+      "breakage_queue": "dihentikan: merge request ini sendiri merah di antrean merge.",
+      "breakage_risk": "dihentikan: perubahan berpotensi menghapus sebagian besar kode ({{detail}}).",
+      "not_assessed": "dihentikan: risiko perubahan tidak dapat diperiksa (forge/risk).",
+      "merge_result": "dihentikan: digabung bersama merge request di depannya dalam antrean merge, hasilnya berpotensi merusak program, menghapus data basis data, membocorkan rahasia, atau mengubah kode yang berjalan di PC pengembang.",
+      "full_not_allowed": "administrator tidak mengizinkan merge otomatis penuh di server ini, jadi tidak digabung otomatis.",
+      "draft": "menunggu: ini masih draf.",
+      "risk_pending": "menunggu pemeriksaan risiko (forge/risk).",
+      "approvals": "menunggu persetujuan.",
+      "protected_path": "menunggu: menyentuh jalur yang diputuskan orang (autentikasi, migrasi, konfigurasi).",
+      "conflict": "menunggu: bentrok dengan cabang tujuan.",
+      "waiting": "menunggu syarat merge terpenuhi.",
+      "held": "seseorang mengeluarkannya dari antrean merge, jadi versi ini tidak digabung otomatis.",
+      "queued": "di antrean merge; digabung bila pengujian hijau.",
+      "queued_warning": "di antrean merge dengan peringatan; digabung bila pengujian hijau.",
+      "queued_ai_asset": "di antrean merge dengan peringatan: mengubah aset AI. Digabung bila pengujian hijau.",
+      "queued_by_person": "seseorang memasukkannya ke antrean merge."
+    },
+    "next": {
+      "instance_stopped": "Orang tetap dapat menggabungkan; administrator melanjutkannya.",
+      "project_stopped": "Orang tetap dapat menggabungkan; Maintainer melanjutkannya di pengaturan proyek.",
+      "person_decides": "Perbaiki perubahan, atau minta orang yang sudah memeriksa menekan \"Gabung saat siap\".",
+      "fix_and_push": "Perbaiki lalu push; berlanjut sendiri setelah hijau.",
+      "draft": "Tandai siap bila sudah siap.",
+      "nothing": "Tidak ada yang perlu dilakukan.",
+      "approvals": "Minta peninjau untuk menyetujui.",
+      "merge_when_ready": "Periksa, lalu tekan \"Gabung saat siap\".",
+      "conflict": "Selesaikan bentrok lalu push.",
+      "waiting": "Lihat syarat merge di bawah."
+    }
+  },
   "mergeQueue": {
     "mrLabel": "Antrean merge",
     "actionsLabel": "Tindakan antrean merge",
@@ -1559,5 +1736,13 @@
     "recentTitle": "Hasil terbaru",
     "mr": "!{{iid}}",
     "alone": "(diuji sendiri)"
+  },
+  "revert": {
+    "label": "Pembatalan merge",
+    "button": "Batalkan merge ini",
+    "hint": "Membuat merge request yang membatalkan merge ini. Branch tujuan tidak berubah sampai merge request tersebut di-merge.",
+    "pending": "Membuat…",
+    "opened": "Merge request pembatalan !{{iid}} telah dibuat.",
+    "open": "Buka"
   }
 }

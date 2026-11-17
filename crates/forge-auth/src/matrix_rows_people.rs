@@ -55,7 +55,7 @@ const SA_TOKEN: F = F::ServiceAccountTokenRequest {
 };
 
 #[rustfmt::skip]
-const GROUPS: [[Row; 2]; 39] = [
+const GROUPS: [[Row; 2]; 47] = [
     both!(A::ProjectVisibilityChange, OWNER.0, OWNER.1, F::MakeInternal),
     both!(A::ProtectedRefManage, MAINTAINER.0, MAINTAINER.1, F::ProtectionChange { from: None, to: Some(R::Maintainer) }),
     both!(A::ProjectTransfer, OWNER.0, OWNER.1, F::Transfer { target: Some(R::Owner) }),
@@ -113,12 +113,30 @@ const GROUPS: [[Row; 2]; 39] = [
     // person's); a delivery is decided for its owner, a person too.
     both!(A::WebhookManage, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
     both!(A::WebhookRedeliver, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
+    // M4 C9: auto-merge's mode (session only: the administrator's session
+    // is the twin) and its emergency stops are a person's.
+    both!(A::AutoMergeSettingsManage, ADMIN_SESSION.0, ADMIN_SESSION.1, F::PrivateProject),
+    both!(A::AutoMergeStopToggle, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
+    both!(A::AutoMergeInstanceStopToggle, ADMIN_TOKEN.0, ADMIN_TOKEN.1, F::Instance),
+    // M4 close: the instance's `merge.allow_full_auto` (session only: the
+    // administrator's session is the twin).
+    both!(A::AutoMergeFullAutoManage, ADMIN_SESSION.0, ADMIN_SESSION.1, F::Instance),
+    // M4 C14: the autofix switch is a Maintainer's (a person's).
+    both!(A::AutofixSettingsManage, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
+    // Plan 17 P17-3: ai_assets.enabled is a person's (session only: the
+    // administrator's session is the twin); a bot — pfs-ai-bot — and a
+    // service account are refused even in a session.
+    both!(A::AiAssetsSettingManage, ADMIN_SESSION.0, ADMIN_SESSION.1, F::PrivateProject),
     // M4 C6: CI secrets are a Maintainer's (a person's).
     both!(A::CiVariableManage, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
     // M4 C11: deploy configuration and approval are kept for people.
     both!(A::DeployEnvironmentManage, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
     both!(A::DeployTargetManage, ADMIN_TOKEN.0, ADMIN_TOKEN.1, F::PrivateProject),
     both!(A::DeployApprove, ADMIN_SESSION.0, ADMIN_SESSION.1, crate::matrix_rows_deploy::STG),
+    // M4 C12: a pipeline schedule runs with its owner's (a person's) rights.
+    both!(A::PipelineScheduleManage, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
+    // M4 C12 review: a protected pipeline's manual job is a Maintainer's.
+    both!(A::PipelinePlayProtected, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
     both!(A::WebhookDeliver, MAINTAINER.0, MAINTAINER.1, F::ProjectEvents {
         class: forge_core::VisibilityClass::Integration,
         project: crate::matrix_review::MrProject::Private,

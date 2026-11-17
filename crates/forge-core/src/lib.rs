@@ -2,9 +2,15 @@
 //! server-side crate. Depends only on `forge-errors` (CLAUDE.md §3.9).
 
 pub mod act_as;
+// Plan 17 P17-2 (ADR-0034): the AI evaluation report and its gates.
+pub mod ai_assets;
+pub mod ai_eval;
 pub mod approval;
 pub mod audit_details;
 pub mod authenticator;
+pub mod auto_merge;
+// M4 C14: the deterministic autofix (ADR-0017 Amendment C14).
+pub mod autofix;
 pub mod checks;
 pub mod config;
 pub mod cursor;
@@ -54,6 +60,8 @@ pub mod role;
 pub mod scope;
 pub mod session_token;
 pub mod spec_version;
+// M4 C13: people's SSH public keys (ADR-0033 §2).
+pub mod ssh_key;
 // ── M3 X4: requirement blocks, `@req` tags, the index, spec-lint and spec-trace ──
 pub mod req_tags;
 // Moved to forge-doc (plan 13 stage 2 MR1); the path stays for every caller.
@@ -68,6 +76,8 @@ pub mod ci_token;
 pub mod ci_secret;
 // M4 C6: CI artifacts (paths, limits, retention).
 pub mod ci_artifact;
+// M4 C12: the time rule of scheduled pipelines.
+pub mod ci_schedule;
 pub mod user_kind;
 pub mod web_keys;
 pub mod web_path;
@@ -82,7 +92,7 @@ pub use audit_details::{
 };
 pub use authenticator::{
     Authenticator, CiAuthFuture, CiIdentity, CiJobTokenState, SessionAuthenticator,
-    SessionIdentity, TokenIdentity,
+    SessionIdentity, SshKeyAuthFuture, SshKeyIdentity, TokenIdentity,
 };
 pub use checks::{
     CheckConclusion, CheckResultsSource, CheckRun, CheckRunsOnHead, CheckStatus,
@@ -111,7 +121,7 @@ pub use merge_conditions::{
 };
 pub use merge_request::{
     CheckReason, MergeRequestChange, MergeRequestField, MergeRequestState, MergeRequestTransition,
-    MergeRequestVersionChange, MergeabilityStatus,
+    MergeRequestVersionChange, MergeabilityStatus, RevertDraftOutcome,
 };
 pub use merge_results::{Freshness, MergeCheckRuns, MergeResultRuns};
 pub use move_details::{MoveSummary, RoleChange, TombstoneKind};
@@ -131,7 +141,7 @@ pub use ref_pattern::RefPattern;
 pub use ref_protection::{ProtectionLoader, ProtectionRule, ProtectionRules};
 pub use repository::RepositoryState;
 pub use request_id::RequestId;
-pub use role::{Role, Visibility};
+pub use role::{GroupSight, Role, Visibility};
 pub use scope::Scope;
 pub use user_kind::UserKind;
 pub use web_path::{

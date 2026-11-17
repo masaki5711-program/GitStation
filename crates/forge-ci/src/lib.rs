@@ -17,16 +17,19 @@
 //! forge-errors` (forge-doc for its strict YAML tree), checked by
 //! `tests/purity.rs`.
 
+// M4 C14: `autofix.fixers` (ADR-0017 Amendment C14).
+pub mod autofix;
 mod definition;
 mod graph;
 pub mod plan;
 
+pub use autofix::{Fixer, FixerKind, FIXER_STAGE, MAX_FIXERS};
 pub use definition::{
-    Definition, Job, Rules, Service, MAX_ARTIFACT_PATHS, MAX_BRANCHES, MAX_BYTES, MAX_JOBS,
-    MAX_NEEDS, MAX_SCRIPT_LINES, MAX_SCRIPT_LINE_BYTES, MAX_SECRETS, MAX_SERVICES, MAX_SERVICE_ENV,
-    MAX_SERVICE_TMPFS, MAX_STAGES, MAX_TAGS, MAX_TIMEOUT_SECS,
+    Definition, Job, Rules, Service, GPU_EVAL_TAG, MAX_ARTIFACT_PATHS, MAX_BRANCHES, MAX_BYTES,
+    MAX_JOBS, MAX_NEEDS, MAX_SCRIPT_LINES, MAX_SCRIPT_LINE_BYTES, MAX_SECRETS, MAX_SERVICES,
+    MAX_SERVICE_ENV, MAX_SERVICE_TMPFS, MAX_STAGES, MAX_TAGS, MAX_TIMEOUT_SECS,
 };
-pub use plan::{plan, Event, Plan, PlannedJob, Trigger};
+pub use plan::{plan, Event, Plan, PlannedJob, Trigger, EVAL_REPORT_PATH};
 
 use std::fmt;
 

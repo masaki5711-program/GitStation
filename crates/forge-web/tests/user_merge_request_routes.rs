@@ -120,6 +120,7 @@ async fn project(t: &FreshDb, group: &str, owner: UserId, members: &[(UserId, Ro
         &t.db,
         &ctx(&format!("req-{group}")),
         &NewGroup {
+            visibility: forge_core::Visibility::Internal,
             segment: group.into(),
             parent: None,
             display_name: group.into(),
@@ -544,6 +545,7 @@ async fn runner_job_and_act_as_credentials_are_refused_on_both_routes() {
     let _pipeline = pipelines::create(
         &t.db,
         &NewPipeline {
+            ai_eval_job: None,
             request: PipelineRequest {
                 project: web,
                 git_ref: RefName::parse("refs/heads/main").expect("ref"),
@@ -565,6 +567,7 @@ async fn runner_job_and_act_as_credentials_are_refused_on_both_routes() {
                 timeout_s: 600,
                 tags: Vec::new(),
                 secrets: Vec::new(),
+                manual: false,
             }]),
         },
     )

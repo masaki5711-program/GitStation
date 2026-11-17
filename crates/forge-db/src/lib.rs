@@ -85,6 +85,8 @@ pub mod roles;
 // ── end D2 ──
 // ── D3: personal access tokens ──
 pub mod tokens;
+// M4 C13: people's SSH public keys (ADR-0033 §2).
+pub mod ssh_keys;
 // ── end D3 ──
 // ── M3 S0: service accounts (ADR-0019 Addendum S0) ──
 pub mod service_accounts;
@@ -148,6 +150,8 @@ pub mod notify;
 pub mod restore;
 // ── M4 C2: CI pipelines and jobs (plan 14 §4.1) ──
 pub mod pipelines;
+// M4 C14: the deterministic autofix (ADR-0017 Amendment C14).
+pub mod autofix;
 // ── M4 C3: CI runners, job tokens and logs (plan 14 §4.1) ──
 pub mod ci_runners;
 // M4 C5: the CI outputs (logs, fingerprints, diagnosis, ci/pipeline).
@@ -156,8 +160,16 @@ pub mod ci_outputs;
 pub mod ci_variables;
 // M4 C11: deployments (environments, targets, requests, approvals, the worker).
 pub mod deploy;
+// M4 C12: pipeline schedules.
+pub mod ci_schedules;
+// M4 C12: specification releases (plan 04 §6 spec-publish).
+pub mod spec_releases;
 // M4 C6: CI artifacts (the rows; the files are forge-pipelines').
 pub mod ci_artifacts;
+// Plan 17 P17-2: the forge/ai-eval check (ADR-0034).
+pub mod ci_ai_eval;
+// Plan 17 P17-3 (ADR-0035): a project's ai_assets.enabled.
+pub mod ai_assets;
 // ── end M3 O1 ──
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

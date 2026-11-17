@@ -1265,3 +1265,242 @@ pub enum SyncTrigger { Schedule, KanflowNotification }
 - ほかの自動マージの範囲は変えない。手動のマージは止めない（`forge/risk` を必須にしたときだけ止まる）。
 - **A7 で扱う残り（2026-11-12 の security レビュー）**: `.claude/settings.json` のフックが呼ぶスクリプトや `CLAUDE.md` の `@` で取り込むファイルが `.claude` の外にあると、その変更は `agent_config` に当たらない。また、評価できなかった target（`no_open_merge_request` など）は `warn` のままで `stop` にならない。どちらも A7（`forge/agent-lock` が参照先も固定する）で閉じる。
 
+
+## Amendment（2026-11-13、M4 C9）: 自動マージの実装で決めた規則
+
+**出どころ**: 計画 14 §5 の C9（`feat/git-auto-merge`）、計画 04 M-5・M-6、利用者の決定（2026-11-03「完全自動化」、2026-11-12「開発者の PC で動くコードの変更」）。ADR-0030（マージキュー）の上に作る。
+
+### A. 方式と既定
+
+- `merge.auto` は表 `forge.project_auto_merge`（プロジェクトごとに 1 行）に置く。値は `off` / `reserve` / `conditional` / `full`。
+- **新しいプロジェクトは `full`**（行が無いプロジェクトは `full`）。**C9 より前からあるプロジェクトは `off`**（移行で `off` の行を入れる）。
+  理由: それらのプロジェクトは今まで何も自動でマージされておらず、それが実効の方式だった。デプロイしたとたんに既存のプロジェクトが勝手にマージを始めないよう、
+  Owner が自分で `full` にする。
+- 方式を変えるのは **プロジェクトの Owner だけ、Web のセッションだけ**（Action `AutoMergeSettingsManage`。2026-11-03 B の案のとおり）。
+  エージェント・サービスアカウント・代理（kanflow）・トークンは変えられない。変更は監査 `auto_merge.mode_changed`。
+- `reserve` は C8 の「準備ができたらマージ」（人が押す）そのもの。自動マージの主体が動くのは `conditional` と `full` だけ。
+- `conditional` の保護するパス: マイグレーション（`forge_core::risk::is_migration_path`）、`.forge/`・`.forge-ci.yml`、`CODEOWNERS`、
+  パスのどこかに `auth` / `authz` / `permissions` / `acl` を含むもの。触れる MR（変更が多すぎて読めない MR も）は人を待つ（`waiting reason=protected_path`）。
+- **実効の段（2026-11-03 C の案）は採らない**: 設定の値をそのまま実効にする。決定的な層（M3 の `forge/risk`）とマージキュー（C8）は動いている。
+  ローカル AI の層（M5）はまだ無く、`combine(…, None)` で決定的な層だけが決める（AI は後から危険を上げることしかできない）。
+  一手の revert（C10）は C9 の後に入る。それまでの revert は人が revert の MR を作る。**この判断は人の確認が要る**（C10 の前に `full` を
+  実効にしてよいか）。確認の結果「待つ」なら、`forge_core::auto_merge::AutoMergeMode::acts` に条件を足すだけで戻せる。
+- インスタンスの許可 `merge.allow_full_auto`（2026-10-30 B）は C9 では作らない。インスタンス全体の緊急停止（C）で代える。
+
+### B. 止める条件（これだけ）
+
+自動マージが止まる（MR の 1 行が `stopped`、`FG-REVIEW-0026`）のは次だけ。`warn` は止めない（`queued_with_warning`）。
+
+| 分類（`class`） | 何で決まるか |
+|---|---|
+| `program_breakage` | 必須チェックが赤（`required_check_failed`）、MR 自身の `ci/pipeline` がマージ結果で赤（`pipeline_failed`）、マージキューでこの MR だけの試験が赤（`merge_queue_checks_failed`。同じ head では再び入れない）、`forge/risk` の `mass_deletion_lines` / `mass_deletion_files` / `too_many_changes` |
+| `data_loss` | `forge/risk` の `applied_migration_changed`、`sql_drop`、`sql_truncate`、`sql_unbounded_write`、`sql_column_change`、`sql_drop_constraint`、`sql_disable_guard`、`deploy_rollback`、`data_lifecycle_job`、`critical_content_unread` |
+| `leak` | `forge/risk` の `secret_file`、`secret_in_content` |
+| `developer_pc` | `forge/risk` の `agent_config`、`submodule_change`（2026-11-12 の Amendment） |
+| `not_assessed` | `forge/risk` が `error` / `action_required`、または `failure` なのに forge の知っている規則を名指ししていない（安全と示せないので止める） |
+| `emergency_stop` | インスタンスかプロジェクトの緊急停止（`FG-REVIEW-0027`） |
+
+- 規則の分類は `forge_core::auto_merge::rule_class`（`forge/risk` の `stop` の規則は必ずどれかの分類に入る: 試験
+  `every_stop_rule_of_forge_risk_has_a_class_and_no_warn_rule_does`）。複数当たったら、戻しにくい順（流出 → DB → 開発者の PC → 破壊）で 1 つを示す。
+- **AI は危険を上げることしかできない**（`combine`）: 決定的な層の `stop` は AI が何と言っても `stop`。AI の `stop` と、応答なし・時間切れ・不正な出力は `stop`。
+- それ以外（下書き、承認待ち、衝突、`forge/risk` の結果待ち、保護するパス）は **止めではなく待ち**（`waiting`）。条件がそろえば自分で進む。
+- 人が自動マージのエントリーをキューから外したら、その head は自動では入れ直さない（`held reason=dequeued_by_person`）。新しい push で判定し直す。
+
+### C. 自動マージの主体
+
+- `Credential::AutoMerge`（`Principal::auto_merge()`: 人ではない、ユーザーも管理者の権利も無い、種類は `bot`、エージェントのトークンでもない）。
+  forge-review の自動マージの worker と、キューの着地だけが作る（ルートは無い）。`authorize()` は最初にこの主体の腕（`forge-auth/src/auto_merge.rs`）で決める。
+- 許すのは **`MergeQueueEnqueue`（キューに入れる）と `MergeRequestMerge`（キューの着地）だけ**、しかも `Resource::AutoMerge`（プロジェクトの方式と
+  緊急停止を同じトランザクションで読んだもの）の上で、方式が `conditional` / `full` で緊急停止が無いときだけ。それ以外の Action はすべて
+  `FG-AUTH-0003 reason=auto_merge_not_allowed`（承認、デプロイ、保護ブランチの規則、緊急停止そのもの、読み取りも）。権限の表に allow と
+  deny の行（`matrix_rows_auto_merge.rs`、全 Action の deny を生成）。他の主体は `Resource::AutoMerge` を断られる（`auto_merge_resource`）。
+- キューに入れるときもマージ（着地）のときも、人の「準備ができたらマージ」と **同じ** `evaluate_merge()` を通る（承認、CODEOWNERS、議論、作業項目、
+  必須チェック。`ci/pipeline` だけはキューが列車で確かめる）。自動マージの方式が保護ブランチの規則を上書きすることはない。
+- 記録: キューのエントリーと試行は `credential_kind = 'auto_merge'`（`credential_id` = プロジェクト）。`enqueued_by` / `requested_by` は
+  **MR の作成者**（その人のためにマージされる: マージコミットの作者・コミッター、`merged_by`）。MR の作成者のアカウントが無効なら着地しない。
+  入れたときの監査は `merge_queue.auto_enqueued`（actor `system`）。決めた主体は常に自動マージの主体で、作成者の資格情報は使わない。
+
+### D. 緊急停止
+
+- プロジェクト: `POST /api/v1/projects/{id}/auto-merge/stop` / `resume`（Action `AutoMergeStopToggle`、Maintainer 以上、人だけ）。
+  インスタンス: `POST /api/v1/admin/auto-merge/stop` / `resume`（Action `AutoMergeInstanceStopToggle`、管理者、人だけ）。
+  どちらも監査（`auto_merge.stopped` / `.resumed`）、入れたときは `FG-REVIEW-0027`（warn）をログに 1 回。
+- 止めている間: 新しく自動でキューに入れない。キューにある自動マージのエントリーはバッチに入らない（待つ。外さない）。試し中のバッチに
+  入っていたら、着地の判定（`MergeRequestMerge` の再判定）で断られ、バッチを捨てて列に戻す（`auto_merge_stopped`）。人のエントリーとマージは止めない。
+  方式が `off` / `reserve` に変わったら、自動マージのエントリーは外す（`auto_merge_off`）。
+- 画面: プロジェクトの設定の「自動マージ」に方式と両方の停止（誰がいつ）、MR の画面の 1 行。
+
+### E. 見え方と観測
+
+- MR の 1 行: `GET …/merge-requests/{iid}/auto-merge`（`MergeRequestRead`）。`state`・`class`・`reason`・`detail`・`error_code`・`request_id`。
+  画面は「なぜ止まったか / 何を押せばよいか」を 1 行で出す（ja / en / id）。コードは出さない。
+- worker（`forge serve` の `auto_merge`、5 秒ごと、1 回 50 件まで、head が変わらない MR は 20 秒ごとに見直す）は表
+  `forge.auto_merge_states` に状態を書き、新しい停止を 1 回だけログに出す（`forge.auto_merge.stopped`、`FG-REVIEW-0026`）。
+  判定の失敗は `FG-REVIEW-0028`（alert、`cause_code`、Runbook `auto-merge`）。
+- kanflow への通知（`merge_request.auto_merge_stopped` などのイベント、dev-status の項目）は C9 では作らない。表 `forge.auto_merge_states` は
+  読み取り用のロールにも見えるので、後の MR で dev-status に足せる。
+
+### 採らなかった案
+
+- **既存のプロジェクトも `full` にする**: 採らない。デプロイの瞬間に、誰も選んでいないプロジェクトで自動マージが始まる。
+- **自動マージ専用のユーザー（bot のアカウント）を作る**: 採らない。名前空間・監査・既存の試験（ユーザーの数・ID）に広く響く。
+  作成者の名前で記録し、主体は資格情報の種類（`auto_merge`）で区別する。
+- **MR 自身のパイプラインが緑になるまで待ってからキューに入れる**: 採らない。キューは前に並ぶ MR を含めたマージ結果で試すので、
+  同じ試験を 2 回回すことになる。赤が分かっていれば先に止める（`pipeline_failed`）。
+
+### F. C9 のレビューで変えた点（2026-11-14、security-reviewer + authz-matrix-auditor）
+
+- **`forge/risk` の `neutral` は、`warn` の規則だけを名指しするときだけ「警告付きで進む」**。`content_not_scanned` など、変更の一部を確かめられなかった
+  規則（`forge_core::auto_merge::NOT_ASSESSED_RULES`）を含むとき、または規則を読めないときは `not_assessed` の停止。
+- **着地でも危険を判定し直す**: 自動マージのエントリーは、着地の判定（`decide_queued`）の中で、その head の `forge/risk` をゲートの
+  トランザクションで読み直す。キューに入れた後に `stop` になったものは着地せず、`FG-REVIEW-0026` で列から外れる。
+  キューの「1 本で走る」も、`forge/risk` が `success` でない head（`failure`・`error`・`neutral`）に広げた。
+- **git を読む前に決める**: 自動マージの worker は、リポジトリの中身（変更されたパス、マージの状態）を読む前に `authorize(MergeQueueEnqueue)`
+  を `Resource::AutoMerge` で決める（`auto_proof`）。キューの組み立ても、自動マージのエントリーを同じ判定で通す（手で方式・停止を見ない）。
+- **作成者の役割**: 自動マージはその MR の作成者のためにマージするので、作成者がプロジェクトの Developer 以上でなければキューに入れず、着地もしない
+  （`reason=author_role`）。
+- **残すこと（M4 の締めで扱う）**: `forge/risk` は head とマージ基点の差分で判定し、キューで前に並ぶ MR を含めたマージ結果の差分では判定しない
+  （前に並ぶ MR もそれぞれ判定され、組み合わせはキューのパイプラインが試す）。インスタンスの許可 `merge.allow_full_auto` も M4 の締めの項目。
+
+## Amendment（2026-11-17、M4 の締め）: インスタンスの `merge.allow_full_auto` とマージ結果の危険の判定
+
+**出どころ**: 2026-11-13 の Amendment（C9）F の「残すこと（M4 の締めで扱う）」の 2 項目。2026-10-30 B、2026-11-03 B の
+`merge.allow_full_auto`。計画 14 の C8 / C9 と M4 の締め。
+
+### A. インスタンスの `merge.allow_full_auto`
+
+- 表 `forge.auto_merge_instance` に列 `allow_full_auto`（既定 `true`）・`allow_full_auto_by`・`allow_full_auto_at`
+  （マイグレーション `20261224100000`、追記だけ）。既定を許可にしたのは、今の動き（新しいプロジェクトは `full`）を変えないため。
+- 変えるのは **インスタンスの管理者だけ、人だけ、Web のセッションだけ**（Action `AutoMergeFullAutoManage`、
+  `PUT /api/v1/admin/auto-merge/allow-full-auto`、`{"allowed": bool}`）。方式そのもの（`AutoMergeSettingsManage`）と同じく
+  セッションだけにした（方針の変更で、緊急停止ではないため。全体をすぐ止めたいときは従来の緊急停止 `…/admin/auto-merge/stop`、
+  トークンでも可）。権限の表に allow と deny の行（管理者のセッション allow。管理者のトークン・エージェント・Owner・Maintainer・
+  無効な管理者・匿名・自動マージの主体は deny、サービスアカウントと bot は people-only の生成行）。監査
+  `auto_merge.allow_full_auto_changed`（resource は instance）。
+- 許可が無い間:
+  - `full` を選ぶ `PUT …/projects/{id}/auto-merge` は **FG-REVIEW-0032** AutoMergeFullNotAllowed（409、info）。許可はインスタンスの
+    行を共有ロックで読む同じトランザクションで確かめる。
+  - 既に `full` のプロジェクトは実効 `reserve`（`AutoMergeMode::effective`。2026-11-03 B の「`reserve` に戻る」を、保存した値を
+    書き換えずに実効の段で行う。許可を戻せば、`full` のまま残したプロジェクトはそのまま動き出す）。自動マージの主体の判定
+    （`authorize()` の自動マージの腕）は `FG-AUTH-0003 reason=full_auto_not_allowed` で断る。キューにある自動マージのエントリーは
+    バッチの組み立てと着地の判定で `reason=full_auto_not_allowed` で外れる（`off` / `reserve` に変えたときの `auto_merge_off` と同じ扱い）。
+  - MR の 1 行は `held reason=full_auto_not_allowed`（止めではなく保留。画面は「管理者がこのサーバーで完全自動マージを許可して
+    いないので、自動ではマージしません」と「準備ができたらマージ」）。`conditional` は影響を受けない。
+- doctor の行 `review.auto_merge`: 許可しているときは ok（`full` のプロジェクトの数）、外していて `full` のプロジェクトがあれば warn。
+- **Owner への通知**（2026-10-30 B の「Owner に通知する」）はこの段では作らない。MR の 1 行・プロジェクトの設定の画面の警告・
+  doctor の行で代える（通知の種類の追加はマイグレーションが要る。後の MR）。
+
+### B. マージ結果の危険の判定（着地の前）
+
+- 2026-11-13 F の「`forge/risk` は head とマージ基点の差分で判定し、キューで前に並ぶ MR を含めたマージ結果の差分では判定しない」を
+  閉じる。**緑になった列車が着地する前に**、バッチに自動マージのエントリーがあれば、`forge/risk` の **同じ規則** を列車の各段の
+  マージ結果に当てる: 差分は **バッチの土台（target の先端）から、その段（その MR までを土台の上にマージしたコミット）まで**。
+  これは target に書かれる木そのもの（最後の段は列車の先端）。1 件のバッチなら、その MR のマージ結果。
+- 規則を写さない: forge-checks の `Risk` の 1 つのターゲットの評価（`target_at`。head の判定と同じ関数で、土台を明示しただけ）、
+  `assess()`、`forge_core::auto_merge::deterministic_layer` をそのまま使う。forge-review（キュー）と forge-checks（規則）は
+  機能クレートどうしなので、forge-core の trait `MergeResultAssessor` で会う（`forge serve` が forge-checks の `Risk` を渡す）。
+  結果は記録しない（チェックの実行は head のもの。マージ結果の判定はキューのログ `forge.merge_queue.merge_result_assessed` と
+  `forge.risk.merge_result_assessed`）。
+- 決め方（`merge_result_decision`、純粋な関数）: 段を順に見て、
+  - 自動マージのエントリーの段が `stop` で、その前の段が `stop` でない → **そのエントリーを止める**（その MR が加わって初めて
+    危険になった。単独でも、前の MR と合わせてでも）。`FG-REVIEW-0026`、列からの理由 `merge_result_<class>`（例
+    `merge_result_program_breakage`）、MR の 1 行は `stopped reason=merge_result_risk` と分類。同じ版は入れ直さない（`checks_failed`
+    と同じく固定）。他のエントリーは順のまま列に戻り、作り直した列車で試す。
+  - 前の段が既に `stop`（人のエントリーが持ち込んだ。人のマージは自動マージの分類では止めない） → バッチをそのエントリーの前で
+    切る（`batch_limit` = その位置、`merge_result_cut`）。人の分が入った後の target で、自動マージのエントリーを判定し直す。
+  - その段の `stop` が大きさの上限だけ（`too_many_changes`・`content_not_scanned`・`critical_content_unread`、
+    `SIZE_LIMITED_RULES`）で、先頭の段でない → 切る（合わせたせいで読み切れないだけかもしれない。小さなバッチで判定し直し、
+    単独でも当たれば止める）。
+  - 判定できない答え（`Pending`）は `not_assessed` の `stop`。
+  - 自動マージのエントリーの無いバッチは判定しない（人のマージは止めない）。
+- 判定の失敗（git・DB・時間切れ）は手番の失敗として返し、次の手番でやり直す（着地しない方へ倒れる）。期限を過ぎれば従来どおり
+  FG-CI-0024 でバッチを捨てる。
+- 試験（本物の git と DB）: 2 つの MR がそれぞれ 300 行を消し（単独では 500 行に届かない）、合わせると大量の削除になる。自動マージで
+  同じバッチに入ると 2 本目が `merge_result_program_breakage` で止まり、1 本目だけが入る。同じ 2 本を人が入れれば両方入る。
+
+### 採らなかった案
+
+- **マージ結果の判定を `forge/risk` のチェックの実行として記録する**: 採らない。チェックの実行は (project, head) ごとで、列車の段は
+  MR の head ではない。記録すると MR の画面の forge/risk が列車の結果で上書きされる。
+- **段ごとの差分（前の段からその段まで）だけで判定する**: 採らない。大量の削除のように、合わせた量で決まる規則が当たらない。
+- **合わせると危険なら赤と同じく二分する**: 採らない。二分すると 1 本ずつ別々に入り、合わせた危険（大量の削除など）が止まらずに
+  target に入る。合わせた結果に `stop` の分類が出たら止める、が求められたこと。
+- **許可が無いとき `full` を `off` に書き換える**: 採らない。許可を戻したときに Owner が選び直す必要があり、誰がいつ選んだかの記録
+  （`mode_by`・`mode_at`）も失う。実効の段で `reserve` として扱う。
+
+## Amendment（2026-11-16、M4 C14）: 自動修正の土台と決定的な修正
+
+**出どころ**: 計画 14 §5 の C14（`feat/ci-autofix-deterministic`、§6 の M4 の段の「計画の抜け」として 2026-11-14 に追加）、計画 04 C-5。
+LLM による修正と衝突の解消案（04 C-4）は M5（`forge-llm`）で、ここでは作らない。§1 の ②（入力の組み立て）・⑤⑥（候補のパイプラインと判定）は
+LLM の修正とともに M5 で入れる。
+
+### A. 決めたこと
+
+- **既定は無効**。表 `forge.project_autofix`（行がない = 無効。古いプロジェクトも新しいプロジェクトも同じ）。Maintainer 以上の人だけが
+  `PUT /api/v1/projects/{id}/autofix`（Action `AutofixSettingsManage`、人だけ、`api`）で有効・無効にし、監査 `autofix.settings_changed`。
+  有効にした人が **enabler** で、ボットの書き込みのたびにその人の今のロールで判定する（§2.5 のボット ∩ 作成者 ∩ enabler）。
+  MR ごとの有効・無効（`MergeRequestAutofixToggle`）は M5 で足す。サービスアカウント・ボットが作った MR は対象外（決定 5。`author_not_a_person`）。
+- **trigger**（購読者 `autofix-triggers`、`independent`）: MR の **今のマージ結果**（`merge_result_refs`）の `ci/pipeline` が `failure`
+  になった `check.completed`、と `merge_request.conflict_detected`。有効なプロジェクトの開いた MR にだけ、(MR, trigger, head, target)
+  ごとに 1 行の `queued` の試行（`forge.autofix_attempts`）を書く。購読者は git を呼ばない。
+- **修正は対象ブランチの `.forge-ci.yml` の `autofix.fixers` だけ**（MR の tree からは読まない）。種類は `format`・`lint`（パイプラインの失敗）と
+  `regenerate`（ロックファイル・生成ファイルの再生成。衝突は **衝突したパスがすべてその修正の `paths` に入るときだけ**、04 C-5）。
+  修正のジョブはイメージ・スクリプト・時間だけを持ち、`stage`・`needs`・`services`・`secrets`・`artifacts`・`tags` は書けない（`key_unknown`）。
+  1 回の試行 = 1 つの修正。変わらなかった・失敗したら、同じ head で次の修正を試す（なくなれば `skipped reason=no_fix`）。MR あたり 24 時間に 6 回まで（§3）。
+- **Runner の出力は tree だけ**（§1 ③④）: サーバーが **入力のコミット**（パイプラインの失敗は head の tree、衝突はサーバーが自分で計算した
+  `merge-tree --write-tree` の衝突の tree。どちらも `.forge-ci.yml` だけ対象ブランチのものに差し替え、親は head〔、target〕）を書き、
+  修正だけのパイプライン（source `autofix`、MR に結びつけない、保護なし、シークレットなし、`ci/pipeline` を報告しない）を作る。
+  Runner は修正のスクリプトのあと、**マウントの外の自分のリポジトリ**（作業ツリーの `.git` は読まない）で作業ツリーを 1 つの運搬用のコミットに記録し、
+  `refs/forge/autofix ^<入力>` の bundle を成果物 `autofix.bundle` として返す（変わらなければ返さない = `no_change`）。
+- **サーバーの検査**（すべて通ったときだけ積む）: **隔離領域**（リポジトリの `objects/` の下の一時のオブジェクトのディレクトリ。git の push の
+  隔離と同じく、検査のすべての git を `GIT_OBJECT_DIRECTORY` = 隔離領域、`GIT_ALTERNATE_OBJECT_DIRECTORIES` = リポジトリの objects で動かす）を作り、
+  成果物を **1 回だけ** 読んで隔離領域に写しながら sha256 が行と同じことを確かめる → bundle のヘッダを先に読み、ref は `refs/forge/autofix` の 1 つ、
+  前提は **入力のコミットだけ**（衝突でも入力のコミットが head と target を親に持つ）→ `fetch.fsckObjects` で隔離領域にだけ取り込む（ref は書かない。
+  hooks は空のディレクトリ）→ bundle が持ち込んだオブジェクトを展開後の大きさで数える（blob は 1 つ 1 MiB、合計 128 MiB まで。delta bomb はここで拒否）
+  → 運搬用のコミットの親が入力のコミットでなければ拒否 → `.forge-ci.yml` を変えていれば拒否
+  → ボットの tree = 候補の tree の `.forge-ci.yml` を base のものに戻したもの → `diff-tree -r --no-renames --raw`（base とボットの tree）を
+  `forge_core::autofix::check_scope` で判定 → 変わったファイルを 1 MiB まで読み、秘密情報は拒否、バイナリは提案、衝突は §1.2 のとおり
+  **衝突したパスの衝突した hunk の中だけ**（`within_conflict_hunks`: ブロックの外の行はすべて順に残し、印は残さない）で、衝突したパスはすべて解消されていること。
+- **範囲の規則**（§2.1 の M4 の形）: 拒否（`FG-GIT-0037`、alert）は、修正の `paths` の外、衝突していないパス、§2.1 の固定の拒否
+  （`.forge-ci.yml`、`.forge/**`、`CODEOWNERS`、`Cargo.toml`、`build.rs`、ツールチェーン、`.claude/**` などのエージェントの設定、秘密情報らしい名前）、
+  対象ブランチの `.forge-ci.yml` のスクリプトが名指しするファイル、削除、100644 以外のモード、`.git` の変種などの不正なパス、大文字小文字だけの衝突、100 ファイル超、
+  1 MiB 超。**提案だけ**（`FG-REVIEW-0031`）は、マイグレーション・バイナリ・保護されたパス（`forge_core::auto_merge::is_protected_path`）。
+  提案は MR の 1 行がパスを名指しする（ボットはコメントを書かない。MR のコメントでの提案は M5）。
+- **ボットのコミット**: サーバーが `commit-tree`（作者・コミッター `forge-autofix <autofix@forge.invalid>`、メッセージ `autofix(<trigger>): …`、
+  トレーラー `Forge-Autofix-Attempt` / `-Trigger` / `-Fixer`、`Forge-Request-Id`、`Signed-off-by` なし）。真実は `forge.autofix_attempts.commit_sha`
+  （ソースブランチを動かす **前に** 記録するので、MR の版のジョブはこの head に **承認を引き継がない**。決定 7）。
+- **反映**: 着地の直前に DB の事実で判定し直し（`prove(RepoPush)`）、ソースブランチを head から比較して交換で進め（動いていれば `superseded`、
+  `FG-GIT-0038`。force push も人のコミットの上書きもしない）、push として記録する（`repository.pushed`: MR の版、パイプライン）。
+  候補のパイプライン（§1 ⑤⑥）は M4 では回さない: 決定的な修正の結果は、積んだ後の MR の通常のパイプラインが確かめる（承認は取り消されるので、
+  緑になるまでマージされない）。
+- **ボットの主体**: `Credential::Autofix`（`Principal::autofix()`、人でない、ログインもトークンもない、forge-review の worker だけが作る:
+  試験 `only_the_autofix_worker_builds_the_autofix_bot`）。`authorize()` の最初の腕（`forge-auth/src/autofix.rs`）で、許すのは
+  **`RepoPush` を `Resource::Autofix` の上でだけ**: ブランチ、早送り、**保護なし（管理者の MR でも）**、MR が開いている、自動修正が有効、
+  作成者と enabler が有効な Developer 以上。それ以外の Action（承認、マージ、キュー、予約、保護 ref・保護パス、設定、デプロイ、代理、読み取り）は
+  すべて `FG-AUTH-0003 reason=autofix_not_allowed`（`matrix_rows_autofix.rs` が全 Action の deny を生成）。他の主体は `Resource::Autofix` を断られる。
+  §2.5 の `AutofixPush` / `AutofixCandidateWrite` を別の Action にせず `RepoPush` に寄せたのは、ルートを持たない Action を置く場所（`app::INTERNAL`）が
+  まだないため（ゲート `authz-coverage` はルートか `PLANNED` を求める）。判定の点は同じで、M5 で `INTERNAL` を入れるときに分ける。
+- **見え方**: MR の 1 行 `GET …/merge-requests/{iid}/autofix`（`MergeRequestRead`）。画面は「何を自動で直したか / なぜ拒否・提案だけにしたか /
+  次に何をするか」を 1 行で出す（ja / en / id）。試行の終わりはイベント `merge_request.autofix_finished`（integration の分類: kanflow が読める）。
+- **エラーコード**: `FG-GIT-0037` AutofixCandidateInvalid（alert、Runbook `autofix`）、`FG-GIT-0038` AutofixLandingRaced（info）、
+  `FG-CI-0031` AutofixFixerFailed（warn）、`FG-REVIEW-0031` AutofixProposalOnly（info）、`FG-AUTH-0024` AutofixPushDenied（warn。§5 の表では alert
+  だったが、保護されたソースブランチや権限の変化は普通に起きるので warn にした）。
+
+### B. 採らなかった案
+
+- **新しい機能クレート `forge-autofix`**: 今は作らない。M4 の worker は MR の書き込み（forge-review の Reverter と同じ形）なので forge-review に置き、
+  成果物のファイルは forge-cli が渡す関数（`BundleFile`）で読む（機能クレートどうしは依存しない）。LLM の部分（M5）で分ける。
+- **本体のリポジトリへ直接 `fetch` する**（第 1 版）: レビューで改めた。拒否した候補のオブジェクトが本体に残り、展開後の大きさも測れない。
+  隔離領域で検査し、すべて通った後だけ（着地の直前の判定のあと）オブジェクトを本体に移す（pack は .idx を最後に、loose は既にあれば残す）。
+  失敗のどの経路でも隔離領域は消える（試験 `a_refused_import_leaves_no_new_objects`、`an_oversized_unpacked_blob_is_refused`）。
+- **Runner が作業ツリーの `.git` で bundle を作る**: 採らない。コンテナが書ける `.git`（hooks、`core.fsmonitor` など）を Runner のホストの git が読むことになる。
+
+### C. 残すこと（M5 と M4 の締め）
+
+- **ボットのコミットかどうかは `forge.autofix_attempts.commit_sha` だけで決める**。作者の email（`autofix@forge.invalid`）やトレーラーで
+  ボットのものとして扱う・表示することはしない（だれでも書ける）。承認を引き継がない判定（`is_bot_commit`）も SHA だけを見る。
+- 人の push のボットの ID・`Forge-Autofix-` のトレーラーを pre-receive で拒否する（§2.5）のは **M5 に送る**。今は SHA だけを真実にしているので、
+  偽のボットの ID は何の権限も得ない。
+- 「AI 変更」タブ、P-9 の `autofix`、`forge doctor` の `autofix.stuck_attempts` / `autofix.orphan_candidate_refs`、指標 `forge_autofix_*`、
+  試行の期限（2 時間）、緊急停止 `AutofixPause`（インスタンス全体。今はプロジェクトごとの無効化だけ）、MR ごとの有効・無効。
+- §2.2 のテストを弱めない判定（JUnit の件数）は候補のパイプラインとともに M5。

@@ -13,6 +13,7 @@ M4 C7: MR のパイプラインは head ではなく **マージ結果**（`refs
 | `list` / `get`（`PipelineRead`） | ルートの proof の上で |
 | `cancel`（`PipelineCancel`）、`retry`（`PipelineRetry`）、`run_manual`（`PipelineCreate`） | `ChangeRequest`（`request_id` と資格情報の id）とルートの proof を受け、**変更のトランザクションの中で判定をやり直し**（ロックした事実で `authorize()`）、監査の行を同じトランザクションで書く。変更の後のパイプラインを返す（無ければ FG-REPO-0005 `resource=pipeline`） |
 | `MarkMeter` | コミットの機密の印を測る（呼ぶ側が実装する。forge-cli は `forge_checks::confidential` で、FG-AUTH-0022 と同じ規則） |
+| `ai_eval::report_ai_eval_checks(db, store, baselines, request_id)` | 計画 17 P17-2（ADR-0034）: 成果物 `eval-report.json` を宣言したパイプライン（`ci_pipelines.ai_eval_job`）のチェック `forge/ai-eval` を書く worker の 1 回（タスク `ci_ai_eval`）。報告は保存先から（sha256 を確かめる）、基準 `evals/baselines/<models>.json` は `BaselineSource`（browse API）でパイプラインのコミットから。判定は `forge_core::ai_eval`。報告・基準が無い・壊れているときは `error`（FG-AIASSET-0002 / 0003 / 0007）で、成功にしない。読みの一時の失敗は書かずに次の回へ |
 | `branch_patterns(&ProtectionRules)` | 保護ブランチのパターン（`forge/ci-lint` と同じ写像。機能クレートどうしは依存しないので重複している） |
 
 ## 計画の手順（`plan_and_record`）
@@ -121,9 +122,34 @@ FG-CI-0018 登録の無い名前、FG-CI-0016 鍵）。ログの追記は `log_m
 - C4（済み）: ジョブの fetch の Smart HTTP（`refs/pipelines/<id>/head`、`Pipelines::job_copy` が判定の材料を 1 文で読む。ルートは forge-web の
   `routes::job_fetch`）と `forge-runner`（別のクレート）。スクリプトは Runner が `definition_hash` の `.forge-ci.yml` から読む。
 - C5（済み）: CI の出力の読み取りを `copy_mark` と先端の印で判定する（`undecided` はエージェントに閉じる）。上の「CI の出力」。
-- C12: 手動・定期の実行の保護（今は保護されない扱い）。
+- C12（済み）: 手動のジョブ・定期の実行・仕様の公開（下の「手動のジョブと定期の実行（M4 C12）」）。手動・定期は保護されないまま。
 - C3 / C6（済み）: シークレットは `secrets_allowed()` だけで判定する（上）。C11: 再実行されたデプロイのジョブも人の `DeployApprove` を待つ。
 - C5b: 90 日より古いパイプライン・ジョブ・ログ・失敗の行を消すジョブ（C5 から分けた）。
+
+## 手動のジョブと定期の実行（M4 C12）
+
+- **手動のジョブ**（`manual`、`when: manual`）: `manual` の状態で作り、`Pipelines::play_job`（`PipelineCreate`）で `pending` にする。
+  終わったパイプラインは `running` に戻る。監査 `pipeline.job_played`。何も待たない（forge-ci）ので、`settle_pipeline` は待っている手動の
+  ジョブを数えない。手動のジョブだけのパイプラインは `skipped`。409 FG-CI-0003 `operation=play`（`not_manual` / `pipeline_state` / `needs_not_succeeded`）。
+- **定期**（`schedules`）: `Pipelines::schedules`（`PipelineRead`）、`create_schedule` / `update_schedule` / `delete_schedule`
+  （`PipelineScheduleManage`: Maintainer 以上、人だけ。保存した人が持ち主）。`ScheduleDraft::check` が FG-WEB-0006（`param`・`reason`）を決める。
+  worker のタスク `ci_schedules` が `forge_db::ci_schedules::claim_due` で期限の来たものを取り、ジョブ `ci.schedule_fire` が `fire_schedule`:
+  ブランチの先端を `prepare`（push と同じ計画、`source = schedule`、保護されない）し、`fire_schedule_decided` のトランザクションの中で
+  `owner_decision`（持ち主を Web のセッションの人として `PipelineCreate` を `prove`）。拒否は FG-CI-0026（warn、`forge.ci.schedule_refused`）と
+  定期の行の `last_outcome = refused`。ADR-0029 Amendment 2026-11-13。
+- **仕様の公開**（`spec_publish`、計画 04 §6）: 版の形のタグを作る push ごとのジョブ `spec.publish` で、タグのコミットが既定のブランチの
+  上にあり（`merge-base --is-ancestor`）、自身の仕様のディレクトリ（`.forge/repo.yml` の `path:`、既定 `spec`）を持つときだけ、
+  `forge_db::spec_releases::record_release` がイベント `spec.released` を 1 回書く。
+
+| コード | いつ |
+|---|---|
+| FG-CI-0026 ScheduleOwnerNotAllowed | 定期の持ち主が今は `PipelineCreate` を許されない（warn、runbook `ci-pipelines`） |
+| FG-CI-0027 ScheduleLimitReached | 1 プロジェクト 20 件を超える作成（409） |
+| FG-CI-0028 ScheduleRateLimited | 定期のパイプラインが 1 時間の上限（プロジェクト 12、全体 120）に達した（warn、runbook `ci-pipelines`） |
+
+C12 のセキュリティレビュー: 保護されたパイプラインの手動のジョブは `PipelinePlayProtected`（Maintainer、人だけ）も要る。断られた定期は止める
+（`pipeline_schedule.deactivated`）。前のパイプラインが動いている間は `busy`。`spec.released` は (プロジェクト, タグ) で 1 回、人の push と
+保護されたタグだけ。
 
 ## 依存の向き
 

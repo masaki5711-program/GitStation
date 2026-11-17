@@ -115,6 +115,20 @@ pub enum Command {
         #[command(subcommand)]
         command: QueueCommand,
     },
+    /// Auto-merge (M4 C9): a project's mode and emergency stops, a merge
+    /// request's auto-merge line, and the emergency stop.
+    #[command(disable_help_subcommand = true)]
+    AutoMerge {
+        #[command(subcommand)]
+        command: AutoMergeCommand,
+    },
+    /// The deterministic autofix (M4 C14): a project's switch (off by
+    /// default; a Maintainer turns it on or off) and a merge request's line.
+    #[command(disable_help_subcommand = true)]
+    Autofix {
+        #[command(subcommand)]
+        command: AutofixCommand,
+    },
     /// An integration's event feed (M3 I1c): events, cursor — with the
     /// integration's own service account token.
     #[command(disable_help_subcommand = true)]
@@ -170,6 +184,20 @@ pub enum Command {
         #[command(subcommand)]
         command: CiCommand,
     },
+    /// Agent configuration (plan 16): verify .claude/ against
+    /// agent.lock.json and the part signatures, on your working tree.
+    #[command(disable_help_subcommand = true)]
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
+    /// AI assets (plan 17): lint skills, playbooks, agents, models and
+    /// evaluation cases on your working tree (never the server).
+    #[command(name = "ai-asset", disable_help_subcommand = true)]
+    AiAsset {
+        #[command(subcommand)]
+        command: AiAssetCommand,
+    },
     /// Deployments (M4 C11): environments, targets, requests and
     /// approvals of a project.
     #[command(disable_help_subcommand = true)]
@@ -206,6 +234,12 @@ pub enum Command {
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    },
+    /// Your SSH keys for git over SSH: list, delete (add one in the browser).
+    #[command(name = "ssh-key", disable_help_subcommand = true)]
+    SshKey {
+        #[command(subcommand)]
+        command: SshKeyCommand,
     },
     /// Your notifications: the in-app list (M3 U4) and your settings (M3 N1).
     #[command(disable_help_subcommand = true)]
@@ -994,6 +1028,14 @@ pub enum MrCommand {
         #[arg(long, value_parser = parse_wait_secs, value_name = "SECS", requires = "wait")]
         wait_timeout: Option<u64>,
     },
+    /// Revert a merged merge request in one step (M4 C10): opens a merge
+    /// request from the new branch revert/mr-<iid> into its target.
+    Revert {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+        #[arg(long, value_parser = parse_id, value_name = "IID")]
+        iid: i64,
+    },
     /// Approve the head you reviewed (--sha; M3 R5). The answer says
     /// whether the approval counts now.
     Approve {
@@ -1308,6 +1350,21 @@ pub enum TokenCommand {
     },
 }
 
+/// `gstn ssh-key` (M4 C13).
+#[derive(Subcommand, Debug)]
+pub enum SshKeyCommand {
+    /// Your SSH keys (fingerprints) and the server's host key fingerprints.
+    List,
+    /// Delete one of your SSH keys. Needs --yes.
+    Delete {
+        #[arg(value_parser = parse_id)]
+        id: i64,
+        /// Confirm (gstn never prompts).
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 /// `notifications set --email`.
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailSwitch {
@@ -1600,6 +1657,65 @@ pub enum MirrorCommand {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum AutofixCommand {
+    /// A project's autofix switch (off by default).
+    Status {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+    },
+    /// Turn the project's autofix on (people only; Maintainer). You become
+    /// the person the bot's commits are checked with.
+    Enable {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+    },
+    /// Turn the project's autofix off (people only; Maintainer).
+    Disable {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+    },
+    /// What the autofix did with a merge request (applied, proposed,
+    /// refused, failed, …) and why.
+    Mr {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+        #[arg(long, value_parser = parse_id, value_name = "IID")]
+        iid: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AutoMergeCommand {
+    /// A project's auto-merge: its mode and the emergency stops.
+    Status {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+    },
+    /// What auto-merge did with a merge request (queued, waiting, held,
+    /// stopped) and why.
+    Mr {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+        #[arg(long, value_parser = parse_id, value_name = "IID")]
+        iid: i64,
+    },
+    /// Emergency stop of the project's auto-merge — Maintainer.
+    Stop {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+    },
+    /// Resume the project's auto-merge — Maintainer.
+    Resume {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+    },
+    /// Emergency stop of auto-merge on the whole instance — administrator.
+    InstanceStop,
+    /// Resume auto-merge on the instance — administrator.
+    InstanceResume,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum QueueCommand {
     /// Add a merge request to its target's merge queue: it is merged once
     /// a pipeline on it, together with what is ahead of it, passes (as a
@@ -1751,6 +1867,83 @@ pub enum PipelineCommand {
         /// The file to write (created new, never over an existing one).
         #[arg(long, value_name = "FILE")]
         output: std::path::PathBuf,
+    },
+    /// Start a `when: manual` job (M4 C12, Developer).
+    Play {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        pipeline: i64,
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        job: i64,
+    },
+    /// A project's pipeline schedules (M4 C12): list (readers); create,
+    /// update, delete (a Maintainer, a person, who becomes the owner).
+    #[command(disable_help_subcommand = true)]
+    Schedule {
+        #[command(subcommand)]
+        command: PipelineScheduleCommand,
+    },
+}
+
+/// The settings of `gstn pipeline schedule create|update`.
+#[derive(clap::Args, Debug)]
+pub struct ScheduleArgs {
+    /// What it is for (one line, at most 255 bytes).
+    #[arg(long, value_parser = parse_text)]
+    pub description: String,
+    /// The branch (`main` or `refs/heads/main`).
+    #[arg(long = "ref", value_parser = parse_text, value_name = "BRANCH")]
+    pub git_ref: String,
+    /// Five-field cron, at most once every 5 minutes (`0 2 * * *`).
+    #[arg(long, value_parser = parse_text)]
+    pub cron: String,
+    /// The UTC offset the rule is read at, in minutes (540 = JST, 420 = WIB).
+    #[arg(
+        long = "utc-offset",
+        value_name = "MINUTES",
+        allow_hyphen_values = true
+    )]
+    pub utc_offset: i32,
+    /// Save it paused (it never runs until saved active).
+    #[arg(long)]
+    pub inactive: bool,
+}
+
+/// `gstn pipeline schedule` (M4 C12).
+#[derive(Subcommand, Debug)]
+pub enum PipelineScheduleCommand {
+    /// The project's schedules: branch, rule, owner, next and last run.
+    List {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+    },
+    /// Create a schedule; you become its owner (it runs with your rights).
+    Create {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+        #[command(flatten)]
+        settings: ScheduleArgs,
+    },
+    /// Replace a schedule's settings; you become its owner when the branch,
+    /// rule or offset changes (or after its owner was refused).
+    Update {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        schedule: i64,
+        #[command(flatten)]
+        settings: ScheduleArgs,
+    },
+    /// Delete a schedule.
+    Delete {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        schedule: i64,
+        /// Confirm (gstn never prompts).
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -2105,6 +2298,54 @@ pub enum CiCommand {
     Variable {
         #[command(subcommand)]
         command: CiVariableCommand,
+    },
+}
+
+/// `gstn agent` (plan 16 A1, ADR-0032): the agent configuration's checks
+/// on the working tree. Local only: nothing is sent.
+#[derive(Subcommand, Debug)]
+pub enum AgentCommand {
+    /// Check the repository's managed files (.claude/, CLAUDE.md,
+    /// .mcp.json) against .gitstation/agent.lock.json, and every part's
+    /// digest and signature with the local public keys; or, with --part,
+    /// one part directory (part.toml, paths, static scan, digest).
+    Verify {
+        /// A part directory to check instead of the repository's lock.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["lock", "keys"])]
+        part: Option<PathBuf>,
+        /// The lock (default: .gitstation/agent.lock.json at the root of
+        /// the repository found upward).
+        #[arg(long, value_name = "FILE")]
+        lock: Option<PathBuf>,
+        /// The public key list (default: agent-keys.json in the gstn
+        /// configuration directory).
+        #[arg(long, value_name = "FILE")]
+        keys: Option<PathBuf>,
+        /// With --part: the internal hosts an MCP server may name (an
+        /// exact host, or .suffix for its subdomains).
+        #[arg(long, value_delimiter = ',', value_parser = parse_text, value_name = "A,B", requires = "part")]
+        mcp_allowed_hosts: Option<Vec<String>>,
+    },
+}
+
+/// `gstn ai-asset` (plan 17 P17-3, ADR-0035): the AI asset lint on the
+/// working tree (local only: nothing is sent), and a project's
+/// ai_assets.enabled.
+#[derive(Subcommand, Debug)]
+pub enum AiAssetCommand {
+    /// Check the AI assets: skill front matter, playbook ↔ skill ↔ tool
+    /// allowlist ↔ profile, models pinned by digest (never latest), case
+    /// shape, provenance and raw data, thresholds only as proposals.
+    Lint {
+        /// The asset repository (default: the repository found upward).
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// Whether a project's ai_assets.enabled is on (who changed it last).
+    /// Changing it is a Maintainer's in the browser.
+    Status {
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
     },
 }
 

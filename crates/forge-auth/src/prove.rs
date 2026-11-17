@@ -186,7 +186,12 @@ impl<R: ResourceCtx> Authorized<R> {
         // A CI principal (M4 C3) has no account to re-read: its credential's
         // own state was read with the request (a disabled runner or a
         // revoked job token never authenticated).
-        if let Credential::Runner(_) | Credential::Job(_) = self.principal.credential() {
+        // The auto-merge principal (M4 C9) has no account either.
+        if let Credential::Runner(_)
+        | Credential::Job(_)
+        | Credential::AutoMerge
+        | Credential::Autofix = self.principal.credential()
+        {
             return prove(&self.principal, self.action, fresh);
         }
         let principal = match self.principal.user() {
@@ -339,8 +344,13 @@ impl ResourceCtx for ProjectCtx {
 pub enum LoadedTarget {
     /// A personal namespace and its user.
     User(UserId),
-    /// A group and the caller's effective role on it.
-    Group { id: GroupId, role: Option<Role> },
+    /// A group, the caller's effective role on it and how it is seen
+    /// (plan 15 MR 3).
+    Group {
+        id: GroupId,
+        role: Option<Role>,
+        sight: forge_core::GroupSight,
+    },
     /// A project and the caller's access facts.
     Project(LoadedProject),
 }
@@ -350,7 +360,7 @@ impl LoadedTarget {
     pub fn view(&self) -> NamespaceView {
         match *self {
             LoadedTarget::User(_) => NamespaceView::User,
-            LoadedTarget::Group { role, .. } => NamespaceView::Group { role },
+            LoadedTarget::Group { role, sight, .. } => NamespaceView::Group { role, sight },
             LoadedTarget::Project(p) => NamespaceView::Project(ProjectView {
                 visibility: p.visibility,
                 role: p.role,

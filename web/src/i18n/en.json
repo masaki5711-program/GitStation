@@ -624,6 +624,55 @@
       "removeConfirm": "Remove the conditions",
       "removed": "The merge conditions of {{pattern}} were removed."
     },
+    "autofix": {
+      "title": "Autofix",
+      "intro": "When a merge request's pipeline fails or it conflicts with its target, GitStation can run the fixers registered under autofix.fixers in the target branch's .forge-ci.yml (format, lint --fix, lock file regeneration) and add the result as a commit by the autofix bot.",
+      "on": "Autofix is on.",
+      "off": "Autofix is off (the default).",
+      "changedAt": "(changed {{at}})",
+      "scope": "The bot only changes the paths a fixer lists, never protected branches. Migrations, binary files and protected paths are only proposed. Its commit removes every approval.",
+      "turnOn": "Turn autofix on",
+      "turnOff": "Turn autofix off",
+      "turnedOn": "Autofix is on. You are the person whose role the bot's commits are checked with.",
+      "turnedOff": "Autofix is off.",
+      "maintainerOnly": "Only a Maintainer (or higher) can turn autofix on or off."
+    },
+    "autoMerge": {
+      "title": "Auto-merge",
+      "intro": "When a merge request can be merged, GitStation's auto-merge adds it to the merge queue and merges it when the queue's test is green. Approvals and protected branch rules still apply.",
+      "mode": {
+        "off": "Off (people merge)",
+        "reserve": "Reserve only (a person presses \"Merge when ready\")",
+        "conditional": "Conditional (changes to authentication, migrations or configuration wait for a person)",
+        "full": "Fully automatic (the default of new projects)"
+      },
+      "current": "Current mode: {{mode}}",
+      "modeLabel": "Auto-merge mode",
+      "stopsOnly": "Auto-merge stops only when a change may break the program, destroy database data, leak a secret or change code that runs on developers' PCs, and during an emergency stop. A warning does not stop it.",
+      "save": "Save mode",
+      "saved": "The mode is now \"{{mode}}\".",
+      "ownerOnly": "Only the project's Owner can change the mode (signed in on the web).",
+      "stop": "Emergency stop auto-merge",
+      "resume": "Resume auto-merge",
+      "stopped": "Auto-merge is stopped. Queued auto-merge requests wait. People can still merge.",
+      "resumed": "Auto-merge is running again.",
+      "projectStopped": "Auto-merge of this project is under an emergency stop (since {{at}}).",
+      "instanceStopped": "An administrator stopped auto-merge for everyone (since {{at}}).",
+      "fullNotAllowed": "An administrator does not allow full auto-merge on this server. Projects set to \"Fully automatic\" are merged by people."
+    },
+    "aiAssets": {
+      "title": "AI assets",
+      "intro": "Turn this on only when this repository holds the PFS central AI's assets (skills, playbooks, models, evaluation cases). Then the asset lint, the rule that stops auto-merge when an evaluation case holds raw data, the rule that shows an asset change on the merge request as \"AI asset change\", and asset releases apply to this project. No other project changes.",
+      "on": "AI asset checks and rules: on",
+      "off": "AI asset checks and rules: off (default)",
+      "changedAt": "Last changed: {{at}}",
+      "turnOn": "Turn AI asset checks on",
+      "turnOff": "Turn AI asset checks off",
+      "turnedOn": "AI asset checks and rules are on.",
+      "turnedOff": "AI asset checks and rules are off.",
+      "maintainerOnly": "Only a Maintainer or above can change this, signed in on the web (never an agent, a bot or a service account).",
+      "offKeeps": "Turning it off keeps the history, past releases, signatures and deployment records; only the checks, the rules and new releases stop."
+    },
     "docLint": {
       "title": "Document checks during a migration",
       "intro": "Broken references between documents are errors in the forge/doc-lint check. While documents are being moved into GitStation, you can treat them as warnings until a date. After that date they are errors again by themselves.",
@@ -682,6 +731,33 @@
     "leaveBody": "The token is shown only once. If you leave now it is lost for good and you must create a new one.",
     "leaveConfirm": "Leave and lose the token",
     "createdStatus": "Token created."
+  },
+  "sshKeys": {
+    "title": "SSH keys",
+    "explain": "With an SSH key you can git clone, fetch and push over SSH. Use a key of your own (Ed25519 or ECDSA).",
+    "disabled": "SSH is off on this server. Use the HTTPS URL and an access token.",
+    "cloneHow": "Clone over SSH:",
+    "hostKey": "On the first connection, check that the host key fingerprint shown is this one:",
+    "none": "No SSH keys yet.",
+    "keyTitle": "Name",
+    "fingerprint": "Fingerprint",
+    "added": "Added",
+    "lastUsed": "Last used",
+    "never": "Never",
+    "delete": "Delete",
+    "deleteOf": "Delete {{title}}",
+    "deleteTitle": "Delete this SSH key?",
+    "deleteBody": "The key {{title}} will no longer work for git over SSH. This cannot be undone (the same key can be added again).",
+    "add": "Add an SSH key",
+    "key": "Public key",
+    "keyHelp": "Paste the contents of ~/.ssh/id_ed25519.pub (one line, ssh-ed25519 AAAA…). Never paste a private key.",
+    "keyRequired": "Paste a public key.",
+    "keyInvalid": "Paste one Ed25519 or ECDSA public key line (RSA is not accepted).",
+    "titleHelp": "A name that tells which device the key is on. Empty: the key's comment. Up to 100 characters.",
+    "titleLong": "The name is too long (up to 100 characters).",
+    "addButton": "Add key",
+    "addedStatus": "SSH key {{title}} added.",
+    "copyFingerprint": "Copy fingerprint"
   },
   "trash": {
     "dateUnknown": "Waiting for deletion",
@@ -1040,7 +1116,8 @@
       "mr_approved": "Merge request approved",
       "mr_merged": "Merge request merged",
       "mr_commented": "Comment on a merge request",
-      "mr_conflict_predicted": "Likely conflict with another merge request"
+      "mr_conflict_predicted": "Likely conflict with another merge request",
+      "mr_revert_drafted": "Pipeline failed after a merge (draft revert)"
     }
   },
   "inbox": {
@@ -1076,6 +1153,7 @@
       "commented": "{{actor}} commented on your merge request",
       "commentedBySystem": "Your merge request has a new comment",
       "conflictPredicted": "Your merge request is likely to conflict with another one",
+      "revertDrafted": "The pipeline failed after this was merged. Check the draft revert.",
       "other": "There is a new notification about your merge request"
     }
   },
@@ -1364,7 +1442,8 @@
       "skipped": "Nothing to run",
       "invalid": "Invalid definition",
       "error": "Could not read",
-      "created": "Waiting"
+      "created": "Waiting",
+      "manual": "Manual"
     },
     "source": {
       "push": "push",
@@ -1397,7 +1476,10 @@
       "pendingOperate": "Waiting to start. It starts when a runner is free. To stop it, press \"Cancel\".",
       "pendingAsk": "Waiting to start. It starts when a runner is free. If it must be stopped, ask a Developer or above of this project.",
       "runningOperate": "Running. The result will appear on this page. To stop it, press \"Cancel\".",
-      "runningAsk": "Running. The result will appear on this page. If it must be stopped, ask a Developer or above of this project."
+      "runningAsk": "Running. The result will appear on this page. If it must be stopped, ask a Developer or above of this project.",
+      "manualOperate": "Job “{{job}}” starts by hand. Press “Run” when it is ready to go.",
+      "manualAsk": "Job “{{job}}” starts by hand. To run it, ask a Developer or above of this project.",
+      "manualAskProtected": "Job “{{job}}” starts by hand. It runs on a protected branch, so to run it, ask a Maintainer or above of this project."
     },
     "problems": {
       "title": "Mistakes in .forge-ci.yml",
@@ -1423,7 +1505,11 @@
       "attempt": "attempt {{attempt}}",
       "needs": "waits for: {{needs}}",
       "log": "Log",
-      "logOf": "Log of the job \"{{job}}\""
+      "logOf": "Log of the job \"{{job}}\"",
+      "play": "Run",
+      "playing": "Starting…",
+      "playOf": "Run job “{{job}}”",
+      "manual": "Started by hand"
     },
     "log": {
       "title": "Log of the job \"{{job}}\"",
@@ -1440,7 +1526,48 @@
     "cancelConfirm": "This stops the running jobs midway. Cancel the pipeline?",
     "cancelYes": "Cancel it",
     "cancelNo": "Keep running",
-    "span": "{{from}} – {{to}}"
+    "span": "{{from}} – {{to}}",
+    "schedules": {
+      "title": "Schedules",
+      "subtitle": "Run a branch’s pipeline at set times. A schedule runs with the rights of whoever saved it and never uses secrets.",
+      "open": "View schedules",
+      "add": "Add schedule",
+      "listLabel": "Pipeline schedules",
+      "empty": "No schedules yet.",
+      "emptyManage": "Use “Add schedule” to pick a branch and a time.",
+      "emptyAsk": "To create one, ask a Maintainer or above of this project.",
+      "active": "Active",
+      "paused": "Paused",
+      "next": "Next {{time}}",
+      "owner": "Owner: user #{{id}}",
+      "ownerYou": "Owner: you",
+      "edit": "Edit",
+      "delete": "Delete",
+      "deleteConfirm": "Delete schedule “{{name}}”?",
+      "deleteYes": "Delete it",
+      "newTitle": "Add schedule",
+      "editTitle": "Edit schedule",
+      "description": "Description",
+      "branch": "Branch",
+      "cron": "Time rule (cron)",
+      "cronHelp": "Five fields: minute hour day month weekday. E.g. 0 2 * * * is every day at 2:00, 30 6 * * 1-5 is weekdays at 6:30. At most once every 5 minutes.",
+      "offset": "Time zone",
+      "activeLabel": "Active",
+      "ownerHelp": "Changing the branch or the time rule makes you the owner; from then on it runs with your rights. Editing the description or pausing and resuming keeps the owner.",
+      "save": "Save",
+      "saving": "Saving…",
+      "last": {
+        "never": "It has not run yet.",
+        "created": "Its last run started a pipeline.",
+        "noDefinition": "Its last run started nothing: the branch tip has no .forge-ci.yml. Add the file and push.",
+        "refMissing": "Its last run started nothing: branch {{branch}} does not exist. Create it, or choose another branch with “Edit”.",
+        "refusedManage": "Stopped: the owner may no longer run pipelines. Make it active from “Edit” and save, and it runs with your rights.",
+        "refusedAsk": "Stopped: the owner may no longer run pipelines. Ask a Maintainer of this project to save it again.",
+        "failed": "Its last run could not create a pipeline. Ask an administrator to look into schedule #{{id}}.",
+        "busy": "Its last run started nothing: the previous pipeline was still running.",
+        "capped": "Its last run started nothing: scheduled pipelines had reached their hourly limit. It runs again at its next time."
+      }
+    }
   },
   "editor": {
     "newTitle": "New file",
@@ -1522,6 +1649,56 @@
       "openMr": "Open a merge request"
     }
   },
+  "autofix": {
+    "label": "Autofix:",
+    "line": {
+      "running": "the {{fixer}} fixer is running on this merge request.",
+      "applied": "fixed automatically: the {{fixer}} fixer added commit {{sha}} (approvals start again). Check the new pipeline.",
+      "proposed": "not committed: the fix of {{fixer}} touches {{paths}} (a migration, a binary file or a protected path). Run the fixer yourself and push.",
+      "refused": "the automatic fix was refused: it changed {{paths}} outside what the fixer may change. Nothing was committed. Tell an administrator (request ID {{requestId}}).",
+      "failed": "the {{fixer}} fixer's job failed; nothing changed. Check its log in Pipelines.",
+      "denied": "the autofix bot may not write this branch (a protected branch, or the author's role). Fix it yourself."
+    }
+  },
+  "autoMerge": {
+    "label": "Auto-merge:",
+    "why": {
+      "instance_stopped": "an administrator stopped auto-merge for everyone.",
+      "project_stopped": "auto-merge of this project is under an emergency stop.",
+      "data_loss": "stopped: the change may destroy database data ({{detail}}).",
+      "leak": "stopped: the change may leak personal data or a secret ({{detail}}).",
+      "developer_pc": "stopped: the change touches code that runs on developers' PCs (.claude, CLAUDE.md, .mcp.json, submodules) ({{detail}}).",
+      "breakage_check": "stopped: the required check {{detail}} is red.",
+      "breakage_queue": "stopped: this merge request alone was red in the merge queue.",
+      "breakage_risk": "stopped: the change may delete a large part of the code ({{detail}}).",
+      "not_assessed": "stopped: the risk of the change could not be checked (forge/risk).",
+      "merge_result": "stopped: merged together with the merge requests ahead of it in the merge queue, the result may break the program, destroy database data, leak a secret or change code that runs on developers' PCs.",
+      "full_not_allowed": "an administrator does not allow full auto-merge on this server, so it is not merged automatically.",
+      "draft": "waiting: this is a draft.",
+      "risk_pending": "waiting for the risk check (forge/risk).",
+      "approvals": "waiting for approvals.",
+      "protected_path": "waiting: it touches paths a person decides (authentication, migrations, configuration).",
+      "conflict": "waiting: it conflicts with the target branch.",
+      "waiting": "waiting for the merge conditions.",
+      "held": "a person took it out of the merge queue, so this version is not merged automatically.",
+      "queued": "in the merge queue; it merges when the test is green.",
+      "queued_warning": "in the merge queue with a warning; it merges when the test is green.",
+      "queued_ai_asset": "in the merge queue with a warning: it changes AI assets. It merges when the test is green.",
+      "queued_by_person": "a person put it in the merge queue."
+    },
+    "next": {
+      "instance_stopped": "People can still merge; an administrator resumes it.",
+      "project_stopped": "People can still merge; a Maintainer resumes it in the project settings.",
+      "person_decides": "Fix the change, or have a person who checked it press \"Merge when ready\".",
+      "fix_and_push": "Fix it and push; it continues by itself once green.",
+      "draft": "Mark it ready when it is.",
+      "nothing": "Nothing to do.",
+      "approvals": "Ask a reviewer to approve.",
+      "merge_when_ready": "Check it, then press \"Merge when ready\".",
+      "conflict": "Resolve the conflict and push.",
+      "waiting": "See the merge conditions below."
+    }
+  },
   "mergeQueue": {
     "mrLabel": "Merge queue",
     "actionsLabel": "Merge queue actions",
@@ -1559,5 +1736,13 @@
     "recentTitle": "Recent results",
     "mr": "!{{iid}}",
     "alone": "(tested on its own)"
+  },
+  "revert": {
+    "label": "Revert",
+    "button": "Revert this merge",
+    "hint": "Opens a merge request that undoes this merge. The target branch does not change until that merge request is merged.",
+    "pending": "Creating…",
+    "opened": "Revert merge request !{{iid}} opened.",
+    "open": "Open it"
   }
 }

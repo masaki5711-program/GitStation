@@ -189,6 +189,11 @@ actions! {
     GroupCreateTopLevel,
     SubgroupCreate,
     GroupUpdate,
+    /// `PATCH /api/v1/groups/{id}/visibility` (plan 15 MR 3, ADR-0010
+    /// Amendment "グループの可視性"): a group's stored visibility. The
+    /// group's Owner, a person in a web session only (a token, an agent, a
+    /// service account and a bot are refused whatever their role).
+    GroupVisibilityChange,
     /// Move or rename a group (`Resource::GroupTransfer`, ADR-0015, D5).
     GroupTransfer,
     /// Release a namespace tombstone (`Resource::Tombstone`, ADR-0015, D5).
@@ -202,6 +207,17 @@ actions! {
     TokenList,
     /// `DELETE /api/v1/user/tokens/{id}` (M2 MR6).
     TokenRevoke,
+    // --- REST API: SSH public keys (M4 C13, ADR-0033 §2) ---
+    /// `GET /api/v1/user/ssh-keys`: one's own SSH keys (and the server's
+    /// host key fingerprints). Decided like `TokenList` (`read_api`).
+    SshKeyList,
+    /// `POST /api/v1/user/ssh-keys`: add an SSH key for oneself. Sessions
+    /// only, like `TokenCreate`: a token never adds a key (a key outlives
+    /// the token's revocation and expiry).
+    SshKeyAdd,
+    /// `DELETE /api/v1/user/ssh-keys/{id}`: one's own key (`api`); another
+    /// user's is not found, administrators included.
+    SshKeyDelete,
     // --- REST API: notification settings (M3 N1, ADR-0016 Amendment N1) ---
     /// `GET /api/v1/user/notification-preferences`: one's own mail
     /// settings (mail on or off, language, muted kinds). Only the person:
@@ -465,6 +481,44 @@ actions! {
     /// `POST /api/v1/projects/{id}/merge-queue/resume`: start a paused
     /// queue again. People only, Maintainer and above; `api`.
     MergeQueueManage,
+    // --- auto-merge (M4 C9, plan 04 M-5, ADR-0017 Amendment 2026-11-13) ---
+    /// `PUT /api/v1/projects/{id}/auto-merge`: change the project's
+    /// `merge.auto` (`off` / `reserve` / `conditional` / `full`). People
+    /// only, a web session only, the project's Owner (administrators too).
+    /// The project's state is read with `GET …/auto-merge`
+    /// (`MergeQueueRead`).
+    AutoMergeSettingsManage,
+    /// `POST /api/v1/projects/{id}/auto-merge/stop` and `…/resume`: the
+    /// project's emergency stop of auto-merge. People only (never an agent,
+    /// a service account or the auto-merge principal), Maintainer and
+    /// above; `api`.
+    AutoMergeStopToggle,
+    /// `POST /api/v1/admin/auto-merge/stop` and `…/resume`: the instance's
+    /// emergency stop of auto-merge. People only, administrators (a token
+    /// needs `admin`); `api`.
+    AutoMergeInstanceStopToggle,
+    /// `PUT /api/v1/admin/auto-merge/allow-full-auto`: the instance's
+    /// `merge.allow_full_auto` (M4 close, ADR-0017 Amendment 2026-11-17):
+    /// whether a project may select `full`, and whether `full` acts. People
+    /// only, administrators, a web session only (like the mode itself).
+    AutoMergeFullAutoManage,
+    // --- autofix (M4 C14, ADR-0017 Amendment C14) ---
+    /// `PUT /api/v1/projects/{id}/autofix`: turn the project's
+    /// deterministic autofix on or off (`autofix.enabled`, off by default).
+    /// People only (never an agent, a service account or the bot),
+    /// Maintainer and above; `api`. Read with `GET …/autofix`
+    /// (`ProjectRead`). The bot itself is decided in its own arm
+    /// (`RepoPush` on `Resource::Autofix`).
+    AutofixSettingsManage,
+    // --- AI assets (plan 17 P17-3, ADR-0035) ---
+    /// `PUT /api/v1/projects/{id}/ai-assets`: turn the project's
+    /// `ai_assets.enabled` on or off (the opt-in of the AI asset lint, the
+    /// `forge/risk` rules `ai_case_raw_data` / `ai_asset` and asset
+    /// releases). People only (never an agent, a bot — `pfs-ai-bot`
+    /// included —, a service account or the auto-merge principal), a web
+    /// session only, Maintainer and above; audited. Read with `GET
+    /// …/ai-assets` (`ProjectRead`).
+    AiAssetsSettingManage,
     /// `GET /api/v1/projects/{id}/ci/variables`, `PUT|DELETE
     /// …/ci/variables/{name}` (M4 C6, plan 14 §4.2): list a project's CI
     /// variables (names and flags, never a value), set or delete one. A
@@ -502,6 +556,23 @@ actions! {
     /// agent, a service account (the auto-merge principal included), a
     /// bot, an act-as request, a runner and a job never approve.
     DeployApprove,
+    /// `POST /api/v1/projects/{id}/pipeline-schedules`, `PUT|DELETE
+    /// …/pipeline-schedules/{schedule_id}` (M4 C12): create, change or
+    /// delete a timed pipeline. Whoever saves one becomes its owner and the
+    /// schedule runs with the owner's rights as they are at each run
+    /// (ADR-0029 Amendment 2026-11-13). Maintainer and above, people only
+    /// (a standing delegation is a person's decision; an agent's token, a
+    /// service account and a bot are refused); `api`. Listing them is
+    /// `PipelineRead`.
+    PipelineScheduleManage,
+    /// The second decision of `POST …/pipelines/{pipeline_id}/jobs/{job_id}/play`
+    /// (M4 C12 security review) when the job's pipeline is **protected** (a
+    /// push to a protected branch: its jobs get the project's secrets and
+    /// may deploy). Maintainer and above, people only — a Developer, an
+    /// agent's token, a service account and a bot are refused. The route
+    /// itself is `PipelineCreate`; a manual job of an unprotected pipeline
+    /// needs nothing more. Decided in the transaction on the locked flag.
+    PipelinePlayProtected,
     /// `PUT /api/v1/runner/jobs/{job_id}/artifacts?path=` (M4 C6): a job
     /// uploads one file of its artifacts — its own token, its own job,
     /// while it runs (`CiRule::Job`, `Resource::JobSelf`).
@@ -619,6 +690,7 @@ impl Action {
             Action::SessionRead
                 | Action::SessionLogout
                 | Action::TokenCreate
+                | Action::SshKeyAdd
                 | Action::SessionList
                 | Action::SessionRevoke
                 | Action::MergeRequestVersionRefsPurge
@@ -629,8 +701,14 @@ impl Action {
                 | Action::ActAsAssertionIssue
                 | Action::RunnerRegister
                 | Action::RunnerManage
+                // M4 C9: the auto-merge mode is the Owner's choice in a session.
+                | Action::AutoMergeSettingsManage
+                | Action::AutoMergeFullAutoManage
+                | Action::AiAssetsSettingManage
                 // M4 C11 review: an approval is a person's in the browser.
                 | Action::DeployApprove
+                // Plan 15 MR 3: who may see a group is decided in a session.
+                | Action::GroupVisibilityChange
         )
     }
 
@@ -644,6 +722,7 @@ impl Action {
         matches!(
             self,
             Action::ProjectVisibilityChange
+                | Action::GroupVisibilityChange
                 | Action::ProtectedRefManage
                 | Action::ProjectTransfer
                 | Action::GroupTransfer
@@ -689,10 +768,22 @@ impl Action {
                 | Action::MergeQueueManage
                 // M4 C6: CI secrets are a person's.
                 | Action::CiVariableManage
+                // M4 C9: auto-merge's mode and emergency stops are a person's.
+                | Action::AutoMergeSettingsManage
+                | Action::AiAssetsSettingManage
+                | Action::AutoMergeStopToggle
+                | Action::AutoMergeInstanceStopToggle
+                | Action::AutoMergeFullAutoManage
+                // M4 C14: autofix's setting is a person's.
+                | Action::AutofixSettingsManage
                 // M4 C11: deploy configuration and approval are a person's.
                 | Action::DeployEnvironmentManage
                 | Action::DeployTargetManage
                 | Action::DeployApprove
+                // M4 C12: a schedule runs with its owner's rights.
+                | Action::PipelineScheduleManage
+                // M4 C12 review: a protected job gets secrets.
+                | Action::PipelinePlayProtected
         )
     }
 
@@ -713,6 +804,7 @@ impl Action {
             | Action::WebShell
             | Action::SessionRead
             | Action::TokenCreate
+            | Action::SshKeyAdd
             | Action::SessionList
             | Action::SessionRevoke
             | Action::WebLogin
@@ -727,6 +819,9 @@ impl Action {
             | Action::ActAsAssertionIssue
             | Action::RunnerRegister
             | Action::RunnerManage
+            | Action::AutoMergeSettingsManage
+            | Action::AutoMergeFullAutoManage
+                | Action::AiAssetsSettingManage
             // M4 C3: the runner API is a runner's (`ci_rule`); no person's
             // token reaches it (`authorize()`: `runner_only`).
             | Action::RunnerJobRequest
@@ -738,6 +833,8 @@ impl Action {
             | Action::JobArtifactDownload
             // M4 C11 review: session only.
             | Action::DeployApprove
+            // Plan 15 MR 3: a session only (see `is_session_only`).
+            | Action::GroupVisibilityChange
             | Action::OidcBackchannelLogout => None,
             // M3 S2: the claim needs the act-as scope itself.
             Action::ActAsAssertionClaim => Some(Scope::ActAs),
@@ -754,6 +851,7 @@ impl Action {
             | Action::GroupRead
             | Action::GroupList
             | Action::TokenList
+            | Action::SshKeyList
             | Action::NotificationPreferencesRead
             | Action::NotificationInboxRead
             | Action::UserMergeRequestList
@@ -802,6 +900,7 @@ impl Action {
             | Action::NamespaceTombstoneRelease
             | Action::UserRename
             | Action::TokenRevoke
+            | Action::SshKeyDelete
             | Action::NotificationPreferencesWrite
             | Action::NotificationInboxUpdate
             | Action::AdminSessionRevoke
@@ -831,10 +930,15 @@ impl Action {
             | Action::PipelineRetry
             | Action::MergeQueuePause
             | Action::MergeQueueManage
+            | Action::AutoMergeStopToggle
+            | Action::AutoMergeInstanceStopToggle
+            | Action::AutofixSettingsManage
             | Action::CiVariableManage
             | Action::DeployEnvironmentManage
             | Action::DeployTargetManage
             | Action::DeployCreate
+            | Action::PipelineScheduleManage
+            | Action::PipelinePlayProtected
             | Action::WorkItemLink => Some(Scope::Api),
             // M3 R4 (ADR-0024 §8.5): satisfied by `merge_execute` alone.
             Action::MergeRequestMerge
@@ -911,11 +1015,15 @@ impl Action {
             | Action::GroupCreateTopLevel
             | Action::SubgroupCreate
             | Action::GroupUpdate
+            | Action::GroupVisibilityChange
             | Action::GroupTransfer
             | Action::NamespaceTombstoneRelease
             | Action::TokenCreate
             | Action::TokenList
             | Action::TokenRevoke
+            | Action::SshKeyList
+            | Action::SshKeyAdd
+            | Action::SshKeyDelete
             | Action::UserCreate
             | Action::UserDisable
             | Action::UserSearch
@@ -974,6 +1082,13 @@ impl Action {
             | Action::MergeQueueDequeue
             | Action::MergeQueuePause
             | Action::MergeQueueManage
+            // M4 C9: nor is auto-merge.
+            | Action::AutoMergeSettingsManage
+                | Action::AiAssetsSettingManage
+            | Action::AutoMergeStopToggle
+            | Action::AutoMergeInstanceStopToggle
+            | Action::AutoMergeFullAutoManage
+            | Action::AutofixSettingsManage
             // M4 C6: nor are CI secrets.
             | Action::CiVariableManage
             // M4 C11: nor are deployments (an approval is a person's own).
@@ -982,6 +1097,9 @@ impl Action {
             | Action::DeployTargetManage
             | Action::DeployCreate
             | Action::DeployApprove
+            // M4 C12: nor are pipeline schedules.
+            | Action::PipelineScheduleManage
+            | Action::PipelinePlayProtected
             // M4 C3: runners are no act-as action.
             | Action::RunnerRegister
             | Action::RunnerManage
@@ -1062,11 +1180,15 @@ impl Action {
             | Action::GroupCreateTopLevel
             | Action::SubgroupCreate
             | Action::GroupUpdate
+            | Action::GroupVisibilityChange
             | Action::GroupTransfer
             | Action::NamespaceTombstoneRelease
             | Action::TokenCreate
             | Action::TokenList
             | Action::TokenRevoke
+            | Action::SshKeyList
+            | Action::SshKeyAdd
+            | Action::SshKeyDelete
             | Action::UserCreate
             | Action::UserDisable
             | Action::UserSearch
@@ -1120,6 +1242,13 @@ impl Action {
             | Action::MergeQueueDequeue
             | Action::MergeQueuePause
             | Action::MergeQueueManage
+            // M4 C9: nor auto-merge.
+            | Action::AutoMergeSettingsManage
+                | Action::AiAssetsSettingManage
+            | Action::AutoMergeStopToggle
+            | Action::AutoMergeInstanceStopToggle
+            | Action::AutoMergeFullAutoManage
+            | Action::AutofixSettingsManage
             // M4 C6: a job never reads or sets a secret through the API
             // (ADR-0029 decision 8: they come with the claim).
             | Action::CiVariableManage
@@ -1130,6 +1259,9 @@ impl Action {
             | Action::DeployTargetManage
             | Action::DeployCreate
             | Action::DeployApprove
+            // M4 C12: nor a schedule, nor a protected manual job.
+            | Action::PipelineScheduleManage
+            | Action::PipelinePlayProtected
             | Action::AuditRead
             | Action::UserSelfRead
             | Action::SessionRead

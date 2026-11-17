@@ -4,7 +4,9 @@
 //!
 //! A job waits for every selected job of the previous stage that has any
 //! (the stage barrier; earlier stages follow transitively) and for its
-//! `needs` (which may be in its own stage). Its `wave` is 0 without
+//! `needs` (which may be in its own stage). A manual job (`when: manual`,
+//! plan 14 C12) waits like any other but is never waited for: it is left
+//! out of the barrier, and the lint refuses `needs` on one. Its `wave` is 0 without
 //! prerequisites, else one more than its latest prerequisite's; jobs of one
 //! wave may run in parallel. The plan lists the jobs by (wave, stage, name).
 
@@ -88,6 +90,33 @@ pub struct PlannedJob {
     pub script_lines: usize,
     /// The names of its services, in file order.
     pub services: Vec<String>,
+    /// `when: manual`: a person starts it (plan 14 C12).
+    pub manual: bool,
+    /// Whether it declares the AI evaluation report [`EVAL_REPORT_PATH`]
+    /// under `artifacts: { paths }` (plan 17 P17-2, ADR-0034): forge's
+    /// worker then writes `forge/ai-eval` from it.
+    pub eval_report: bool,
+}
+
+/// The artifact path that declares the AI evaluation report (plan 17
+/// P17-2, ADR-0034): exactly this path, at the work tree's root, under a
+/// job's `artifacts: { paths }`. A pipeline with such a job gets the check
+/// `forge/ai-eval`; every other pipeline never does.
+pub const EVAL_REPORT_PATH: &str = "eval-report.json";
+
+impl Plan {
+    /// The job that declares [`EVAL_REPORT_PATH`], if any (a plan holds at
+    /// most one: `eval_report_declared_twice` otherwise).
+    pub fn eval_report_job(&self) -> Option<&str> {
+        self.jobs
+            .iter()
+            .find(|j| j.eval_report)
+            .map(|j| j.name.as_str())
+    }
+}
+
+fn declares_eval_report(job: &Job) -> bool {
+    job.artifacts.iter().any(|p| p == EVAL_REPORT_PATH)
 }
 
 fn selected(job: &Job, trigger: &Trigger) -> bool {
@@ -101,7 +130,9 @@ fn selected(job: &Job, trigger: &Trigger) -> bool {
 /// selected job that needs a job the trigger does not run, and
 /// `secret_on_unprotected_ref` for a selected job with secrets when the
 /// trigger may not use secrets (a merge request, or an unprotected branch).
-/// The plan fails rather than drop the secrets silently.
+/// The plan fails rather than drop the secrets silently. Plan 17 P17-2:
+/// `eval_report_declared_twice` when more than one selected job declares
+/// [`EVAL_REPORT_PATH`] (which report would `forge/ai-eval` read?).
 pub fn plan(def: &Definition, trigger: &Trigger) -> Result<Plan, Vec<Problem>> {
     let chosen: BTreeMap<&str, &Job> = def
         .jobs
@@ -128,13 +159,24 @@ pub fn plan(def: &Definition, trigger: &Trigger) -> Result<Plan, Vec<Problem>> {
             }
         }
     }
+    let declaring: Vec<&&Job> = chosen
+        .values()
+        .filter(|j| declares_eval_report(j))
+        .collect();
+    if let [_, second, ..] = declaring.as_slice() {
+        problems.push(Problem::about(
+            second.line,
+            "eval_report_declared_twice",
+            second.name.as_str(),
+        ));
+    }
     if !problems.is_empty() {
         problems.sort();
         return Err(problems);
     }
-    // Selected jobs per stage index.
+    // Selected jobs per stage index (a manual job holds up no stage).
     let mut by_stage: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
-    for job in chosen.values() {
+    for job in chosen.values().filter(|j| !j.manual) {
         by_stage
             .entry(job.stage_index)
             .or_default()
@@ -195,6 +237,8 @@ pub fn plan(def: &Definition, trigger: &Trigger) -> Result<Plan, Vec<Problem>> {
             secrets: job.secrets.clone(),
             script_lines: job.script.len(),
             services: job.services.iter().map(|s| s.name.clone()).collect(),
+            manual: job.manual,
+            eval_report: declares_eval_report(job),
         })
         .collect();
     let stage_of: BTreeMap<&str, usize> = chosen

@@ -43,6 +43,7 @@ use crate::{read_query_error, Db};
 
 pub mod activity;
 pub mod approvals;
+pub mod auto_merge;
 mod commands;
 pub mod conflicts;
 pub mod discussions;
@@ -51,6 +52,7 @@ pub mod merge_results;
 pub mod mergeability;
 pub mod merges;
 mod refresh;
+pub mod reverts;
 pub mod settings;
 pub mod user_lists;
 mod version_bases;

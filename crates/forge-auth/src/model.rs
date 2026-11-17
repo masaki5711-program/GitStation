@@ -7,7 +7,7 @@
 
 // Role, Visibility (D2) and Scope (D3) live in forge-core (forge-db stores and loads
 // them); re-exported here so the authorization API is unchanged.
-pub use forge_core::{MergeRequestState, Role, Scope, Visibility};
+pub use forge_core::{GroupSight, MergeRequestState, Role, Scope, Visibility};
 
 use forge_core::act_as::Intent;
 /// The kind of the caller's account (ADR-0024 §8.4, M3 R3): `human`,
@@ -39,7 +39,25 @@ pub enum Credential {
     /// pinned SHA, the job's lifetime. Built by forge-web's authentication
     /// only ([`Principal::job`]); decided in its own arm (`job.rs`).
     Job(Box<JobCredential>),
+    /// The auto-merge principal (M4 C9, plan 04 M-5, ADR-0017 Amendment
+    /// 2026-11-13): forge's own worker queueing a mergeable merge request
+    /// of a project whose `merge.auto` acts. No person, no token, no
+    /// session; built only by [`Principal::auto_merge`] and decided in its
+    /// own arm (`auto_merge.rs`): `MergeQueueEnqueue` and
+    /// `MergeRequestMerge` on `Resource::AutoMerge`, nothing else.
+    AutoMerge,
+    /// The autofix bot `forge-autofix` (M4 C14, ADR-0017 §2.5 and its
+    /// Amendment C14): forge's own worker pushing one deterministic fix to
+    /// the source branch of the merge request it was asked to fix. No
+    /// person, no login, no token; built only by [`Principal::autofix`] and
+    /// decided in its own arm (`autofix.rs`): `RepoPush` on
+    /// `Resource::Autofix`, nothing else — never an approval, a merge, a
+    /// protected branch or path, a setting, a deploy or an act-as.
+    Autofix,
 }
+
+/// The scopes an SSH key carries (M4 C13, ADR-0033 §2).
+pub const SSH_KEY_SCOPES: [Scope; 2] = [Scope::ReadRepository, Scope::WriteRepository];
 
 /// What a runner request authenticated with (ADR-0029 §1). The token's
 /// lookup (`ci_runners`, SHA-256 hash only) lands with the runner API
@@ -193,7 +211,9 @@ impl Principal {
             Credential::Session
             | Credential::ActAs(_)
             | Credential::Runner(_)
-            | Credential::Job(_) => PersonalDisclosure::default(),
+            | Credential::Job(_)
+            | Credential::AutoMerge
+            | Credential::Autofix => PersonalDisclosure::default(),
         }
     }
 
@@ -227,6 +247,23 @@ impl Principal {
             agent: false,
             kind,
         }
+    }
+
+    /// A person who proved an SSH key (M4 C13, ADR-0033 §2): decided as a
+    /// token with exactly the `read_repository` and `write_repository`
+    /// scopes — git clone / fetch / push and nothing of the API — with no
+    /// administrator rights (no `admin` scope) and never an agent's
+    /// credential. forge-web's SSH transport builds it from a key the
+    /// authenticator resolved to an active owner (test
+    /// `only_forge_web_builds_ssh_principals`).
+    pub fn ssh_key(user: UserId, kind: AccountKind) -> Self {
+        Self::authenticated(
+            user,
+            false,
+            true,
+            Credential::Token(SSH_KEY_SCOPES.to_vec()),
+            kind,
+        )
     }
 
     /// The account's kind (ADR-0024 §8.4).
@@ -311,7 +348,9 @@ impl Principal {
             Credential::Session
             | Credential::Token(_)
             | Credential::Runner(_)
-            | Credential::Job(_) => None,
+            | Credential::Job(_)
+            | Credential::AutoMerge
+            | Credential::Autofix => None,
         }
     }
 
@@ -329,6 +368,34 @@ impl Principal {
     /// [`Principal::runner`], for a job token.
     pub fn job(credential: JobCredential) -> Self {
         Self::ci(Credential::Job(Box::new(credential)))
+    }
+
+    /// The auto-merge principal (M4 C9): forge-review's auto-merge worker
+    /// and the merge queue's landing of its entries build it, nothing else
+    /// (no route authenticates as it). No person, no administrator rights,
+    /// the kind of no person (`Bot`), never an agent token; `authorize()`
+    /// decides it in `auto_merge.rs` before any other rule.
+    pub fn auto_merge() -> Self {
+        Self::ci(Credential::AutoMerge)
+    }
+
+    /// The auto-merge principal.
+    pub fn is_auto_merge(&self) -> bool {
+        matches!(self.credential, Credential::AutoMerge)
+    }
+
+    /// The autofix bot (M4 C14): forge-review's autofix worker builds it,
+    /// nothing else (no route authenticates as it). No person, no
+    /// administrator rights, the kind of no person (`Bot`), never an agent
+    /// token; `authorize()` decides it in `autofix.rs` before any other
+    /// rule.
+    pub fn autofix() -> Self {
+        Self::ci(Credential::Autofix)
+    }
+
+    /// The autofix bot.
+    pub fn is_autofix(&self) -> bool {
+        matches!(self.credential, Credential::Autofix)
     }
 
     /// No user, active (the credential's own state decides), the kind of
@@ -352,7 +419,11 @@ impl Principal {
             && match &self.credential {
                 Credential::Session => true,
                 Credential::Token(scopes) => scopes.contains(&Scope::Admin),
-                Credential::ActAs(_) | Credential::Runner(_) | Credential::Job(_) => false,
+                Credential::ActAs(_)
+                | Credential::Runner(_)
+                | Credential::Job(_)
+                | Credential::AutoMerge
+                | Credential::Autofix => false,
             }
     }
 
@@ -366,7 +437,10 @@ impl Principal {
             Credential::Token(scopes) => names(scopes),
             Credential::ActAs(c) => names(&c.via_scopes),
             // CI principals hold no scope (ADR-0029: `CiRule` decides).
-            Credential::Runner(_) | Credential::Job(_) => Vec::new(),
+            Credential::Runner(_)
+            | Credential::Job(_)
+            | Credential::AutoMerge
+            | Credential::Autofix => Vec::new(),
         }
     }
 }
@@ -380,6 +454,53 @@ pub struct ProjectView {
     pub role: Option<Role>,
     /// Deleted and inside the grace period.
     pub pending_deletion: bool,
+}
+
+/// What the auto-merge principal is decided on (M4 C9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoMergeTarget {
+    /// The project (the auto-merge principal is no member: `role` is
+    /// `None`; only visibility and the pending deletion are read).
+    pub project: ProjectView,
+    pub source_branch: RefName,
+    pub target_branch: RefName,
+    /// The project's `merge.auto` now.
+    pub mode: forge_core::auto_merge::AutoMergeMode,
+    /// The emergency stop in effect now (the instance's first).
+    pub stop: Option<forge_core::auto_merge::StopScope>,
+    /// The instance's `merge.allow_full_auto` now (M4 close): `full`
+    /// without it does not act.
+    pub full_allowed: bool,
+}
+
+/// What the autofix bot is decided on (M4 C14, ADR-0017 §2.5): every
+/// fact read from the database (and the protection rules) in the same
+/// transaction as the merge request, before git is read or written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutofixTarget {
+    /// The project (the bot is no member: `role` is `None`).
+    pub project: ProjectView,
+    /// The ref the bot would write: the merge request's source branch.
+    pub source_branch: RefName,
+    pub target_branch: RefName,
+    /// What the write does to it (only a fast-forward is allowed).
+    pub update: RefUpdate,
+    /// The protection of the source branch (`Some`: refused, even for an
+    /// administrator's merge request).
+    pub protection: Option<RefProtection>,
+    pub mr_open: bool,
+    /// The project's `autofix.enabled` now.
+    pub autofix_enabled: bool,
+    /// The merge request's author's role on the project now (`None`: no
+    /// member) and whether the account is active: the bot never does more
+    /// than the author could (`Developer` and above).
+    pub author_role: Option<Role>,
+    pub author_active: bool,
+    /// The person who enabled autofix on the project: their role now and
+    /// whether the account is active (ADR-0017 §2.5: bot ∩ author ∩
+    /// enabler).
+    pub enabler_role: Option<Role>,
+    pub enabler_active: bool,
 }
 
 /// What a push does to one ref.
@@ -493,9 +614,11 @@ pub enum CodeownersToggle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MembershipScope {
     Project(ProjectView),
-    /// The caller's effective role on the group.
+    /// The caller's effective role on the group and how the group can be
+    /// seen (plan 15 MR 3).
     Group {
         role: Option<Role>,
+        sight: GroupSight,
     },
 }
 
@@ -578,9 +701,12 @@ impl CopyMark {
 pub enum Resource {
     /// Instance-wide (user administration, top-level groups, metrics).
     Instance,
-    /// A group; `role` is the caller's effective role on it.
+    /// A group; `role` is the caller's effective role on it, `sight` its
+    /// effective visibility and the caller's roles below (plan 15 MR 3:
+    /// a group nobody may see is the invisible project's 404).
     Group {
         role: Option<Role>,
+        sight: GroupSight,
     },
     /// A user's personal namespace. `owner_kind` is the owner's
     /// `users.kind`, loaded with the namespace (S0 review: only a person's
@@ -647,6 +773,9 @@ pub enum Resource {
     /// effective role on the group and where it goes.
     GroupTransfer {
         source_role: Option<Role>,
+        /// How the moved group is seen (plan 15 MR 3: a group the caller
+        /// cannot see is not found, never refused).
+        source_sight: GroupSight,
         target: TransferTarget,
     },
     /// Changing a user's username and personal namespace path
@@ -738,6 +867,18 @@ pub enum Resource {
         edit: MergeRequestEdit,
         target_protection: Option<RefProtection>,
     },
+    /// A merge request as the auto-merge principal reaches it (M4 C9):
+    /// `MergeQueueEnqueue` (the auto-merge worker) and `MergeRequestMerge`
+    /// (the merge queue's landing of its entry). Read with the project's
+    /// `merge.auto` and the emergency stops in the same transaction as the
+    /// merge request. Every other principal is refused it
+    /// (`reason=auto_merge_resource`).
+    AutoMerge(AutoMergeTarget),
+    /// A merge request's source branch as the autofix bot reaches it (M4
+    /// C14): `RepoPush` of the bot's one commit (the candidate's import
+    /// and the landing). Every other principal is refused it
+    /// (`reason=autofix_resource`).
+    Autofix(AutofixTarget),
     /// One discussion of a merge request (M3 R3, ADR-0024 §12):
     /// `DiscussionResolve`. `mr_author` is the merge request's author,
     /// `started_by` the author of the thread's first note. The merge
@@ -1088,9 +1229,13 @@ pub enum ResolvedVia {
 pub enum NamespaceView {
     /// A personal namespace: visible to every signed-in user.
     User,
-    /// A group: visible to every signed-in user (as for `GroupRead`); `role`
-    /// is the caller's effective role on it.
-    Group { role: Option<Role> },
+    /// A group: visible as for `GroupRead` (plan 15 MR 3: its effective
+    /// visibility, the caller's role, the pass-through view); `role` is the
+    /// caller's effective role on it.
+    Group {
+        role: Option<Role>,
+        sight: GroupSight,
+    },
     /// A project: visible to its members (Guest included), to every
     /// signed-in user when internal, and to administrators.
     Project(ProjectView),
@@ -1114,9 +1259,14 @@ impl NamespaceView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferTarget {
     /// A group, with the caller's effective role on it. `visible` is false
-    /// when the caller cannot see the target — and for a target that does
-    /// not exist, so both get the same `FG-REPO-0005`.
-    Group { role: Option<Role>, visible: bool },
+    /// for a target that does not exist (or is not a group); a private
+    /// target the caller sees no more than as a pass-through (`sight`,
+    /// plan 15 MR 3) gets the same `FG-REPO-0005`.
+    Group {
+        role: Option<Role>,
+        visible: bool,
+        sight: GroupSight,
+    },
     /// A user's personal namespace, with its owner's `users.kind`.
     PersonalNamespace {
         owner: UserId,

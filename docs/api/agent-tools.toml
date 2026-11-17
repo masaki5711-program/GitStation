@@ -485,6 +485,21 @@ params = [
   { name = "pipeline_id", in = "path", type = "integer", required = true, description = "The pipeline id (list_pipelines)." },
 ]
 
+[[tool]]
+name = "play_pipeline_job"
+gstn = "pipeline play"
+read_only = false
+destructive = false
+idempotent = false
+method = "POST"
+path = "/api/v1/projects/{id}/pipelines/{pipeline_id}/jobs/{job_id}/play"
+description = "Start a when: manual job of a pipeline (it gets secrets only as its pipeline allows; a deploy still needs a person's approval)."
+params = [
+  { name = "project_id", in = "path", wire = "id", type = "integer", required = true, description = "The GitStation project id (gstn project list)." },
+  { name = "pipeline_id", in = "path", type = "integer", required = true, description = "The pipeline id (list_pipelines)." },
+  { name = "job_id", in = "path", type = "integer", required = true, description = "The manual job's id (get_pipeline)." },
+]
+
 # ── kept for people: never a tool (plan 06 §4.5, plan 01 §3.11 C-9, ADR-0017 §4.0, ADR-0025 §4) ──
 # `gstn` names a command; `action` an authz action with no command yet. The
 # gate also refuses a tool on any route of an excluded command (unless a
@@ -524,6 +539,30 @@ gstn = "queue status"
 reason = "As queue list."
 
 [[excluded]]
+gstn = "auto-merge stop"
+reason = "The emergency stop of auto-merge is a person's (people only, Maintainer); an agent never stops or resumes it."
+
+[[excluded]]
+gstn = "auto-merge resume"
+reason = "As auto-merge stop."
+
+[[excluded]]
+gstn = "auto-merge instance-stop"
+reason = "The instance's emergency stop is an administrator's (people only)."
+
+[[excluded]]
+gstn = "auto-merge instance-resume"
+reason = "As auto-merge instance-stop."
+
+[[deferred]]
+gstn = "auto-merge status"
+reason = "A read tool for an agent waits for the dev-status integration of auto-merge (after C9)."
+
+[[deferred]]
+gstn = "auto-merge mr"
+reason = "As auto-merge status: the merge request screen and gstn show the line meanwhile."
+
+[[excluded]]
 gstn = "mr merge"
 reason = "Merging is the auto-merge's or a person's (plan 06 §4.7); an agent never merges."
 
@@ -558,6 +597,14 @@ reason = "Tokens are a person's (session-only management)."
 [[excluded]]
 gstn = "token revoke"
 reason = "Tokens are a person's (session-only management)."
+
+[[excluded]]
+gstn = "ssh-key list"
+reason = "SSH keys are a person's credentials (added in a web session only)."
+
+[[excluded]]
+gstn = "ssh-key delete"
+reason = "SSH keys are a person's credentials (added in a web session only)."
 
 [[excluded]]
 gstn = "project create"
@@ -740,6 +787,22 @@ gstn = "integration dev-status-list"
 reason = "The integration account's own read; the server refuses an agent token."
 
 [[excluded]]
+gstn = "pipeline schedule list"
+reason = "Pipeline schedules are a Maintainer's standing delegation (M4 C12, ADR-0029 Amendment 2026-11-13); their management is people_only, the list is read on the web."
+
+[[excluded]]
+gstn = "pipeline schedule create"
+reason = "Creates a standing delegation of the caller's rights: people_only (ADR-0029 Amendment 2026-11-13)."
+
+[[excluded]]
+gstn = "pipeline schedule update"
+reason = "Makes the caller a schedule's owner: people_only (ADR-0029 Amendment 2026-11-13)."
+
+[[excluded]]
+gstn = "pipeline schedule delete"
+reason = "Removes a schedule: people_only (ADR-0029 Amendment 2026-11-13)."
+
+[[excluded]]
 gstn = "ci variable list"
 reason = "CI secrets are a Maintainer's (M4 C6, ADR-0029 decision 8): people_only; an agent never sees or sets one."
 
@@ -848,6 +911,18 @@ reason = "Local only: lints .forge-ci.yml in the working tree."
 [[not_api]]
 gstn = "ci plan"
 reason = "Local only: plans .forge-ci.yml in the working tree."
+
+[[not_api]]
+gstn = "ai-asset lint"
+reason = "Local only: lints the AI assets in the working tree (plan 17 P17-3)."
+
+[[deferred]]
+gstn = "ai-asset status"
+reason = "A read tool for an agent waits for the asset releases (plan 17 P17-7); gstn and the settings screen show it meanwhile."
+
+[[not_api]]
+gstn = "agent verify"
+reason = "Local only: checks .claude/ against agent.lock.json and part signatures with local keys (plan 16 A1)."
 
 [[not_api]]
 gstn = "mcp"
@@ -1030,3 +1105,23 @@ reason = "Deployment environments (approval, freeze, rollback) are a Maintainer'
 [[excluded]]
 gstn = "deploy target-set"
 reason = "Deployment targets are an administrator's: people_only (ADR-0031)."
+
+[[deferred]]
+gstn = "mr revert"
+reason = "M4 C10: opening a revert merge request is opening a merge request (an agent may); a tool comes with the agent's main-broken flow (plan 04 M-4)."
+
+[[deferred]]
+gstn = "autofix status"
+reason = "M4 C14: a read tool waits for the M5 autofix series (the merge request screen and gstn show the line meanwhile)."
+
+[[deferred]]
+gstn = "autofix mr"
+reason = "As autofix status."
+
+[[excluded]]
+gstn = "autofix enable"
+reason = "Turning autofix on is a person's (people only, Maintainer): the enabler's role checks every bot commit."
+
+[[excluded]]
+gstn = "autofix disable"
+reason = "As autofix enable."

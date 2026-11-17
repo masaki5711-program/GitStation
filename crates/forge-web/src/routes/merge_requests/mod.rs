@@ -15,7 +15,9 @@
 //! `approvals.rs`) `POST …/{iid}/approve`, `…/unapprove`, `GET …/approvals`
 //! and the project's `…/approval-rules[/{name}]`, and (M3 I1b,
 //! `work_items.rs`) `GET …/{iid}/work-items` (`MergeRequestRead`) and
-//! `PUT|DELETE …/{iid}/work-items/{ref}` (`WorkItemLink`). Reading and listing are
+//! `PUT|DELETE …/{iid}/work-items/{ref}` (`WorkItemLink`), and (M4 C10,
+//! `revert.rs`) `POST …/{iid}/revert` (decided as `MergeRequestCreate` of
+//! the revert merge request and `RepoPush` of its branch). Reading and listing are
 //! decided like the repository browse API (`MergeRequestRead`,
 //! `MergeRequestList`); opening is Developer and above (`MergeRequestCreate`);
 //! an update, a close and a reopen are the author's or a Developer's (another's
@@ -51,6 +53,9 @@ use crate::registry::{Dispatched, QueryParam, WriteParts};
 use crate::routes::write::{bounded, json, no_store};
 
 mod approvals;
+mod auto_merge;
+// M4 C14: the autofix line.
+mod autofix;
 mod conflicts;
 mod discussion_loaders;
 mod discussions;
@@ -58,6 +63,7 @@ mod loaders;
 mod mergeability;
 mod merges;
 mod queue;
+mod revert;
 mod settings;
 mod status;
 mod versions;
@@ -69,6 +75,13 @@ pub use approvals::{
     ApprovalStateBody, ApproveMergeRequest, PutApprovalRule, RulesProject, APPROVALS, APPROVALS_OF,
     APPROVE, MAX_BODY as APPROVAL_MAX_BODY, RULE as APPROVAL_RULE, RULES as APPROVAL_RULES,
     TO_APPROVE, TO_UNAPPROVE, UNAPPROVE,
+};
+pub use auto_merge::{
+    auto_merge_state, AutoMergeStateBody, AutoMergeStateOf, MergeRequestAutoMergeBody, AUTO_MERGE,
+};
+pub use autofix::{
+    autofix_state, AutofixAttemptBody, AutofixPathBody, AutofixStateOf, MergeRequestAutofixBody,
+    AUTOFIX,
 };
 pub use conflicts::{
     conflicts, ConflictPredictionBody, ConflictScanBody, ConflictsBody, CONFLICTS, CONFLICTS_SUFFIX,
@@ -98,6 +111,7 @@ pub use queue::{
     QueueEntryOf, QueueEntryStatusBody, QUEUE as MERGE_QUEUE,
     QUEUE_MAX_BODY as MERGE_QUEUE_MAX_BODY,
 };
+pub use revert::{revert, MergeRequestToRevert, RevertBody, REVERT};
 pub use settings::{
     get_settings as merge_settings, put_codeowners as put_codeowners_enforcement,
     put_settings as put_merge_settings, CodeownersEnforcementBody, CodeownersOf, MergeSettingsBody,

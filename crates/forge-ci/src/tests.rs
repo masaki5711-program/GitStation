@@ -470,8 +470,8 @@ fn an_empty_or_non_mapping_file_is_refused() {
 fn unknown_keys_are_refused_at_every_level() {
     let top = format!("{}variables: {{}}\n", valid());
     assert_eq!(reasons(&top), ["key_unknown"]);
-    let job = one_job(&format!("{}when: always\n", base_job()));
-    assert_eq!(problems(&job)[0].subject.as_deref(), Some("when"));
+    let job = one_job(&format!("{}retry: 2\n", base_job()));
+    assert_eq!(problems(&job)[0].subject.as_deref(), Some("retry"));
     let rules = one_job(&format!("{}rules:\n  tags: [x]\n", base_job()));
     assert_eq!(reasons(&rules), ["key_unknown"]);
     let artifacts = one_job(&format!("{}artifacts:\n  expire: 1d\n", base_job()));
@@ -703,6 +703,52 @@ fn a_plan_is_the_same_for_the_same_input() {
     assert_eq!(a, b);
 }
 
+/// `valid()` with `artifacts: { paths: [<paths>] }` added to job `job`
+/// (whose stage line follows its name).
+fn with_artifacts(text: &str, job: &str, stage: &str, paths: &str) -> String {
+    let at = format!("  {job}:\n    stage: {stage}\n");
+    text.replace(
+        &at,
+        &format!("{at}    artifacts:\n      paths: [{paths}]\n"),
+    )
+}
+
+/// Plan 17 P17-2 (ADR-0034): only the exact root path `eval-report.json`
+/// declares the AI evaluation report; a pipeline without it has no
+/// declaring job (and so no `forge/ai-eval`).
+#[test]
+fn only_the_root_eval_report_path_declares_the_ai_eval_report() {
+    let p = plan_for(&valid(), Event::Push, "main").expect("plan");
+    assert_eq!(p.eval_report_job(), None);
+    assert!(p.jobs.iter().all(|j| !j.eval_report));
+    let declared = with_artifacts(&valid(), "unit", "test", "eval-report.json, out/log.txt");
+    let p = plan_for(&declared, Event::MergeRequest, "feature-x").expect("plan");
+    assert_eq!(p.eval_report_job(), Some("unit"));
+    for other in [
+        "out/eval-report.json",
+        "eval-report.json.bak",
+        "Eval-Report.json",
+    ] {
+        let text = with_artifacts(&valid(), "unit", "test", other);
+        let p = plan_for(&text, Event::Push, "main").expect("plan");
+        assert_eq!(p.eval_report_job(), None, "{other}");
+    }
+}
+
+/// Two selected jobs declaring the report make the plan invalid; a
+/// trigger that selects only one of them is fine.
+#[test]
+fn two_jobs_declaring_the_eval_report_are_refused() {
+    let one = with_artifacts(&valid(), "unit", "test", "eval-report.json");
+    let text = with_artifacts(&one, "deploy", "deploy", "eval-report.json");
+    let err = plan_for(&text, Event::Push, "main").expect_err("two reports");
+    assert_eq!(err[0].reason, "eval_report_declared_twice");
+    assert_eq!(err[0].subject.as_deref(), Some("unit"));
+    // A merge request runs no `deploy`: one report.
+    let p = plan_for(&text, Event::MergeRequest, "feature-x").expect("plan");
+    assert_eq!(p.eval_report_job(), Some("unit"));
+}
+
 #[test]
 fn events_parse_and_print() {
     assert_eq!(Event::parse("push"), Some(Event::Push));
@@ -781,6 +827,117 @@ fn a_job_with_services_keeps_them_in_order() {
     let plain = check(one_job(&base_job()).as_bytes(), &ctx()).expect("valid");
     assert!(plain.jobs[0].services().is_empty());
     assert!(problems(&one_job(&format!("{}services:\n", base_job()))).is_empty());
+}
+
+// ── the GPU runner (plan 17 P17-1) ──────────────────────────────────────
+
+/// `with_services` with the job's `tags` line in front of the services.
+fn tagged_with_services(tags: &str, body: &str) -> String {
+    let services: String = body
+        .lines()
+        .map(|l| {
+            format!(
+                "  {l}
+"
+            )
+        })
+        .collect();
+    one_job(&format!(
+        "{}{tags}services:
+{services}",
+        base_job()
+    ))
+}
+
+/// A service may only ask for the GPU (`gpu: true`) — never name a device
+/// or a path — and only in a job that asks for the `gpu-eval` runner.
+#[test]
+fn a_gpu_service_needs_the_gpu_eval_tag_and_names_nothing() {
+    let ollama = format!(
+        "- name: ollama
+  image: {}
+  gpu: true
+",
+        image()
+    );
+    let def = check(
+        tagged_with_services(
+            "tags: [gpu-eval]
+",
+            &ollama,
+        )
+        .as_bytes(),
+        &ctx(),
+    )
+    .expect("valid");
+    let job = &def.jobs[0];
+    assert!(job.services()[0].gpu());
+    assert_eq!(job.tags(), [GPU_EVAL_TAG]);
+    // Without the tag (or with another one) the file is refused.
+    for tags in [
+        "",
+        "tags: [linux]
+",
+    ] {
+        assert_eq!(
+            reasons_and_subjects(&tagged_with_services(tags, &ollama)),
+            [("service_gpu_without_tag", Some("a".to_owned()))],
+            "{tags}"
+        );
+    }
+    // Only true / false: a device name or a path is no value of it, and
+    // no other key can name one.
+    for bad in ["gpu: nvidia.com/gpu=all", "gpu: /dev/nvidia0", "gpu: [all]"] {
+        let body = format!(
+            "- name: ollama
+  image: {}
+  {bad}
+",
+            image()
+        );
+        assert_eq!(
+            reasons(&tagged_with_services(
+                "tags: [gpu-eval]
+",
+                &body
+            )),
+            ["field_invalid"],
+            "{bad}"
+        );
+    }
+    for key in [
+        "devices: [nvidia.com/gpu=all]",
+        "volumes: [/srv/models:/models]",
+    ] {
+        let body = format!(
+            "- name: ollama
+  image: {}
+  {key}
+",
+            image()
+        );
+        assert_eq!(
+            reasons(&tagged_with_services(
+                "tags: [gpu-eval]
+",
+                &body
+            )),
+            ["key_unknown"],
+            "{key}"
+        );
+    }
+    // `gpu: false` and no key: no GPU, no tag needed.
+    let off = format!(
+        "- name: ollama
+  image: {}
+  gpu: false
+",
+        image()
+    );
+    let def = check(tagged_with_services("", &off).as_bytes(), &ctx()).expect("valid");
+    assert!(!def.jobs[0].services()[0].gpu());
+    let def = check(with_services(&db("")).as_bytes(), &ctx()).expect("valid");
+    assert!(!def.jobs[0].services()[0].gpu());
 }
 
 #[test]
@@ -984,4 +1141,185 @@ fn a_root_service_user_is_a_warning_not_a_problem() {
     }
     let def = check(with_services(&db("")).as_bytes(), &ctx()).expect("valid");
     assert!(def.warnings().is_empty());
+}
+
+// ── plan 14 C12: manual jobs ───────────────────────────────────────────
+
+/// `valid()` with a manual `release` job in `deploy` and a `notify` stage
+/// after it.
+fn with_manual() -> String {
+    valid()
+        .replace(
+            "stages: [build, test, deploy]",
+            "stages: [build, test, deploy, notify]",
+        )
+        .replace(
+            "    script: [./deploy.sh]\n",
+            "    script: [./deploy.sh]\n    when: manual\n",
+        )
+        + &format!(
+            "  announce:\n    stage: notify\n    image: {}\n    timeout: 1m\n    script: [echo done]\n",
+            image()
+        )
+}
+
+#[test]
+fn when_manual_marks_a_job_that_a_person_starts() {
+    let def = check(with_manual().as_bytes(), &ctx()).expect("valid");
+    let deploy = def
+        .jobs()
+        .iter()
+        .find(|j| j.name() == "deploy")
+        .expect("deploy");
+    assert!(deploy.manual());
+    assert!(def
+        .jobs()
+        .iter()
+        .filter(|j| j.name() != "deploy")
+        .all(|j| !j.manual()));
+    let explicit = valid().replace(
+        "    script: [./deploy.sh]\n",
+        "    script: [./deploy.sh]\n    when: on_success\n",
+    );
+    let def = check(explicit.as_bytes(), &ctx()).expect("valid");
+    assert!(def.jobs().iter().all(|j| !j.manual()));
+}
+
+#[test]
+fn a_when_other_than_on_success_or_manual_is_when_invalid() {
+    let text = one_job(&format!("{}when: always\n", base_job()));
+    assert_eq!(reasons(&text), ["when_invalid"]);
+    assert_eq!(problems(&text)[0].subject.as_deref(), Some("always"));
+}
+
+#[test]
+fn a_job_may_not_need_a_manual_job() {
+    let text = valid().replace(
+        "  unit:\n    stage: test\n",
+        "  unit:\n    stage: test\n    when: manual\n",
+    );
+    assert_eq!(reasons(&text), ["needs_manual_job"]);
+    assert_eq!(problems(&text)[0].subject.as_deref(), Some("unit"));
+}
+
+#[test]
+fn a_manual_job_waits_for_its_stage_but_holds_up_no_later_stage() {
+    let p = plan_for(&with_manual(), Event::Push, "main").expect("plan");
+    let deploy = p.jobs.iter().find(|j| j.name == "deploy").expect("deploy");
+    assert!(deploy.manual);
+    assert_eq!(deploy.after, ["integration", "unit"]);
+    let announce = p
+        .jobs
+        .iter()
+        .find(|j| j.name == "announce")
+        .expect("announce");
+    assert!(!announce.manual);
+    // The barrier skips the manual stage: the last automatic stage is test.
+    assert_eq!(announce.after, ["integration", "unit"]);
+}
+
+// --- M4 C14: autofix.fixers (ADR-0017 Amendment C14) ---
+
+fn with_fixers(fixers: &str) -> String {
+    format!("{}autofix:\n  fixers:\n{fixers}", valid())
+}
+
+fn fmt_fixer() -> String {
+    format!(
+        "    fmt:
+      kind: format
+      image: {img}
+      script: [cargo fmt --all]
+      timeout: 10m
+      paths: [\"**/*.rs\"]
+    lockfile:
+      kind: regenerate
+      image: {img}
+      script: [cargo generate-lockfile --offline]
+      timeout: 5m
+      paths: [Cargo.lock]
+",
+        img = image()
+    )
+}
+
+#[test]
+fn autofix_fixers_parse_into_jobs_without_secrets() {
+    let def = check(with_fixers(&fmt_fixer()).as_bytes(), &ctx()).expect("valid");
+    let names: Vec<&str> = def.fixers().iter().map(Fixer::name).collect();
+    assert_eq!(names, ["fmt", "lockfile"]);
+    let fmt = def.fixer("fmt").expect("fmt");
+    assert_eq!(fmt.kind(), FixerKind::Format);
+    assert_eq!(fmt.paths(), ["**/*.rs"]);
+    assert_eq!(fmt.job().script(), ["cargo fmt --all"]);
+    assert_eq!(fmt.job().timeout_secs(), 600);
+    assert_eq!(fmt.job().stage(), FIXER_STAGE);
+    assert!(fmt.job().secrets().is_empty() && fmt.job().services().is_empty());
+    assert!(FixerKind::Regenerate.resolves_conflicts());
+    assert!(!FixerKind::Format.resolves_conflicts());
+    // A fixer is no job of the pipeline.
+    assert!(def.jobs().iter().all(|j| j.name() != "fmt"));
+    // No `autofix:`: no fixer.
+    assert!(check(valid().as_bytes(), &ctx())
+        .expect("valid")
+        .fixers()
+        .is_empty());
+}
+
+/// A fixer never asks for secrets, services, needs or artifacts.
+#[test]
+fn a_fixer_with_a_job_only_key_is_refused() {
+    for key in [
+        "secrets: [TOKEN]",
+        "needs: [build]",
+        "stage: build",
+        "artifacts:\n        paths: [x]",
+        "tags: [linux]",
+    ] {
+        let text = with_fixers(&format!(
+            "    fmt:\n      kind: format\n      image: {}\n      script: [cargo fmt]\n      timeout: 1m\n      paths: [\"**\"]\n      {key}\n",
+            image()
+        ));
+        assert!(
+            reasons(&text).contains(&"key_unknown"),
+            "{key}: {:?}",
+            reasons(&text)
+        );
+    }
+}
+
+#[test]
+fn a_fixer_needs_a_kind_and_valid_paths() {
+    let missing = with_fixers(&format!(
+        "    fmt:\n      image: {}\n      script: [cargo fmt]\n      timeout: 1m\n",
+        image()
+    ));
+    let r = reasons(&missing);
+    assert!(r.contains(&"field_missing"), "{r:?}");
+    let bad_kind = with_fixers(&format!(
+        "    fmt:\n      kind: magic\n      image: {}\n      script: [cargo fmt]\n      timeout: 1m\n      paths: [\"**\"]\n",
+        image()
+    ));
+    assert!(reasons(&bad_kind).contains(&"fixer_kind_invalid"));
+    let bad_path = with_fixers(&format!(
+        "    fmt:\n      kind: format\n      image: {}\n      script: [cargo fmt]\n      timeout: 1m\n      paths: [\"../x\"]\n",
+        image()
+    ));
+    assert!(reasons(&bad_path).contains(&"fixer_path_invalid"));
+    let unpinned = with_fixers(
+        "    fmt:\n      kind: format\n      image: rust:latest\n      script: [cargo fmt]\n      timeout: 1m\n      paths: [\"**\"]\n",
+    );
+    assert!(reasons(&unpinned).contains(&"image_not_pinned"));
+}
+
+#[test]
+fn too_many_fixers_are_refused() {
+    let one = |i: usize| {
+        format!(
+            "    f{i}:\n      kind: lint\n      image: {}\n      script: [x]\n      timeout: 1m\n      paths: [\"**\"]\n",
+            image()
+        )
+    };
+    let text = with_fixers(&(0..=MAX_FIXERS).map(one).collect::<String>());
+    assert!(reasons(&text).contains(&"too_many_fixers"));
 }

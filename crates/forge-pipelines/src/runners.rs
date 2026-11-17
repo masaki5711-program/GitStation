@@ -55,11 +55,14 @@ pub const NO_RUNNER_LOG_EVERY: Duration = Duration::from_secs(600);
 fn runner_of(principal: &Principal, action: Action) -> Result<i64, ForgeError> {
     match principal.credential() {
         Credential::Runner(c) => Ok(c.runner_id),
-        Credential::Session | Credential::Token(_) | Credential::ActAs(_) | Credential::Job(_) => {
-            Err(ForgeError::new(ErrorCode::Internal)
-                .with_context("reason", "runner_proof_without_runner")
-                .with_context("action", action.name()))
-        }
+        Credential::Session
+        | Credential::Token(_)
+        | Credential::ActAs(_)
+        | Credential::Job(_)
+        | Credential::AutoMerge
+        | Credential::Autofix => Err(ForgeError::new(ErrorCode::Internal)
+            .with_context("reason", "runner_proof_without_runner")
+            .with_context("action", action.name())),
     }
 }
 
@@ -163,7 +166,7 @@ impl Pipelines {
         let runner = runner_of(proof.principal(), Action::RunnerJobRequest)?;
         let deadline = Instant::now() + wait.min(LONG_POLL_MAX);
         loop {
-            if let Some(claimed) = lease::claim(&self.db, runner).await? {
+            if let Some(claimed) = lease::claim_with(&self.db, runner, &self.gpu_eval).await? {
                 let secrets = match self.release_secrets(&claimed).await {
                     Ok(secrets) => secrets,
                     // Cancelled between the claim and the release: nothing

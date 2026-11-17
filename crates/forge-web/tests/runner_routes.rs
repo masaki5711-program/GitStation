@@ -101,6 +101,7 @@ impl World {
         db::create(
             &self.t.db,
             &NewPipeline {
+                ai_eval_job: None,
                 request: PipelineRequest {
                     project: self.web,
                     git_ref: RefName::parse("refs/heads/main").expect("ref"),
@@ -124,6 +125,7 @@ impl World {
                     // M4 C6: a job naming secrets on an unprotected push is failed
                     // at the claim (ci_secret_routes.rs); this one names none.
                     secrets: Vec::new(),
+                    manual: false,
                 }]),
             },
         )

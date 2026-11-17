@@ -1,7 +1,10 @@
 //! Typed `audit_log.details` (ADR-0016 §9). Variants carry no personal data
 //! (no email, employee number, external id, display name, IP).
 
+use crate::ai_assets::AiAssetsChange;
 use crate::approval::ApprovalRuleChange;
+use crate::auto_merge::AutoMergeChange;
+use crate::autofix::AutofixChange;
 use crate::checks::CheckRunChange;
 use crate::doc_lint_migration::DocLintMigrationChange;
 use crate::event_type::EventType;
@@ -159,6 +162,21 @@ pub enum AuditDetails {
         user: UserId,
         public_id: String,
     },
+    /// `ssh_key.added` (M4 C13, ADR-0033 §2, audit-only, on the owner): the
+    /// key's id, algorithm and SHA-256 fingerprint. Never the title (free
+    /// text) or the key itself.
+    SshKeyAdded {
+        key_id: i64,
+        user: UserId,
+        algorithm: String,
+        fingerprint: String,
+    },
+    /// `ssh_key.deleted` (M4 C13, audit-only, on the owner).
+    SshKeyDeleted {
+        key_id: i64,
+        user: UserId,
+        fingerprint: String,
+    },
     // ── D4 MR3b: repository provisioning ──
     /// `repository.created` (D4 MR3b): the provisioning job created (or
     /// adopted) the bare repository and marked it ready. Also the payload of
@@ -244,6 +262,15 @@ pub enum AuditDetails {
     GroupUpdated {
         group_id: GroupId,
         fields: Vec<ChangedField>,
+    },
+    /// `group.visibility_changed` (plan 15 MR 3; audit-only): the stored
+    /// visibility and how many live projects below changed their effective
+    /// visibility with it.
+    GroupVisibilityChanged {
+        group_id: GroupId,
+        from: Visibility,
+        to: Visibility,
+        affected_projects: i64,
     },
     // ── end M1 phase 8b MR7a ──
     // ── D5 MR2: namespace moves and tombstone releases ──
@@ -412,6 +439,19 @@ pub enum AuditDetails {
     /// removed it, or paused / resumed a queue (resource the project, no
     /// event). Shapes: [`MergeQueueChange::to_value`].
     MergeQueue(MergeQueueChange),
+    /// M4 C9 (ADR-0017 Amendment 2026-11-13): a person changed a project's
+    /// `merge.auto` or turned an emergency stop on or off (resource the
+    /// project or the instance, no event). Shapes:
+    /// [`AutoMergeChange::to_value`].
+    AutoMerge(AutoMergeChange),
+    /// M4 C14 (ADR-0017 Amendment C14): a Maintainer turned a project's
+    /// deterministic autofix on or off (resource the project, no event).
+    /// Shapes: [`AutofixChange::to_value`].
+    Autofix(AutofixChange),
+    /// Plan 17 P17-3: a person turned the project's `ai_assets.enabled` on
+    /// or off (resource the project, no event). Shape:
+    /// [`AiAssetsChange::to_value`].
+    AiAssets(AiAssetsChange),
     /// M4 C6: a Maintainer set or deleted a CI variable (resource the
     /// project, no event; never the value). Shapes:
     /// [`CiVariableChange::to_value`].
@@ -547,6 +587,8 @@ impl AuditDetails {
             Self::ServiceAccountCreated { .. } => "service_account.created",
             Self::ServiceAccountUpdated { .. } => "service_account.updated",
             Self::TokenRevoked { .. } => "token.revoked",
+            Self::SshKeyAdded { .. } => "ssh_key.added",
+            Self::SshKeyDeleted { .. } => "ssh_key.deleted",
             // ── D4 MR3b ──
             Self::RepositoryCreated { .. } => "repository.created",
             Self::RepositoryReprovisionRequested { .. } => "repository.reprovision_requested",
@@ -561,6 +603,7 @@ impl AuditDetails {
             Self::ProjectUpdated { .. } => "project.updated",
             Self::ProjectVisibilityChanged { .. } => "project.visibility_changed",
             Self::GroupUpdated { .. } => "group.updated",
+            Self::GroupVisibilityChanged { .. } => "group.visibility_changed",
             Self::ProjectMoved { .. } | Self::ProjectMovedWithAncestor { .. } => "project.moved",
             Self::GroupMoved { .. } => "group.moved",
             Self::UserRenamed { .. } => "user.renamed",
@@ -593,6 +636,9 @@ impl AuditDetails {
             Self::Pipeline(change) => change.action(),
             Self::Runner(change) => change.action(),
             Self::MergeQueue(change) => change.action(),
+            Self::AutoMerge(change) => change.action(),
+            Self::Autofix(change) => change.action(),
+            Self::AiAssets(change) => change.action(),
             Self::CiVariable(change) => change.action(),
             Self::Deploy(change) => change.action(),
         }
@@ -612,7 +658,9 @@ impl AuditDetails {
             | Self::MemberRoleChanged { .. }
             | Self::MemberRemoved { .. }
             | Self::ServiceAccountCreated { .. }
-            | Self::ServiceAccountUpdated { .. } => None,
+            | Self::ServiceAccountUpdated { .. }
+            | Self::SshKeyAdded { .. }
+            | Self::SshKeyDeleted { .. } => None,
             Self::ProjectCreated { .. } => Some(EventType::ProjectCreated),
             Self::TokenCreated { .. } => Some(EventType::TokenCreated),
             Self::TokenRevoked { .. } => Some(EventType::TokenRevoked),
@@ -627,7 +675,9 @@ impl AuditDetails {
             Self::ProtectedRefUpdated { .. } => Some(EventType::ProtectedRefUpdated),
             Self::ProtectedRefDeleted { .. } => Some(EventType::ProtectedRefDeleted),
             Self::RepositoryPushed { .. } => Some(EventType::RepositoryPushed),
-            Self::ProjectUpdated { .. } | Self::GroupUpdated { .. } => None,
+            Self::ProjectUpdated { .. }
+            | Self::GroupUpdated { .. }
+            | Self::GroupVisibilityChanged { .. } => None,
             Self::ProjectVisibilityChanged { .. } => Some(EventType::ProjectVisibilityChanged),
             // D5 MR5: one event per move, for the moved resource. A group
             // move can touch 1000 projects, more than the 100 events one
@@ -654,11 +704,16 @@ impl AuditDetails {
             | Self::PushMirror(_)
             | Self::HistoryImport(_)
             | Self::DocLintMigration(_)
-            | Self::Pipeline(_)
             | Self::Runner(_)
             | Self::MergeQueue(_)
+            | Self::AutoMerge(_)
+            | Self::Autofix(_)
+            | Self::AiAssets(_)
             | Self::CiVariable(_)
             | Self::Deploy(_) => None,
+            // M4 C12: a published specification version is the one
+            // pipeline change that is an event.
+            Self::Pipeline(change) => change.event_type(),
             Self::CheckRun(change) => change.completed().then_some(EventType::CheckCompleted),
             Self::MergeSettings { change, .. } => match change {
                 MergeSettingsChange::Updated { .. } => None,
@@ -696,6 +751,8 @@ impl AuditDetails {
     /// TokenCreated `{"token_id","user_id","public_id","scopes","expires_at","is_agent"}`,
     /// (+ `"issued_by_user_id"` when an administrator issued it, M3 S0),
     /// TokenRevoked `{"token_id","user_id","public_id"}`,
+    /// SshKeyAdded `{"ssh_key_id","user_id","algorithm","fingerprint"}`,
+    /// SshKeyDeleted `{"ssh_key_id","user_id","fingerprint"}`,
     /// ServiceAccountCreated `{"namespace_id","owner_id","purpose_chars"}`,
     /// ServiceAccountUpdated `{"owner_from","owner_to","fields"}`,
     /// RepositoryCreated `{"project_id","repository_id"}`,
@@ -709,7 +766,8 @@ impl AuditDetails {
     /// ProtectedRefUpdated `{"protected_ref_id","pattern","from","to"}`,
     /// RepositoryPushed: [`push_json`] within [`AUDIT_BUDGET`],
     /// ProjectUpdated `{"project_id","fields"}`, GroupUpdated
-    /// `{"group_id","fields"}` (field names only),
+    /// `{"group_id","fields"}` (field names only), GroupVisibilityChanged
+    /// `{"group_id","from","to","affected_projects"}`,
     /// ProjectVisibilityChanged `{"project_id","from","to"}`,
     /// ProjectDeleted / ProjectRestored
     /// `{"project_id","deleted_at","purge_after","deleted_by"}`,
@@ -874,6 +932,26 @@ impl AuditDetails {
                 "user_id": user.get(),
                 "public_id": public_id,
             }),
+            Self::SshKeyAdded {
+                key_id,
+                user,
+                algorithm,
+                fingerprint,
+            } => serde_json::json!({
+                "ssh_key_id": key_id,
+                "user_id": user.get(),
+                "algorithm": algorithm,
+                "fingerprint": fingerprint,
+            }),
+            Self::SshKeyDeleted {
+                key_id,
+                user,
+                fingerprint,
+            } => serde_json::json!({
+                "ssh_key_id": key_id,
+                "user_id": user.get(),
+                "fingerprint": fingerprint,
+            }),
             // ── D4 MR3b ──
             Self::RepositoryCreated {
                 project_id,
@@ -912,6 +990,17 @@ impl AuditDetails {
             Self::GroupUpdated { group_id, fields } => serde_json::json!({
                 "group_id": group_id.get(),
                 "fields": field_names(fields),
+            }),
+            Self::GroupVisibilityChanged {
+                group_id,
+                from,
+                to,
+                affected_projects,
+            } => serde_json::json!({
+                "group_id": group_id.get(),
+                "from": from.as_str(),
+                "to": to.as_str(),
+                "affected_projects": affected_projects,
             }),
             Self::ProjectVisibilityChanged {
                 project_id,
@@ -1083,6 +1172,9 @@ impl AuditDetails {
             Self::Pipeline(change) => change.to_value(),
             Self::Runner(change) => change.to_value(),
             Self::MergeQueue(change) => change.to_value(),
+            Self::AutoMerge(change) => change.to_value(),
+            Self::Autofix(change) => change.to_value(),
+            Self::AiAssets(change) => change.to_value(),
             Self::CiVariable(change) => change.to_value(),
             Self::Deploy(change) => change.to_value(),
         }
@@ -1129,6 +1221,8 @@ impl AuditDetails {
             | Self::MemberRemoved { .. }
             | Self::TokenCreated { .. }
             | Self::TokenRevoked { .. }
+            | Self::SshKeyAdded { .. }
+            | Self::SshKeyDeleted { .. }
             | Self::ServiceAccountCreated { .. }
             | Self::ServiceAccountUpdated { .. }
             | Self::RepositoryCreated { .. }
@@ -1142,6 +1236,7 @@ impl AuditDetails {
             | Self::ProjectUpdated { .. }
             | Self::ProjectVisibilityChanged { .. }
             | Self::GroupUpdated { .. }
+            | Self::GroupVisibilityChanged { .. }
             | Self::ProjectMovedWithAncestor { .. }
             | Self::TombstoneReleased { .. }
             | Self::ProjectDeleted { .. }
@@ -1171,6 +1266,9 @@ impl AuditDetails {
             | Self::Pipeline(_)
             | Self::Runner(_)
             | Self::MergeQueue(_)
+            | Self::AutoMerge(_)
+            | Self::Autofix(_)
+            | Self::AiAssets(_)
             | Self::CiVariable(_)
             | Self::Deploy(_) => self.to_value(),
         }

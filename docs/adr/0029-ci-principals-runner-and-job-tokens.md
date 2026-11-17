@@ -115,6 +115,7 @@ C5 で満たした（2026-11-11、成果物は C6 が同じ `authorize_ci_output
 6. **保護された push のパイプラインの再実行**（`PipelineRetry`）は、シークレットを持つジョブもやり直す。Developer・エージェント・サービスアカウントに許すが、
    **デプロイのジョブ（C11）はそれとは別に人だけの `DeployApprove` を要る**（再実行が承認の代わりにならない）。C11 は「再実行されたデプロイのジョブが承認を待つ」試験を入れる。
 7. 手動・定期の実行の保護（C12）: 今は常に保護されない扱い。C12 で変えるときも 5 の判定（作成時の記録）を通す。
+   **C12 で決めた（2026-11-13、下の Amendment）**: 手動・定期のパイプラインは保護されないまま（シークレットは渡らない）。定期の実行は持ち主の今の権利で判定する。
 
 ## 追記（2026-11-10、C1）— `forge-ci` の置き場所と、シークレットの判定
 
@@ -246,11 +247,106 @@ C5 で満たした（2026-11-11、成果物は C6 が同じ `authorize_ci_output
   `secrets/` はモード 0700 で一度に作り、Runner の起動のときに作業ディレクトリごと消す。Windows（開発機だけ）では env ファイルは
   作業ディレクトリの ACL に頼る。
 
+## Amendment 2026-11-13（計画 14 C12）— 手動のジョブと定期のパイプラインの主体
+
+義務 7（手動・定期の実行の保護）を決める。**どちらもシークレットの範囲は広げない**（義務 5 のまま、作成時の記録 `source = push` かつ
+`protected` だけ）。
+
+- **手動のジョブ**（`.forge-ci.yml` の `when: manual`）: `manual` の状態で作り、人が始めるまで動かない。始める Action は
+  `PipelineCreate`（手動の実行と同じ権利: Developer 以上、エージェントのトークン・サービスアカウントを含む。計画 14 §4.2）。
+  ルート `POST …/pipelines/{pipeline_id}/jobs/{job_id}/play`、監査 `pipeline.job_played`（同じトランザクション、判定をやり直す）。
+  ジョブにシークレットを渡すかは**パイプラインの記録だけ**で決まる（保護された push のパイプラインの手動のジョブには渡る。決定 6 の
+  再実行と同じ）。デプロイのジョブは別に人の `DeployApprove`（C11）が要るので、手動で始めることが承認の代わりにはならない。
+  何も手動のジョブを待たない（`needs` で指すと lint の `needs_manual_job`、ステージの壁からも外す）。パイプラインの状態は他の
+  ジョブで決まり、手動のジョブだけのパイプラインは `skipped`。始めると `running` に戻る。
+- **定期のパイプライン**: 表 `ci_pipeline_schedules`（監査あり）。作る・変える・消すのは新しい Action `PipelineScheduleManage`
+  （Maintainer 以上、**人だけ**。エージェントのトークン・サービスアカウント・ボット・代理・Runner・Job は断る）。読むのは `PipelineRead`。
+  **保存した人が持ち主**になり、定期の実行はその持ち主の権利で動く。
+  - **判断**: 定期の実行は「人の主体」を新しく作らない。worker（`system`）が、実行のたびに**持ち主を Web のセッションの人として**
+    `PipelineCreate` を `authorize()` で判定する。判定はパイプラインを書くトランザクションの中で、ロックしたプロジェクトとアカウントの
+    事実で行う（`forge_pipelines::schedules::owner_decision`）。無効になった・抜けた・Reporter 以下になった・削除待ちのプロジェクトなら
+    何も作らず FG-CI-0026 ScheduleOwnerNotAllowed（warn）を記録し、定期の行に `refused` を残す。**持ち主が今持つ権利より多くの権利で
+    動くことはない**。保存したときの権利を写さない（時間が経つと古くなるため）。
+  - パイプラインは `source = schedule`、`triggered_by` = 持ち主、**常に保護されない**（表の CHECK `ci_pipelines_protected`）。だから
+    シークレットを名指すジョブが選ばれると計画は `invalid`（`secret_on_unprotected_ref`）で、値は一切渡らない。持ち主が Maintainer でも同じ。
+  - 監査: 人の変更は `pipeline_schedule.created` / `.updated` / `.deleted`（持ち主・ブランチ・規則）、実行は `pipeline.scheduled`
+    （行為者 `system`、`owner_id`・`schedule_id`・`pipeline_id`）を同じトランザクションで書く。
+  - 時刻: 5 つの欄の cron を固定の UTC オフセットで読む（日本・インドネシアは夏時間が無い）。5 分に 1 回より頻繁な規則は断る。
+    期限は DB の `now()` で決め、止まっていた間の取りこぼしは 1 回だけ動かす。1 つの期限は 1 つのジョブ（`ci_schedule:<id>:<due>`）。
+- **選ばなかった案**: (a) 定期の実行をサービスアカウントで動かす（長命で広い主体を作る。持ち主の降格が反映されない）。
+  (b) 保存した時点の権利を記録して使う（降格・無効化の後も動き続ける）。(c) 定期のパイプラインを保護された扱いにしてシークレットを渡す
+  （人が見ていない時刻に保護ブランチのシークレットが自動で使われる。必要になったら別の ADR で、`DeployApprove` と同じ人の承認を前提に決める）。
+- **C12 のセキュリティレビュー（2026-11-14）で改めたこと**:
+  - 保護された push のパイプラインの手動のジョブはシークレットを受け取りデプロイもできるので、始めるには `PipelineCreate` に加えて
+    新しい Action `PipelinePlayProtected`（Maintainer 以上、人だけ）を、行のロックの下で読んだ `protected` の印で判定する。
+    Developer・エージェントのトークン・サービスアカウント・ボットは断る（FG-AUTH-0003）。保護されないパイプラインは今までどおり。
+  - 持ち主の判定で断られた定期は止める（`active = false`、`pipeline_schedule.deactivated`、行為者 `system`、`cause_code`）。
+    Maintainer が保存し直すと引き継ぐ。持ち主が変わるのはブランチ・規則・オフセットを変えたとき（と止まった定期の保存）だけで、
+    説明の変更や停止・再開では変わらない。
+  - 同じ定期の前のパイプラインが `pending` / `running` の間は始めない（`busy`）。定期のパイプラインは 1 時間にプロジェクトで 12、
+    全体で 120 まで（超えると `capped`、FG-CI-0028 warn）。
+  - `spec.released` は (プロジェクト, タグ) で 1 回だけ（タグを作り直しても再び出ない）。タグを push したのが**人**（人の
+    アカウントで、エージェントのトークンではない。サービスアカウント・ボットは不可）で、そのタグを覆う保護の規則があるときだけ出す。
+
+## Amendment 2026-11-14（計画 17 P17-1）— GPU の Runner とモデル置き場
+
+- **背景**: 計画 17 §1.6 の評価ベンチは、ジョブの `services` に Ollama を入れ（C5s のポッド、ループバックだけ）、GPU と読み取り専用の
+  モデル置き場で本物のモデルを動かす。ジョブのコンテナは `--network=none` のままで、外への通信は増やさない。
+- **決定**:
+  1. **`.forge-ci.yml` は求めるだけ**。サービスの `gpu: true`（`true` / `false` だけ）。装置の名前・ホストのパス・マウントを書くキーは
+     無い（未知のキーは `key_unknown`）。`gpu: true` のサービスを持つジョブは `tags` に `gpu-eval` が要る（lint の
+     `service_gpu_without_tag`、FG-CI-0001）。
+  2. **GPU とモデル置き場を決めるのは Runner のホストの設定だけ**: `[gpu_eval]` の `devices`（CDI の名前だけ。`/dev/...` は
+     設定の検査で断る）と `[gpu_eval.model_store]`（ホストの絶対パス `path`・コンテナの中のパス `target`・マニフェストの
+     sha256 `manifest_sha256`）。
+  3. **渡すのは求めたサービスのコンテナだけ**: `--device=<CDI 名>` と `--volume=<path>:<target>:ro,nosuid,nodev,noexec`。
+     **ジョブ自身のコンテナには決して渡さない**（`Container` に GPU の項目そのものが無い）。同じジョブの他のサービスにも渡さない。
+     閉じ方（読み取り専用のルート、`--cap-drop=all`、`no-new-privileges`、各 namespace、上限）はそのまま。
+  4. **ポッドは `--network=none` のまま**。GPU のサービスもネットワークを得ない（`--network` を付けない）。
+  5. **タグ `gpu-eval` の Runner はそのタグを求めたジョブだけを取る**（forge-db の取得の文に「Runner の排他のタグ」
+     `EXCLUSIVE_RUNNER_TAGS = ["gpu-eval"]`）。タグの無いジョブ・他のタグだけのジョブは GPU の Runner に決して割り当てられず、
+     他の Runner での割り当てとコンテナの設定は今と同じ。
+  6. **モデル置き場はダイジェストで確かめてから渡す**（Runner の起動のときと、それを渡すジョブのたびに、ジョブの期限の中で）:
+     `<path>/forge-models.sha256`（sha256sum の形）の sha256 が設定の `manifest_sha256`、列挙したすべてのファイルがその sha256、
+     列挙の外のファイル・リンク・特殊ファイルが無い、グループ・他人が書けず Runner の利用者のものでもない。違えば FG-CI-0030
+     （alert）でジョブは失敗し、ポッドもコンテナも作らない（起動のときは Runner が止まる）。
+  7. 求めたのに Runner のホストに `[gpu_eval]` が無ければ FG-CI-0029（warn）。チェックアウト・ポッド・コンテナの前に失敗にし、
+     GPU 無しで走らせることはしない（`forge/ai-eval` は `error` になり、合格にはならない）。
+- **選ばなかったもの**: `.forge-ci.yml` に装置やパスを書かせる（リポジトリを書ける人がホストの資源を選べてしまう）。ジョブの
+  コンテナに GPU を渡す（ジョブのスクリプトは MR の作者のコードで、GPU のドライバの面を広げる）。モデルを毎回レジストリから pull
+  （外への通信、または社内レジストリに数十 GB）。マウントの再ラベル（`z` / `Z`）— 共有のモデル置き場を Runner が書き換えることになる
+  （SELinux のラベルは管理者が一度付ける。runbook）。起動のときだけ確かめる — 起動の後の書き換えを見逃す。
+- **既存の Runner への影響**: `[gpu_eval]` の無い Runner・タグ `gpu-eval` の無い Runner は何も変わらない。GPU のジョブは毎回
+  モデル置き場の全ファイルの sha256 を読む（数十 GB で数十秒。ジョブの `timeout` に含まれる）。
+- **レビュー（ci-runner-security-reviewer、2026-11-15）で足したこと**:
+  - **プロジェクトの許可と同時実行の上限**（サーバーの設定）: `ci.gpu_eval_projects`（プロジェクトの id の一覧、既定は空 = どの
+    プロジェクトも使えない）と `ci.gpu_eval_max_running`（1 プロジェクトで同時に動く `gpu-eval` のジョブ、既定 1、1〜16）。
+    一覧に無いプロジェクトの `gpu-eval` のジョブを持つパイプラインは作成のときに `invalid`（FG-CI-0001 `gpu_eval_not_allowed`、
+    ジョブの名前）。取得の文も同じ条件を持つ（一覧に無いプロジェクトのジョブ・上限に達したプロジェクトのジョブは取らない）。
+    GPU の Runner の取得は勧告ロックで 1 つずつにし、数えた上限が並行の取得で破れないようにする。
+  - **モデル置き場の確かめを強める**: 設定の読み込みでパスを一度だけ正規化し（`realpath`）、それを確かめてマウントする。
+    確かめのたびに、パスが正規のままか（`not_canonical`）、上のすべてのディレクトリが root のもので、リンクでなく、グループ・
+    他人が書けないか（`ancestor_unsafe`）を見る。各ファイルは `O_NOFOLLOW` で開き、開いたハンドルの装置・inode が走査で見た
+    ものと同じで、リンクが 1 つであること（`replaced`・`hardlink`）。Runner の利用者だけでなく、その subuid の範囲（ジョブの
+    コンテナの利用者）のファイルも断る（`owner_untrusted`）。**置き場の持ち主は信頼する**（持ち主の権限があれば確かめと読み取りの
+    間に書き換えられる。それ以外の誰も — Runner も、ジョブも — 書けないことを確かめる）。
+  - 確かめには**ジョブの `timeout` と別の期限**（ジョブの前 30 分、起動のとき 1 時間）。超えたら FG-CI-0030 `reason=deadline`
+    （時間切れの FG-CI-0010 ではない）。
+  - **ループバックの共有（受け入れた残り）**: ジョブのコンテナは GPU のサービスとポッドのループバックを共有する。ジョブは
+    Ollama の API（`127.0.0.1:11434`）を呼べ、それが評価ベンチの目的。ジョブが GPU の装置そのものやモデル置き場のファイルに
+    触れることはない。より狭くするなら unix ソケットだけを共有のボリュームで渡す形があり得る（今はしない）。
+- runbook `ci-runner`（「GPU の Runner とモデル置き場」）、FG-CI-0029 GpuUnavailable（新規、warn）、FG-CI-0030 ModelStoreUnverified
+  （新規、alert）。
+
 ## Error codes and runbooks affected
 
 - 既存のコードを使う: FG-AUTH-0001・0003・0022（0022 は文面の改訂、C5）。新しいコードは CI-next（JobLeaseLost、C3 で登録）。
 - C5s: FG-CI-0014 ServiceStartFailed（新規）、FG-CI-0011 に `service`、FG-CI-0001 にサービスの理由。
 - 2026-11-12: FG-CI-0015 JobIsolationUnsafe（新規、alert。runbook `ci-runner` の「ジョブの切り離し」）。
 - C6: FG-CI-0016 SecretKeyUnavailable（alert）、FG-CI-0017 SecretOnUnprotectedRef、FG-CI-0018 SecretNotDefined（info）、runbook `ci-secrets`（新規）。FG-CI-0019 ArtifactTooLarge（info）、FG-CI-0020 ArtifactTransferFailed（warn、runbook `ci-runner`）。C6 のレビュー: FG-CI-0021 SecretInArtifact（warn、runbook `ci-secrets`）、FG-CI-0022 ArtifactQuotaExceeded（info）。
+- C12: FG-CI-0026 ScheduleOwnerNotAllowed（warn、runbook `ci-pipelines` の「定期の実行」）、FG-CI-0027 ScheduleLimitReached（info）、FG-CI-0028 ScheduleRateLimited（warn、レビューで追加）。FG-CI-0003 に `operation=play`。
 - runbook: `ci-runner`（新規、C3。C5s で「ジョブのサービス」の節）、`smart-http`（ジョブの fetch の節、C0）、`checks-reporting`（`ci_namespace_internal`、X）。
+
+- 計画 17 P17-1（2026-11-14）: FG-CI-0029 GpuUnavailable（warn）、FG-CI-0030 ModelStoreUnverified（alert）、FG-CI-0001 に `service_gpu_without_tag`、FG-CI-0008 に `gpu_without_tag`。
+- runbook: `ci-runner`（新規、C3。C5s で「ジョブのサービス」の節、P17-1 で「GPU の Runner とモデル置き場」の節）、`smart-http`（ジョブの fetch の節、C0）、`checks-reporting`（`ci_namespace_internal`、X）。
 - `forge-auth/README.md` の「CI principals」の節（責務・公開 API）は C0 の MR で足す（act-as の節と同じ形）。

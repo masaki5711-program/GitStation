@@ -112,10 +112,12 @@ impl World {
             timeout_s: 600,
             tags: Vec::new(),
             secrets: Vec::new(),
+            manual: false,
         };
         db::create(
             &self.t.db,
             &NewPipeline {
+                ai_eval_job: None,
                 request: PipelineRequest {
                     project: self.web,
                     git_ref: RefName::parse("refs/heads/main").expect("ref"),

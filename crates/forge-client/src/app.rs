@@ -214,6 +214,8 @@ fn dispatch(cli: &Cli, env: EnvFn<'_>, exe: &str, io: &mut Io<'_>) -> Result<()>
         Command::Mirror { command } => crate::mirror::mirror(cli, command, env, io),
         Command::Pipeline { command } => crate::pipelines::pipeline(cli, command, env, io),
         Command::Queue { command } => crate::merge_queue::queue(cli, command, env, io),
+        Command::AutoMerge { command } => crate::auto_merge::auto_merge(cli, command, env, io),
+        Command::Autofix { command } => crate::autofix::autofix(cli, command, env, io),
         Command::Integration { command } => crate::integrations::feed(cli, command, env, io),
         Command::IntegrationBinding { command } => {
             crate::integrations::binding(cli, command, env, io)
@@ -223,12 +225,15 @@ fn dispatch(cli: &Cli, env: EnvFn<'_>, exe: &str, io: &mut Io<'_>) -> Result<()>
         Command::Spec { command } => crate::specs::spec(cli, command, env, io),
         Command::Doc { command } => crate::doc::doc(cli, command, env, io),
         Command::Ci { command } => crate::ci::ci(cli, command, env, io),
+        Command::Agent { command } => crate::agent::agent(cli, command, env, io),
+        Command::AiAsset { command } => crate::ai_asset::ai_asset(cli, command, env, io),
         Command::Deploy { command } => crate::deploy::deploy(cli, command, env, io),
         Command::Context { command } => crate::context::context(cli, command, env, io),
         Command::Mcp => crate::mcp::serve(cli, env, io),
         Command::Namespace { command } => hosting::namespace(cli, command, env, io),
         Command::User { command } => hosting::user(cli, command, env, io),
         Command::Token { command } => hosting::token(cli, command, env, io),
+        Command::SshKey { command } => hosting::ssh_key(cli, command, env, io),
         Command::Notifications { command } => {
             crate::notifications::notifications(cli, command, env, io)
         }
