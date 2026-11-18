@@ -7016,6 +7016,13 @@
               }
             ]
           },
+          "carried_from_target_sha": {
+            "description": "Plan 18 S4 (added within `schema_version` 1): the target tip the\nmergeability result was computed against, when it answers for the\ntarget's current tip only because it was carried forward — every\nlanding since touched no path this merge request's change can\ninteract with. `null`: computed against the current tip (or no\nresult answers for it). The decision is the same either way; the\nmerge queue merges the change again before anything lands.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checks": {
             "description": "The checks the target's merge rule requires (empty: none).",
             "items": {
@@ -7101,6 +7108,7 @@
           "iid",
           "head_sha",
           "merge_result_sha",
+          "carried_from_target_sha",
           "target_branch",
           "method",
           "mergeable",
@@ -7292,6 +7300,13 @@
               "null"
             ]
           },
+          "computed_target_sha": {
+            "description": "Plan 18 S4: the target tip the result was really computed against.\nDiffers from `checked_target_sha` when the result was carried\nforward: the landings in between touched no path this merge\nrequest's change can interact with, so the result was kept and\nre-pointed instead of computed again (`null`: no finished check, a\ncheck that is waited for, or a result written without this field).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "conflicts": {
             "description": "The conflicted paths (at most 100; `conflicts_truncated` beyond, or\nwhen paths an AI agent is not given were left out).",
             "items": {
@@ -7349,6 +7364,7 @@
           "head_sha",
           "checked_head_sha",
           "checked_target_sha",
+          "computed_target_sha",
           "checked_at",
           "conflicts",
           "conflicts_truncated"
@@ -11231,7 +11247,7 @@
             ]
           },
           "waits_for_merge_result": {
-            "description": "M4 C7 review (added within `schema_version` 1): the check is the\nmerge request pipeline's (`ci/pipeline`) and there is no clean merge\nresult (`merge_result_sha` null: a conflict, no target, unrelated\nhistories, or the mergeability check failed or is pending) — its\npipeline waits for one and runs only once the merge is clean.",
+            "description": "M4 C7 review (added within `schema_version` 1): the check is the\nmerge request pipeline's (`ci/pipeline`) and there is no clean merge\nresult (`merge_result_sha` null: a conflict, no target, unrelated\nhistories, or the mergeability check failed or is pending) — its\npipeline waits for one and runs only once the merge is clean.\nPlan 18 S4: `false` when the result was carried forward\n(`carried_from_target_sha`): that merge is clean and nothing is\nwaited for — the merge queue tests it, and a direct merge request\nhas the merge result of the target's tip computed.",
             "type": "boolean"
           }
         },
@@ -13413,6 +13429,221 @@
         "security": [],
         "summary": "SPA shell: the caller's projects",
         "x-forge-action": "WebShell"
+      }
+    },
+    "/api/portal-widgets/v1/my-reviews": {
+      "get": {
+        "operationId": "get_api_portal_widgets_v1_my_reviews",
+        "parameters": [
+          {
+            "description": "review (waiting for my review, default), mine (my open changes), stopped (stopped auto-merges I wrote or approved) or spec (specs awaiting my approval)",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "One project id (an option of options/project); none: every project the person may see",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Items, 3..=10 (default 5)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 10,
+              "minimum": 3,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "ja, en or id (default en): the language of every text",
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "An IANA zone name (checked; times are answered in UTC)",
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Portal widget my-reviews (list): merge requests waiting for the person's review, their own, stopped auto-merges or specs awaiting their approval (PFS portal contract v1)",
+        "x-forge-action": "PortalWidgetRead"
+      }
+    },
+    "/api/portal-widgets/v1/my-reviews/options/project": {
+      "get": {
+        "operationId": "get_api_portal_widgets_v1_my_reviews_options_project",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Portal widget my-reviews: the project options (projects the person holds a role on and may read, at most 200)",
+        "x-forge-action": "PortalWidgetRead"
+      }
+    },
+    "/api/portal-widgets/v1/pipelines": {
+      "get": {
+        "operationId": "get_api_portal_widgets_v1_pipelines",
+        "parameters": [
+          {
+            "description": "Project ids, repeated (at most 24); none: the projects the person holds a role on",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "pipeline (the newest pipeline of main, default) or deploy (the newest deployment)",
+            "in": "query",
+            "name": "show",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "ja, en or id (default en): the language of every text",
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "An IANA zone name (checked; times are answered in UTC)",
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Portal widget pipelines (status): the main pipeline or the last deploy of each chosen project, at most 24",
+        "x-forge-action": "PortalWidgetRead"
+      }
+    },
+    "/api/portal-widgets/v1/pipelines/options/project": {
+      "get": {
+        "operationId": "get_api_portal_widgets_v1_pipelines_options_project",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Portal widget pipelines: the project options (projects the person holds a role on and may read, at most 200)",
+        "x-forge-action": "PortalWidgetRead"
+      }
+    },
+    "/api/portal-widgets/v1/stopped-count": {
+      "get": {
+        "operationId": "get_api_portal_widgets_v1_stopped_count",
+        "parameters": [
+          {
+            "description": "mine (my changes, default) or reviews (also those I approved)",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "ja, en or id (default en): the language of every text",
+            "in": "query",
+            "name": "locale",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "An IANA zone name (checked; times are answered in UTC)",
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Portal widget stopped-count (kpi): the person's merge requests whose auto-merge stopped (the standard is 0)",
+        "x-forge-action": "PortalWidgetRead"
       }
     },
     "/api/v1/admin/auto-merge/allow-full-auto": {

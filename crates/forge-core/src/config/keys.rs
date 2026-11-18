@@ -162,6 +162,8 @@ pub const KEYS: &[Key] = &[
         "git.http.max_streams_per_principal",
         "FORGE_GIT_HTTP_MAX_STREAMS_PER_PRINCIPAL",
     ),
+    // Load test 2026-11-17 F1 / F4: the bounded wait over a git cap.
+    number("git.http.busy_wait_ms", "FORGE_GIT_HTTP_BUSY_WAIT_MS"),
     // M4 C13: the SSH git transport (ADR-0033).
     boolean("git.ssh.enabled", "FORGE_GIT_SSH_ENABLED"),
     text("git.ssh.bind", "FORGE_GIT_SSH_BIND"),
@@ -234,6 +236,21 @@ pub const KEYS: &[Key] = &[
     number(
         "review.check_run_retention_days",
         "FORGE_REVIEW_CHECK_RUN_RETENTION_DAYS",
+    ),
+    // Merge load test 2026-11-17 (F2): jobs the worker runs at once.
+    number(
+        "review.worker_job_concurrency",
+        "FORGE_REVIEW_WORKER_JOB_CONCURRENCY",
+    ),
+    // Plan 18 S4 (ADR-0037 (c)): the path-aware mergeability and its cap.
+    boolean("review.path_filter", "FORGE_REVIEW_PATH_FILTER"),
+    number("review.paths_max", "FORGE_REVIEW_PATHS_MAX"),
+    // Plan 18 S2 (ADR-0037 (a)): the idle job runner's safety-net period.
+    number("jobs.safety_poll_ms", "FORGE_JOBS_SAFETY_POLL_MS"),
+    // Plan 18 S1 (ADR-0037 (b)): the train lint's budget (0: off).
+    number(
+        "merge_queue.train_lint_budget_ms",
+        "FORGE_MERGE_QUEUE_TRAIN_LINT_BUDGET_MS",
     ),
     // M3 I1c: the feed's seal-sink comparison (ADR-0018 §5; false only in M3).
     boolean(
@@ -313,6 +330,16 @@ pub const KEYS: &[Key] = &[
     text("auth.oidc.access_role", "FORGE_AUTH_OIDC_ACCESS_ROLE"),
     text("auth.oidc.signing_algs", "FORGE_AUTH_OIDC_SIGNING_ALGS"),
     boolean("auth.oidc.auto_link", "FORGE_AUTH_OIDC_AUTO_LINK"),
+    // PFS Keycloak (ADR-0021 amendment 2026-11-17).
+    text("auth.oidc.claims_source", "FORGE_AUTH_OIDC_CLAIMS_SOURCE"),
+    boolean(
+        "auth.oidc.allow_insecure_issuer",
+        "FORGE_AUTH_OIDC_ALLOW_INSECURE_ISSUER",
+    ),
+    text(
+        "auth.oidc.link_auth_sources",
+        "FORGE_AUTH_OIDC_LINK_AUTH_SOURCES",
+    ),
     // M3 S2: the HMAC keys of acting for a person (ADR-0025 §5.2).
     text(
         "auth.act_as_hmac_keys_file",
@@ -329,6 +356,14 @@ pub const KEYS: &[Key] = &[
     // Plan 17 P17-1: the GPU runner's projects and per-project limit.
     text("ci.gpu_eval_projects", "FORGE_CI_GPU_EVAL_PROJECTS"),
     number("ci.gpu_eval_max_running", "FORGE_CI_GPU_EVAL_MAX_RUNNING"),
+    // ADR-0036: the PFS portal's home widgets and news.
+    boolean("portal.enabled", "FORGE_PORTAL_ENABLED"),
+    text("portal.registry_url", "FORGE_PORTAL_REGISTRY_URL"),
+    boolean("portal.news_enabled", "FORGE_PORTAL_NEWS_ENABLED"),
+    text("portal.client_id", "FORGE_PORTAL_CLIENT_ID"),
+    text("portal.ca_file", "FORGE_PORTAL_CA_FILE"),
+    number("portal.timeout_ms", "FORGE_PORTAL_TIMEOUT_MS"),
+    number("portal.max_attempts", "FORGE_PORTAL_MAX_ATTEMPTS"),
     // M4 C11: deployments over SSH (ADR-0031).
     text("deploy.ssh_key_file", "FORGE_DEPLOY_SSH_KEY_FILE"),
     text("deploy.ssh_program", "FORGE_DEPLOY_SSH_PROGRAM"),

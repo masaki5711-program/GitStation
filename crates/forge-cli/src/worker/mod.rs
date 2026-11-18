@@ -52,7 +52,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use forge_core::config::{Config, MaintenanceConfig, MirrorConfig, ReviewConfig, SealKeys};
-use forge_db::jobs::{JobRunner, WorkerId};
+use forge_db::jobs::JobRunner;
 use forge_db::sequencer::{self, Assigned, AuditSequencing, BatchSize, SeqRange};
 use forge_db::subscribers::Registry;
 use forge_db::{Db, MIGRATOR};
@@ -64,7 +64,7 @@ use tokio::sync::watch;
 use crate::runtime::block_on;
 
 mod backoff;
-mod jobs;
+pub(crate) mod jobs;
 // ── D4 MR3b: repository provisioning ──
 pub(crate) mod provision;
 // ── end D4 MR3b ──
@@ -101,6 +101,8 @@ pub(crate) mod mirror;
 // ── end M3 O3 ──
 // ── M3 N1: the notification lane (the subscriber and its own job runner) ──
 mod notify_lane;
+// ADR-0036: the portal news lane.
+mod portal_news;
 // ── end M3 N1 ──
 mod seal;
 // ── M3 I1c: events retention ──
@@ -166,8 +168,13 @@ pub fn worker(cfg: &Config) -> Result<String, ForgeError> {
         origin: cfg.web.base_url().map(|u| u.origin().to_owned()),
     });
     block_on(async {
-        let db = Db::connect(database).await?;
+        // ADR-0036: deployments and spec releases stage portal news only when on.
+        let db = Db::connect(database)
+            .await?
+            .with_portal_news(crate::portal::news_policy(cfg)?);
         forge_db::check_schema(&db, &MIGRATOR).await?;
+        // Plan 18 S2: the job runners wait on the process's wake hub.
+        let (db, wake_hub) = crate::wake::attach(db, cfg)?;
         // M3 O3: the database must know the window's time zone.
         forge_db::maintenance::local_minute(&db, &cfg.maintenance.time_zone).await?;
         let (stop, stopped) = watch::channel(false);
@@ -190,6 +197,15 @@ pub fn worker(cfg: &Config) -> Result<String, ForgeError> {
         let webhook = WebhookLane {
             runner: webhooks::lane(&db, &cfg.webhook).await?,
             retention_days: cfg.webhook.delivery_retention_days,
+        };
+        // ADR-0036: the portal news lane (its token source and CA read now).
+        let news = match crate::portal::news_sender(cfg, &db)? {
+            Some(sender) => Some(portal_news::spawn(
+                db.clone(), // clone: the lane's own pool handle
+                portal_news::runner(&db, sender)?,
+                stopped.clone(), // clone: the lane waits on its own receiver
+            )),
+            None => None,
         };
         let purger = purge::Purger::new(&db, storage.root.clone()); // clone: the purge's own handle
         let purge = Some(PurgeTask {
@@ -218,7 +234,11 @@ pub fn worker(cfg: &Config) -> Result<String, ForgeError> {
         if let Some(task) = state_copy {
             task.abort();
         }
+        if let Some(task) = news {
+            task.abort();
+        }
         signal.abort();
+        crate::wake::stop(&wake_hub).await;
         db.close().await;
         tracing::info!("forge.worker.stopped");
         // A failure is logged once by the CLI boundary (main::report).
@@ -231,7 +251,8 @@ pub fn worker(cfg: &Config) -> Result<String, ForgeError> {
 enum Task {
     /// `forge.assign_seq` + NOTIFY (forge-db `sequencer::run_once`).
     Sequencer,
-    /// One job at a time (forge-db `jobs::JobRunner::run_once`).
+    /// One job per run (forge-db `jobs::JobRunner::run_once`), in
+    /// `review.worker_job_concurrency` tasks (`run_all`).
     JobRunner,
     /// Expired leases (forge-db `jobs::JobRunner::reap_and_report`).
     JobReaper,
@@ -456,9 +477,12 @@ fn registry_with(
     webhooks: bool,
 ) -> Result<Registry, ForgeError> {
     let registry = Registry::new()
-        .with(Arc::new(forge_db::review::MergeRequestRefresh::new(
-            review.mergeability_fanout_max,
-        )))?
+        // Plan 18 S4: a landing re-checks only the merge requests its paths
+        // may interact with (`review.path_filter`; false: every one).
+        .with(Arc::new(
+            forge_db::review::MergeRequestRefresh::new(review.mergeability_fanout_max)
+                .with_path_filter(review.path_filter),
+        ))?
         .with(Arc::new(forge_db::work_items::WorkItemSync))?
         // M3 X2 (`independent`): every merge request version asks for its
         // `forge/spec-drift` run (the `check.spec_drift` job).
@@ -822,10 +846,7 @@ pub(crate) async fn run_full(
     (webhook, deploy): (WebhookLane, Option<deploy::DeployLane>),
     shutdown: watch::Receiver<bool>,
 ) -> Result<(), ForgeError> {
-    let mut runner = JobRunner::new(db.clone(), WorkerId::generate()); // clone: pool handles
-    for handler in jobs::handlers(db, storage)? {
-        runner.register(handler)?;
-    }
+    let runner = jobs::main_runner(db, storage)?;
     let maintenance = match maintenance {
         Some((cfg, mirror_cfg)) => Some(MaintenanceTask {
             runner: Arc::new(maintenance::runner(db, storage, cfg)?),
@@ -842,7 +863,7 @@ pub(crate) async fn run_full(
         .transpose()?;
     run_all(
         db,
-        runner,
+        (runner, review.worker_job_concurrency),
         registry_with(review, notify.as_ref(), Some(db), webhook.runner.is_some())?,
         jobs::SHUTDOWN_GRACE,
         keys,
@@ -870,10 +891,10 @@ pub(crate) async fn run_with_notify(
     shutdown: watch::Receiver<bool>,
 ) -> Result<(), ForgeError> {
     let notify = NotifyTask::new(db, lane, sender)?;
-    let runner = JobRunner::new(db.clone(), WorkerId::generate()); // clone: pool handles
+    let runner = JobRunner::new(db.clone(), forge_db::jobs::WorkerId::generate()); // clone: pool handles
     run_all(
         db,
-        runner,
+        (runner, 1),
         registry_with(&ReviewConfig::default(), Some(&notify), None, false)?,
         Duration::from_secs(5),
         keys,
@@ -904,7 +925,7 @@ pub(crate) async fn run_with(
 ) -> Result<(), ForgeError> {
     run_all(
         db,
-        runner,
+        (runner, 1),
         registry,
         grace,
         keys,
@@ -937,7 +958,8 @@ type Lanes = (
 
 async fn run_all(
     db: &Db,
-    runner: JobRunner,
+    // The main job runner and its number of slots (`review.worker_job_concurrency`).
+    (runner, slots): (JobRunner, u32),
     registry: Registry,
     grace: Duration,
     keys: Arc<SealKeys>,
@@ -950,6 +972,7 @@ async fn run_all(
     tracing::info!(
         worker_id = runner.worker_id().as_str(),
         job_kinds = runner.kinds().len(),
+        job_slots = slots,
         "forge.worker.jobs"
     );
     if let Some(m) = &maintenance {
@@ -1000,7 +1023,12 @@ async fn run_all(
             "forge.worker.deploy_lane_off"
         ),
     }
-    let runners = tasks.into_iter().map(|task| task.runner(&shared)).collect();
+    let mut runners: Vec<Runner> = tasks.iter().map(|task| task.runner(&shared)).collect();
+    // Merge load test 2026-11-17 (F2): the main job runner in `slots`
+    // tasks (one is in `tasks`); they share its caps and ordering keys.
+    for _ in 1..slots.max(1) {
+        runners.push(Task::JobRunner.runner(&shared));
+    }
     supervise(runners, MAX_BACKOFF, shutdown).await
 }
 

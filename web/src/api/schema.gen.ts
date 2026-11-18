@@ -250,6 +250,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/portal-widgets/v1/my-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Portal widget my-reviews (list): merge requests waiting for the person's review, their own, stopped auto-merges or specs awaiting their approval (PFS portal contract v1) */
+        get: operations["get_api_portal_widgets_v1_my_reviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/portal-widgets/v1/my-reviews/options/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Portal widget my-reviews: the project options (projects the person holds a role on and may read, at most 200) */
+        get: operations["get_api_portal_widgets_v1_my_reviews_options_project"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/portal-widgets/v1/pipelines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Portal widget pipelines (status): the main pipeline or the last deploy of each chosen project, at most 24 */
+        get: operations["get_api_portal_widgets_v1_pipelines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/portal-widgets/v1/pipelines/options/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Portal widget pipelines: the project options (projects the person holds a role on and may read, at most 200) */
+        get: operations["get_api_portal_widgets_v1_pipelines_options_project"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/portal-widgets/v1/stopped-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Portal widget stopped-count (kpi): the person's merge requests whose auto-merge stopped (the standard is 0) */
+        get: operations["get_api_portal_widgets_v1_stopped_count"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/auto-merge/allow-full-auto": {
         parameters: {
             query?: never;
@@ -5634,6 +5719,16 @@ export interface components {
         /** @description `GET …/status` (the stable contract, `schema_version` 1). */
         MergeRequestStatusBody: {
             approvals: null | components["schemas"]["StatusApprovalsBody"];
+            /**
+             * @description Plan 18 S4 (added within `schema_version` 1): the target tip the
+             *     mergeability result was computed against, when it answers for the
+             *     target's current tip only because it was carried forward — every
+             *     landing since touched no path this merge request's change can
+             *     interact with. `null`: computed against the current tip (or no
+             *     result answers for it). The decision is the same either way; the
+             *     merge queue merges the change again before anything lands.
+             */
+            carried_from_target_sha: string | null;
             /** @description The checks the target's merge rule requires (empty: none). */
             checks: components["schemas"]["StatusCheckBody"][];
             codeowners: components["schemas"]["StatusCodeownersBody"];
@@ -5753,6 +5848,15 @@ export interface components {
             /** @description The head and target tip the last finished check looked at. */
             checked_head_sha: string | null;
             checked_target_sha: string | null;
+            /**
+             * @description Plan 18 S4: the target tip the result was really computed against.
+             *     Differs from `checked_target_sha` when the result was carried
+             *     forward: the landings in between touched no path this merge
+             *     request's change can interact with, so the result was kept and
+             *     re-pointed instead of computed again (`null`: no finished check, a
+             *     check that is waited for, or a result written without this field).
+             */
+            computed_target_sha: string | null;
             /**
              * @description The conflicted paths (at most 100; `conflicts_truncated` beyond, or
              *     when paths an AI agent is not given were left out).
@@ -7268,6 +7372,10 @@ export interface components {
              *     result (`merge_result_sha` null: a conflict, no target, unrelated
              *     histories, or the mergeability check failed or is pending) — its
              *     pipeline waits for one and runs only once the merge is clean.
+             *     Plan 18 S4: `false` when the result was carried forward
+             *     (`carried_from_target_sha`): that merge is clean and nothing is
+             *     waited for — the merge queue tests it, and a direct merge request
+             *     has the merge result of the target's tip computed.
              */
             waits_for_merge_result: boolean;
         };
@@ -8357,6 +8465,133 @@ export interface operations {
     head_projects: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_portal_widgets_v1_my_reviews: {
+        parameters: {
+            query?: {
+                /** @description review (waiting for my review, default), mine (my open changes), stopped (stopped auto-merges I wrote or approved) or spec (specs awaiting my approval) */
+                kind?: string;
+                /** @description One project id (an option of options/project); none: every project the person may see */
+                project?: number;
+                /** @description Items, 3..=10 (default 5) */
+                limit?: number;
+                /** @description ja, en or id (default en): the language of every text */
+                locale?: string;
+                /** @description An IANA zone name (checked; times are answered in UTC) */
+                tz?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_portal_widgets_v1_my_reviews_options_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_portal_widgets_v1_pipelines: {
+        parameters: {
+            query?: {
+                /** @description Project ids, repeated (at most 24); none: the projects the person holds a role on */
+                project?: number;
+                /** @description pipeline (the newest pipeline of main, default) or deploy (the newest deployment) */
+                show?: string;
+                /** @description ja, en or id (default en): the language of every text */
+                locale?: string;
+                /** @description An IANA zone name (checked; times are answered in UTC) */
+                tz?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_portal_widgets_v1_pipelines_options_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_portal_widgets_v1_stopped_count: {
+        parameters: {
+            query?: {
+                /** @description mine (my changes, default) or reviews (also those I approved) */
+                scope?: string;
+                /** @description ja, en or id (default en): the language of every text */
+                locale?: string;
+                /** @description An IANA zone name (checked; times are answered in UTC) */
+                tz?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

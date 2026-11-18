@@ -694,7 +694,7 @@ async fn a_browse_call_past_its_deadline_is_git_timeout() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn calls_over_the_per_repository_cap_are_refused_at_once() {
+async fn calls_over_the_per_repository_cap_with_a_full_queue_are_refused_at_once() {
     let f = fixture().await;
     let tmp = tempfile::tempdir().expect("tmp");
     let bin = fake_git(tmp.path(), "exec sleep 5");
@@ -702,6 +702,7 @@ async fn calls_over_the_per_repository_cap_are_refused_at_once() {
         &bin,
         BrowseLimits {
             max_per_repo: 2,
+            max_repo_waiters: 0,
             timeout: Duration::from_secs(5),
             ..BrowseLimits::default()
         },
@@ -714,14 +715,7 @@ async fn calls_over_the_per_repository_cap_are_refused_at_once() {
         })
         .collect();
     for _ in 0..100 {
-        let held = b
-            .slots
-            .lock()
-            .expect("lock")
-            .get(&f.id)
-            .copied()
-            .unwrap_or(0);
-        if held == 2 {
+        if b.held(f.id) == 2 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -735,13 +729,16 @@ async fn calls_over_the_per_repository_cap_are_refused_at_once() {
         "refused at once"
     );
     // Another repository is not affected by this one's cap.
-    assert!(b.claim(RepoId::new(12)).is_ok());
+    assert!(b
+        .claim(RepoId::new(12), Deadline::new(Duration::from_secs(1)))
+        .await
+        .is_ok());
     for task in busy {
         task.abort();
         let _ = task.await; // ignore: aborted
     }
     // Aborted calls released their slots.
-    assert_eq!(b.slots.lock().expect("lock").get(&f.id), None);
+    assert_eq!(b.users(f.id), 0);
 }
 
 #[test]
@@ -850,11 +847,24 @@ fn a_blob_entry_without_a_size_is_git_process_failed() {
 
 /// A fake git that answers one subcommand shape itself and runs the real
 /// one for everything else (synthetic).
+///
+/// `condition` sees the arguments from the subcommand on (`$1`): forge
+/// starts a pack-heavy subcommand, `cat-file` among them, with `-c
+/// key=value` pairs (`config::PACK_HEAVY_SUBCOMMANDS`), and a condition
+/// that looked for the subcommand in the first argument never matched, so
+/// the real git answered and the test no longer faked anything.
 #[cfg(unix)]
 pub(super) fn wrapping_git(dir: &Path, condition: &str, answer: &str) -> PathBuf {
     fake_git(
         dir,
-        &format!("if {condition}; then\n{answer}\nexit 0\nfi\nexec git \"$@\""),
+        &format!(
+            "answer() {{\n\
+             while [ \"$#\" -ge 2 ] && [ \"$1\" = -c ]; do shift 2; done\n\
+             if {condition}; then\n{answer}\nexit 0\nfi\n\
+             }}\n\
+             answer \"$@\"\n\
+             exec git \"$@\""
+        ),
     )
 }
 

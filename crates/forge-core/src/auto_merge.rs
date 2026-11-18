@@ -18,6 +18,17 @@
 //!   administrator does not allow it, `full` cannot be selected and a project
 //!   set to `full` is effectively `reserve` ([`AutoMergeMode::effective`]):
 //!   its merge requests show `held reason=full_auto_not_allowed`.
+//! - Documents ([`DocLintState`], ADR-0030 Amendment 2026-11-17): a
+//!   `forge/doc-lint` that **failed** on the head stops auto-merge like a
+//!   red required check (`doc_lint_failed`), whether or not a Maintainer
+//!   made it a required check; it fails only on a document (a `.md` naming
+//!   a `doctype`) or a type definition with a problem, so a repository
+//!   without documents (`success`) is never stopped. No run on the head
+//!   yet, or a run that ended `error`, is a wait (`doc_lint_pending`) while
+//!   auto-merge asks for the run again; past [`DOC_LINT_WAIT_LIMIT`] it
+//!   stops `not_assessed` (`doc_lint_missing` / `doc_lint_error`), never an
+//!   endless wait. `neutral` (a bound hit, no problem) does not stop. A
+//!   person's merge is unchanged; a branch's required checks decide that.
 //! - The merge result ([`MergeResultAssessor`], [`merge_result_decision`]):
 //!   the merge queue judges `forge/risk`'s rules again on the combined tree
 //!   it will write to the target, so a stop that only the combination shows
@@ -406,6 +417,71 @@ impl PipelineState {
     }
 }
 
+/// How long auto-merge waits for `forge/doc-lint` on a head (no run, or
+/// a run that ended `error`) before it stops with `doc_lint_missing` /
+/// `doc_lint_error` (ADR-0030 Amendment 2026-11-17).
+pub const DOC_LINT_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The waiting reason while `forge/doc-lint` is asked for again.
+pub const DOC_LINT_PENDING: &str = "doc_lint_pending";
+/// The stop past [`DOC_LINT_WAIT_LIMIT`] without a run.
+pub const DOC_LINT_MISSING: &str = "doc_lint_missing";
+/// The stop past [`DOC_LINT_WAIT_LIMIT`] while the run ends `error`.
+pub const DOC_LINT_ERROR: &str = "doc_lint_error";
+
+/// `forge/doc-lint` on the head as auto-merge reads it (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocLintState {
+    /// No completed run on the head yet: ask for it, wait.
+    Pending,
+    /// The run itself failed (`error`; doc-lint never writes
+    /// `action_required`, so one is read the same): ask again, wait.
+    Errored,
+    /// `success` or `neutral` (a bound hit, no problem found).
+    Clear,
+    /// `failure`: a document or a type definition has a problem.
+    Failed,
+    /// Still [`Self::Pending`] / [`Self::Errored`] past the wait limit.
+    Overdue { errored: bool },
+}
+
+impl DocLintState {
+    /// From the head's run (only runs on the head count).
+    pub fn of(run: Option<CheckRun>) -> Self {
+        match run {
+            Some(r) if r.status == CheckStatus::Completed => match r.conclusion {
+                Some(CheckConclusion::Failure) => Self::Failed,
+                Some(CheckConclusion::Success | CheckConclusion::Neutral) => Self::Clear,
+                Some(CheckConclusion::Error | CheckConclusion::ActionRequired) => Self::Errored,
+                None => Self::Pending,
+            },
+            Some(_) | None => Self::Pending,
+        }
+    }
+
+    /// Whether the run is still to come (auto-merge asks for it).
+    pub fn needs_run(self) -> bool {
+        matches!(self, Self::Pending | Self::Errored)
+    }
+
+    /// `self` after auto-merge has waited `waited` for it (`None`: it has
+    /// not waited on this head yet): [`Self::Overdue`] at `limit` or more.
+    #[must_use]
+    pub fn after_waiting(
+        self,
+        waited: Option<std::time::Duration>,
+        limit: std::time::Duration,
+    ) -> Self {
+        if self.needs_run() && waited.is_some_and(|w| w >= limit) {
+            Self::Overdue {
+                errored: self == Self::Errored,
+            }
+        } else {
+            self
+        }
+    }
+}
+
 /// One reason `evaluate_merge()` gave (its stable name), and whether it is
 /// a required check that concluded red (`check`: its name).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,6 +514,8 @@ pub struct Facts {
     pub queue: QueueFacts,
     pub risk: RiskVerdict,
     pub pipeline: PipelineState,
+    /// `forge/doc-lint` on the head (ADR-0030 Amendment 2026-11-17).
+    pub doc_lint: DocLintState,
     /// `evaluate_merge()`'s reasons, `ci/pipeline` left to the queue.
     pub blockers: Vec<Blocker>,
     /// `conditional` only: a changed path is protected (or the changed
@@ -496,6 +574,33 @@ fn sticky_removal(reason: &str) -> Option<Verdict> {
         "dequeued" => Some(Verdict::Held {
             reason: "dequeued_by_person",
         }),
+        // Plan 18 S1 (ADR-0037 (b)): the train lint removed this entry —
+        // with what the target holds now, its head breaks a document. The
+        // same head would be removed again, so it waits for a new one.
+        crate::train_lint::FAILED_REASON => Some(Verdict::Stopped(Stop {
+            class: StopClass::ProgramBreakage,
+            reason: "merge_queue_doc_lint_failed",
+            detail: Some(crate::checks::DOC_LINT_CHECK.to_owned()),
+        })),
+        // A strict repository whose target already has document problems:
+        // not this head's fault, and nothing lands until a person cleans
+        // the target — re-enqueueing by itself would only spin.
+        crate::train_lint::BASE_NOT_CLEAN_REASON => Some(Verdict::Held {
+            reason: "merge_queue_doc_lint_base",
+        }),
+        // The same, but strict only because `.forge/repo.yml` is not
+        // valid (`FG-REPO-0024`): the config is what a person repairs.
+        crate::train_lint::REPO_CONFIG_INVALID_REASON => Some(Verdict::Held {
+            reason: "merge_queue_repo_config_invalid",
+        }),
+        // The train could not be linted three times (too many documents,
+        // a time limit, a reading that fails): this head cannot be shown
+        // safe, and enqueueing it again would only repeat the three.
+        crate::train_lint::UNAVAILABLE_REASON => Some(Verdict::Stopped(Stop {
+            class: StopClass::NotAssessed,
+            reason: "merge_queue_doc_lint_unavailable",
+            detail: Some(crate::checks::DOC_LINT_CHECK.to_owned()),
+        })),
         // The merge result could not be judged, again and again: the head
         // cannot be shown safe (review MEDIUM).
         MERGE_RESULT_UNAVAILABLE => Some(Verdict::Stopped(Stop {
@@ -533,7 +638,8 @@ pub fn merge_result_class(reason: &str) -> Option<StopClass> {
 
 /// The verdict for one open merge request (module docs). Order: the mode,
 /// the emergency stop, `full` not allowed by the instance, the queue, a
-/// draft, the risk layers, red checks, then what it waits for;
+/// draft, the risk layers, red checks, `forge/doc-lint`, then what it
+/// waits for;
 /// `conditional` keeps protected paths for a person.
 pub fn decide(facts: &Facts) -> Verdict {
     if !facts.mode.acts() {
@@ -596,6 +702,32 @@ pub fn decide(facts: &Facts) -> Verdict {
             reason: "required_check_failed",
             detail: Some(red.clone()), // clone: the stop owns its detail
         });
+    }
+    match facts.doc_lint {
+        DocLintState::Failed => {
+            return Verdict::Stopped(Stop {
+                class: StopClass::ProgramBreakage,
+                reason: "doc_lint_failed",
+                detail: Some(crate::checks::DOC_LINT_CHECK.to_owned()),
+            })
+        }
+        DocLintState::Pending | DocLintState::Errored => {
+            return Verdict::Waiting {
+                reason: DOC_LINT_PENDING,
+            }
+        }
+        DocLintState::Overdue { errored } => {
+            return Verdict::Stopped(Stop {
+                class: StopClass::NotAssessed,
+                reason: if errored {
+                    DOC_LINT_ERROR
+                } else {
+                    DOC_LINT_MISSING
+                },
+                detail: Some(crate::checks::DOC_LINT_CHECK.to_owned()),
+            })
+        }
+        DocLintState::Clear => {}
     }
     if let Some(first) = facts.blockers.first() {
         return Verdict::Waiting {

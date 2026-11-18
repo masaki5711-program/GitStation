@@ -35,6 +35,8 @@ mod explain;
 // M3 X8: the push checks' pre-receive hook.
 mod hook;
 mod oidc;
+// ADR-0036: the PFS portal's widgets and news.
+mod portal;
 mod restore;
 mod runtime;
 mod serve;
@@ -45,6 +47,8 @@ mod serve_merge_queue;
 mod serve_merges;
 mod serve_reverts;
 mod state_copy;
+// Plan 18 S2: the wake hub of `serve` and `worker`.
+mod wake;
 mod worker;
 
 #[derive(Parser)]

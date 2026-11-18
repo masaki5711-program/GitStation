@@ -32,6 +32,10 @@ mod git_pack;
 mod hosting;
 mod keys;
 mod maintenance;
+// Plan 18 S2: `jobs.*` (the idle job runner's safety-net period).
+mod jobs;
+// Plan 18 S1: `merge_queue.*` (the train lint's budget).
+mod merge_queue;
 // ── M3 O1: `backup.*` ──
 pub mod backup;
 // ── end M3 O1 ──
@@ -40,6 +44,8 @@ pub mod mirror;
 // ── end M3 O2 ──
 // ── M3 N1: `notify.*` ──
 mod notify;
+// ADR-0036: the PFS portal's widgets and news.
+mod portal;
 // ── end M3 N1 ──
 mod review;
 mod secret;
@@ -53,7 +59,7 @@ mod webhook;
 pub use api::ApiConfig;
 pub(crate) use audit::decode_hex;
 pub use audit::{AuditConfig, SealKey, SealKeys};
-pub use auth::{AuthConfig, OidcConfig, OidcSigningAlg};
+pub use auth::{AuthConfig, OidcClaimsSource, OidcConfig, OidcSigningAlg};
 pub use backup::{BackupConfig, BackupKey};
 pub use ci::{CiConfig, GpuEvalPolicy};
 pub use database::{DatabaseConfig, PrivilegedMember, PRIVILEGED_ROLES};
@@ -63,10 +69,13 @@ pub use git_http::{GitHttpConfig, FETCH_REQUEST_MAX_LIMIT};
 pub use git_pack::GitPackConfig;
 pub use git_ssh::GitSshConfig;
 pub use hosting::HostingConfig;
+pub use jobs::JobsConfig;
 pub use keys::{Key, Kind, KEYS};
 pub use maintenance::{MaintenanceConfig, MaintenanceWindow};
+pub use merge_queue::MergeQueueConfig;
 pub use mirror::{CredentialProblem, MirrorConfig};
 pub use notify::{valid_mailbox, NotifyConfig, SmtpConfig, SmtpTls};
+pub use portal::PortalConfig;
 pub use review::ReviewConfig;
 pub(crate) use secret::read_secret_text;
 pub use secret::{DatabaseUrl, Secret};
@@ -92,6 +101,10 @@ const NAMESPACES: &[&str] = &[
     "FORGE_FEED_",
     // M3 O3: `maintenance.*`.
     "FORGE_MAINTENANCE_",
+    // Plan 18 S2: `jobs.*`.
+    "FORGE_JOBS_",
+    // Plan 18 S1: `merge_queue.*`.
+    "FORGE_MERGE_QUEUE_",
     // M3 N1: `notify.*`.
     "FORGE_NOTIFY_",
     // M2 MR3 / MR4 (ADR-0021 §12): `web.*` and `auth.oidc.*`.
@@ -197,6 +210,10 @@ pub struct Config {
     pub hosting: HostingConfig,
     /// `review.*` (the mergeability fan-out cap, M3 R2).
     pub review: ReviewConfig,
+    /// `jobs.*` (the idle job runner's safety-net period, plan 18 S2).
+    pub jobs: JobsConfig,
+    /// `merge_queue.*` (the train lint's budget, plan 18 S1).
+    pub merge_queue: MergeQueueConfig,
     /// `feed.*` (the integrations' event feed, M3 I1c).
     pub feed: FeedConfig,
     /// `maintenance.*` (the repository maintenance, M3 O3).
@@ -217,6 +234,8 @@ pub struct Config {
     pub ci: CiConfig,
     /// `deploy.*` (deployments over SSH, M4 C11).
     pub deploy: DeployConfig,
+    /// `portal.*` (the PFS portal's widgets and news, ADR-0036).
+    pub portal: PortalConfig,
 }
 
 impl Config {
@@ -470,7 +489,9 @@ fn build(values: &BTreeMap<&'static str, String>) -> Result<Config, ForgeError> 
         git_ssh: GitSshConfig::load(get)?,
         git_pack: GitPackConfig::load(get)?,
         hosting: HostingConfig::load(get)?,
-        review: ReviewConfig::load(get)?,
+        review: ReviewConfig::load(get, write_max_connections)?,
+        jobs: JobsConfig::load(get)?,
+        merge_queue: MergeQueueConfig::load(get)?,
         feed: FeedConfig::load(get)?,
         maintenance: MaintenanceConfig::load(get)?,
         notify: NotifyConfig::load(get)?,
@@ -485,6 +506,7 @@ fn build(values: &BTreeMap<&'static str, String>) -> Result<Config, ForgeError> 
         backup: BackupConfig::load(get)?,
         ci: CiConfig::load(get)?,
         deploy: DeployConfig::load(get)?,
+        portal: PortalConfig::load(get)?,
     }
     .validate_across()
 }
@@ -551,6 +573,12 @@ fn git_http<'a>(get: impl Fn(&str) -> Option<&'a str> + Copy) -> Result<GitHttpC
         )?,
         push_max_bytes: positive(get, "git.http.push_max_bytes", d.push_max_bytes)?,
         push_max_blob_bytes: positive(get, "git.http.push_max_blob_bytes", d.push_max_blob_bytes)?,
+        // 0 is allowed: refused at once, as before 2026-11-17.
+        busy_wait: Duration::from_millis(u64::from(unsigned(
+            get,
+            "git.http.busy_wait_ms",
+            ms(d.busy_wait),
+        )?)),
     }
     .validate()
 }

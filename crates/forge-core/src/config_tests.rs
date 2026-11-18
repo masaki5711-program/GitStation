@@ -732,6 +732,14 @@ fn git_http_limits_have_defaults_file_env_and_rules() {
     assert_eq!(cfg.git_http.max_object_wants, 10_000);
     assert_eq!(cfg.git_http.push_max_bytes, 2 * 1024 * 1024 * 1024);
     assert_eq!(cfg.git_http.push_max_blob_bytes, 100 * 1024 * 1024);
+    assert_eq!(cfg.git_http.busy_wait, Duration::from_secs(5));
+    // 0 is a valid wait: refused at once (2026-11-17 F1 / F4).
+    let cfg = load(None, &env(&[("FORGE_GIT_HTTP_BUSY_WAIT_MS", "0")])).expect("zero wait");
+    assert_eq!(cfg.git_http.busy_wait, Duration::ZERO);
+    let cfg = load(None, &env(&[("FORGE_GIT_HTTP_BUSY_WAIT_MS", "30000")])).expect("30 s");
+    assert_eq!(cfg.git_http.busy_wait, Duration::from_secs(30));
+    let err = load(None, &env(&[("FORGE_GIT_HTTP_BUSY_WAIT_MS", "31000")])).expect_err("31 s");
+    assert_invalid(&err, "git.http.busy_wait_ms", "above_max");
 
     let f = file("[git.http]\nmax_streams = 8\nidle_timeout_ms = 1000\n");
     let cfg = load(
@@ -790,6 +798,17 @@ fn git_http_limits_have_defaults_file_env_and_rules() {
                 ("FORGE_GIT_HTTP_IDLE_TIMEOUT_MS", "5000"),
             ],
             "git.http.body_timeout_ms",
+            "above_timeout",
+        ),
+        (
+            vec![
+                ("FORGE_GIT_HTTP_TIMEOUT_MS", "10000"),
+                ("FORGE_GIT_HTTP_WANT_CHECK_TIMEOUT_MS", "5000"),
+                ("FORGE_GIT_HTTP_BODY_TIMEOUT_MS", "5000"),
+                ("FORGE_GIT_HTTP_IDLE_TIMEOUT_MS", "5000"),
+                ("FORGE_GIT_HTTP_BUSY_WAIT_MS", "20000"),
+            ],
+            "git.http.busy_wait_ms",
             "above_timeout",
         ),
         (
@@ -1284,6 +1303,87 @@ fn auth_oidc_is_all_or_nothing_and_validated() {
     );
 }
 
+/// `auth.oidc.claims_source` and `auth.oidc.allow_insecure_issuer` (the
+/// PFS Keycloak, ADR-0021 amendment 2026-11-17): the default keeps the ID
+/// token; an `http` issuer off the loopback needs the explicit flag.
+#[test]
+fn auth_oidc_claims_source_and_insecure_issuer_flag() {
+    let secret = file("synthetic-client-secret\n");
+    let secret_path = secret.path().to_string_lossy().into_owned();
+    let base = [
+        (
+            "FORGE_AUTH_OIDC_ISSUER",
+            "http://localhost:18180/realms/iotpf",
+        ),
+        ("FORGE_AUTH_OIDC_CLIENT_ID", "gitstation"),
+        ("FORGE_AUTH_OIDC_CLIENT_SECRET_FILE", secret_path.as_str()),
+    ];
+    let with = |extra: &[(&'static str, &str)]| {
+        let mut pairs: Vec<(&str, &str)> = base.to_vec();
+        pairs.extend_from_slice(extra);
+        load(None, &env(&pairs))
+    };
+    let cfg = with(&[]).expect("defaults");
+    let oidc = cfg.auth.oidc.expect("configured");
+    assert_eq!(oidc.claims_source, OidcClaimsSource::IdToken);
+    assert!(!oidc.allow_insecure_issuer);
+    let pfs = with(&[
+        ("FORGE_AUTH_OIDC_CLAIMS_SOURCE", "access_token"),
+        ("FORGE_AUTH_OIDC_EMPLOYEE_NUMBER_CLAIM", "staff_id"),
+    ])
+    .expect("pfs");
+    let oidc = pfs.auth.oidc.expect("configured");
+    assert_eq!(oidc.claims_source, OidcClaimsSource::AccessToken);
+    assert_eq!(oidc.employee_number_claim, "staff_id");
+    assert_invalid(
+        &with(&[("FORGE_AUTH_OIDC_CLAIMS_SOURCE", "userinfo")]).expect_err("source"),
+        "auth.oidc.claims_source",
+        "invalid",
+    );
+    let lan = (
+        "FORGE_AUTH_OIDC_ISSUER",
+        "http://pfs-server.example.invalid:18180/realms/iotpf",
+    );
+    assert_invalid(
+        &with(&[lan]).expect_err("http off the loopback"),
+        "auth.oidc.issuer",
+        "insecure_http",
+    );
+    assert_eq!(
+        with(&[])
+            .expect("defaults")
+            .auth
+            .oidc
+            .expect("configured")
+            .link_auth_sources,
+        ["local", "ldap"]
+    );
+    let narrow = with(&[("FORGE_AUTH_OIDC_LINK_AUTH_SOURCES", "ldap, ldap")]).expect("narrow");
+    assert_eq!(
+        narrow.auth.oidc.expect("configured").link_auth_sources,
+        ["ldap"]
+    );
+    for bad in ["oidc", "local,", " "] {
+        let err = with(&[("FORGE_AUTH_OIDC_LINK_AUTH_SOURCES", bad)]).expect_err(bad);
+        let key = "auth.oidc.link_auth_sources";
+        let reason = if bad.trim().is_empty() {
+            "empty"
+        } else {
+            "invalid"
+        };
+        assert_invalid(&err, key, reason);
+    }
+    let trial = with(&[lan, ("FORGE_AUTH_OIDC_ALLOW_INSECURE_ISSUER", "true")]).expect("trial");
+    assert!(trial.auth.oidc.expect("configured").allow_insecure_issuer);
+    // The flag alone (without the rest) is a partial section.
+    let err = load(
+        None,
+        &env(&[("FORGE_AUTH_OIDC_CLAIMS_SOURCE", "access_token")]),
+    )
+    .expect_err("partial");
+    assert_invalid(&err, "auth.oidc.issuer", "missing");
+}
+
 /// `web.session_purge_interval_secs` (M2 MR6): default 1 h, env, and the
 /// 60..=86400 range (FG-SYS-0002 naming the key).
 #[test]
@@ -1388,6 +1488,140 @@ fn review_mergeability_fanout_has_a_default_env_and_a_range() {
         );
     }
     let err = load(None, &env(&[("FORGE_REVIEW_FANOUT", "7")])).expect_err("typo");
+    assert_eq!(err.code(), ErrorCode::ConfigInvalid);
+}
+
+/// `review.worker_job_concurrency` (merge load test 2026-11-17, F2):
+/// default 4, cut to half the write pool when unset; a set value is
+/// 1..=16 and at most half the write pool (FG-SYS-0002 naming the key).
+#[test]
+fn review_worker_job_concurrency_is_bounded_by_half_the_write_pool() {
+    const KEY: &str = "FORGE_REVIEW_WORKER_JOB_CONCURRENCY";
+    const POOL: &str = "FORGE_DATABASE_WRITE_MAX_CONNECTIONS";
+    let cfg = load(None, &env(&[])).expect("defaults");
+    assert_eq!(cfg.review.worker_job_concurrency, 4);
+    // The production example's pool of 5: the default becomes 2.
+    let cfg = load(None, &env(&[(POOL, "5")])).expect("small pool");
+    assert_eq!(cfg.review.worker_job_concurrency, 2);
+    let cfg = load(None, &env(&[(POOL, "1")])).expect("tiny pool");
+    assert_eq!(cfg.review.worker_job_concurrency, 1);
+    for (pool, value, n) in [("10", "1", 1), ("10", "5", 5), ("40", "16", 16)] {
+        let cfg = load(None, &env(&[(POOL, pool), (KEY, value)])).expect(value);
+        assert_eq!(cfg.review.worker_job_concurrency, n);
+    }
+    for (pool, value, reason) in [
+        ("10", "0", "below_min"),
+        ("40", "17", "above_max"),
+        ("10", "6", "above_half_write_pool"),
+        ("5", "3", "above_half_write_pool"),
+        ("10", "four", "invalid"),
+    ] {
+        let err = load(None, &env(&[(POOL, pool), (KEY, value)])).expect_err(value);
+        assert_eq!(err.code(), ErrorCode::ConfigInvalid, "{value}");
+        let text = err.to_string();
+        assert!(
+            text.contains("review.worker_job_concurrency") && text.contains(reason),
+            "{value}: {text}"
+        );
+    }
+}
+
+/// `review.path_filter` and `review.paths_max` (plan 18 S4, ADR-0037 (c)):
+/// the filter is on by default and `false` is its kill switch; the cap is
+/// 5000 by default, 1..=20000 (FG-SYS-0002 naming the key).
+#[test]
+fn review_path_filter_has_a_kill_switch_and_its_cap_a_range() {
+    const FILTER: &str = "FORGE_REVIEW_PATH_FILTER";
+    const MAX: &str = "FORGE_REVIEW_PATHS_MAX";
+    let cfg = load(None, &env(&[])).expect("defaults");
+    assert!(cfg.review.path_filter);
+    assert_eq!(cfg.review.paths_max, 5000);
+    assert_eq!(cfg.review.path_filter_max(), Some(5000));
+    let off = load(None, &env(&[(FILTER, "false")])).expect("off");
+    assert!(!off.review.path_filter);
+    assert_eq!(
+        off.review.path_filter_max(),
+        None,
+        "off: nothing is computed"
+    );
+    let on = load(None, &env(&[(FILTER, "true"), (MAX, "20000")])).expect("on");
+    assert_eq!(on.review.path_filter_max(), Some(20_000));
+    let from_file = file(
+        "[review]
+path_filter = false
+paths_max = 7
+",
+    );
+    let cfg = load(Some(from_file.path()), &env(&[])).expect("file");
+    assert!(!cfg.review.path_filter);
+    assert_eq!(cfg.review.paths_max, 7);
+    for value in ["1", "yes", "TRUE"] {
+        let err = load(None, &env(&[(FILTER, value)])).expect_err(value);
+        assert_eq!(err.code(), ErrorCode::ConfigInvalid, "{value}");
+        let text = err.to_string();
+        assert!(
+            text.contains("review.path_filter") && text.contains("invalid"),
+            "{value}: {text}"
+        );
+    }
+    for (value, reason) in [
+        ("0", "below_min"),
+        ("20001", "above_max"),
+        ("-1", "invalid"),
+        ("all", "invalid"),
+    ] {
+        let err = load(None, &env(&[(MAX, value)])).expect_err(value);
+        assert_eq!(err.code(), ErrorCode::ConfigInvalid, "{value}");
+        let text = err.to_string();
+        assert!(
+            text.contains("review.paths_max") && text.contains(reason),
+            "{value}: {text}"
+        );
+    }
+}
+
+/// `merge_queue.train_lint_budget_ms` (plan 18 S1, ADR-0037 (b)): default
+/// 10000, `0` turns the train lint off, otherwise 100..=60000 (FG-SYS-0002
+/// naming the key).
+#[test]
+fn merge_queue_train_lint_budget_has_a_default_an_off_switch_and_a_range() {
+    use super::MergeQueueConfig;
+    const KEY: &str = "FORGE_MERGE_QUEUE_TRAIN_LINT_BUDGET_MS";
+    let cfg = load(None, &env(&[])).expect("defaults");
+    assert_eq!(cfg.merge_queue, MergeQueueConfig::default());
+    assert_eq!(cfg.merge_queue.train_lint_budget_ms, 10_000);
+    assert_eq!(
+        cfg.merge_queue.train_lint_budget(),
+        Some(Duration::from_secs(10))
+    );
+    let off = load(None, &env(&[(KEY, "0")])).expect("off");
+    assert_eq!(off.merge_queue.train_lint_budget(), None);
+    for (value, ms) in [("100", 100), ("60000", 60_000), (" 2500 ", 2_500)] {
+        let cfg = load(None, &env(&[(KEY, value)])).expect(value);
+        assert_eq!(
+            cfg.merge_queue.train_lint_budget(),
+            Some(Duration::from_millis(ms))
+        );
+    }
+    let from_file = file("[merge_queue]\ntrain_lint_budget_ms = 500\n");
+    let cfg = load(Some(from_file.path()), &env(&[])).expect("file");
+    assert_eq!(cfg.merge_queue.train_lint_budget_ms, 500);
+    for (value, reason) in [
+        ("1", "below_min"),
+        ("99", "below_min"),
+        ("60001", "above_max"),
+        ("-1", "invalid"),
+        ("soon", "invalid"),
+    ] {
+        let err = load(None, &env(&[(KEY, value)])).expect_err(value);
+        assert_eq!(err.code(), ErrorCode::ConfigInvalid, "{value}");
+        let text = err.to_string();
+        assert!(
+            text.contains("merge_queue.train_lint_budget_ms") && text.contains(reason),
+            "{value}: {text}"
+        );
+    }
+    let err = load(None, &env(&[("FORGE_MERGE_QUEUE_BUDGET", "7")])).expect_err("typo");
     assert_eq!(err.code(), ErrorCode::ConfigInvalid);
 }
 
@@ -1776,4 +2010,46 @@ fn git_pack_caps_have_defaults_file_env_and_rules() {
         let err = load(None, &env(&pairs)).expect_err(key);
         assert_invalid(&err, key, reason);
     }
+}
+
+/// `jobs.safety_poll_ms` (plan 18 S2, ADR-0037 (a)): default 10000,
+/// 100..=60000 (FG-SYS-0002 naming the key). 1000 is the poll period
+/// before plan 18 — the way back.
+#[test]
+fn jobs_safety_poll_has_a_default_and_a_range() {
+    use super::JobsConfig;
+    const KEY: &str = "FORGE_JOBS_SAFETY_POLL_MS";
+    let cfg = load(None, &env(&[])).expect("defaults");
+    assert_eq!(cfg.jobs, JobsConfig::default());
+    assert_eq!(cfg.jobs.safety_poll_ms, 10_000);
+    assert_eq!(cfg.jobs.safety_poll(), Duration::from_secs(10));
+    for (value, ms) in [
+        ("100", 100),
+        ("1000", 1_000),
+        ("60000", 60_000),
+        (" 2500 ", 2_500),
+    ] {
+        let cfg = load(None, &env(&[(KEY, value)])).expect(value);
+        assert_eq!(cfg.jobs.safety_poll(), Duration::from_millis(ms));
+    }
+    let from_file = file("[jobs]\nsafety_poll_ms = 500\n");
+    let cfg = load(Some(from_file.path()), &env(&[])).expect("file");
+    assert_eq!(cfg.jobs.safety_poll_ms, 500);
+    for (value, reason) in [
+        ("0", "below_min"),
+        ("99", "below_min"),
+        ("60001", "above_max"),
+        ("-1", "invalid"),
+        ("soon", "invalid"),
+    ] {
+        let err = load(None, &env(&[(KEY, value)])).expect_err(value);
+        assert_eq!(err.code(), ErrorCode::ConfigInvalid, "{value}");
+        let text = err.to_string();
+        assert!(
+            text.contains("jobs.safety_poll_ms") && text.contains(reason),
+            "{value}: {text}"
+        );
+    }
+    let err = load(None, &env(&[("FORGE_JOBS_POLL", "7")])).expect_err("typo");
+    assert_eq!(err.code(), ErrorCode::ConfigInvalid);
 }

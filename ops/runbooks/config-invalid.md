@@ -57,6 +57,24 @@
        `above_max`（501 以上。500 まで）、`invalid`（整数でない）。未設定なら 50。`FORGE_REVIEW_MERGEABILITY_FANOUT_MAX` か設定ファイルの `[review] mergeability_fanout_max`
      - `config_key=review.check_run_retention_days`（チェックの実行の保持の日数）: `below_min`（29 以下。30 から）、`above_max`（3651 以上。3650 まで）、
        `invalid`（整数でない）。未設定なら 180。`FORGE_REVIEW_CHECK_RUN_RETENTION_DAYS` か設定ファイルの `[review] check_run_retention_days`
+     - `config_key=review.worker_job_concurrency`（`forge worker` が同時に動かすジョブの数）: `below_min`（0）、`above_max`（17 以上。16 まで）、
+       `above_half_write_pool`（`database.write_max_connections` の半分より多い。プールを広げるか値を下げる）、`invalid`（整数でない）。
+       未設定なら 4（書き込みのプールの半分が 4 より小さければその数）。`FORGE_REVIEW_WORKER_JOB_CONCURRENCY` か設定ファイルの `[review] worker_job_concurrency`
+     - `config_key=review.path_filter`（計画 18 S4。着地のたびに「着地したパスと重なりうる MR」だけを確かめ直し、残りの結果を新しい先端へ持ち越す。
+       Runbook `merge-request-mergeability`）: `invalid`（`true` / `false` 以外）。未設定なら `true`。**`false` は停止スイッチ**（S4 より前と同じく、
+       着地のたびに target の開いた MR をすべて確かめ直す）。`FORGE_REVIEW_PATH_FILTER` か設定ファイルの `[review] path_filter`
+     - `config_key=review.paths_max`（計画 18 S4。変更パスの集合が持てるファイル（とディレクトリ）の数の上限。超えた変更は「不完全」で、常に確かめ直す）:
+       `below_min`（0）、`above_max`（20001 以上。20000 まで）、`invalid`（整数でない）。未設定なら 5000。`FORGE_REVIEW_PATHS_MAX` か設定ファイルの `[review] paths_max`
+     - `config_key=jobs.safety_poll_ms`（計画 18 S2。暇なジョブ実行が通知なしでも自分で見に行く間隔、ミリ秒。Runbook `job-queue-backlog`）: `below_min`
+       （0〜99。100 から）、`above_max`（60001 以上。60000 まで）、`invalid`（整数でない）。未設定なら 10000。**1000 にすると計画 18 より前と同じ
+       「1 秒ごとに見る」動きに戻る**（通知が来なくても遅くならない）。`FORGE_JOBS_SAFETY_POLL_MS` か設定ファイルの `[jobs] safety_poll_ms`
+     - `config_key=merge_queue.train_lint_budget_ms`（計画 18 S1。着地の前の列車の doc-lint 1 回の上限、ミリ秒。Runbook `merge-queue`）: `below_min`
+       （1〜99。100 から）、`above_max`（60001 以上。60000 まで）、`invalid`（整数でない）。未設定なら 10000。**0 は「列車の lint を切る」**
+       （誤りではない。起動のログ `forge.serve.merge_queue_started` に `train_lint=off`）。`FORGE_MERGE_QUEUE_TRAIN_LINT_BUDGET_MS` か設定ファイルの
+       `[merge_queue] train_lint_budget_ms`。リポジトリごとの `merge_queue.doc_lint_strict` はここではなく、リポジトリの `.forge/repo.yml`
+       （その**ファイルが正しくない**ときは FG-SYS-0002 ではなく `FG-REPO-0024`。サーバーは起動する。マージキューでは
+       `reason=doc_lint_repo_config_invalid` で MR が外れることがあり、直す MR は着地できる。Runbook `merge-queue` の
+       「`.forge/repo.yml` が正しくない」）
      - `config_key=maintenance.*`（M3 O3。リポジトリの保守、Runbook `repo-maintenance`。`FORGE_MAINTENANCE_…` か設定ファイルの `[maintenance]`）:
        `interval_days`（1〜90、既定 7）、`window_start` / `window_end`（`HH:MM`、既定 02:00 / 05:00。同じ値は `empty_window`）、
        `window_time_zone`（IANA の名前、既定 `Asia/Tokyo`。形が違えば `invalid`、DB が知らない名前は worker の起動で `unknown`）、

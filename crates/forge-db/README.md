@@ -426,6 +426,28 @@ connection, mapping driver errors to registered codes, migrations
   the merge request closed resets the row to `unchecked`; all log FG-REVIEW-0003 MergeabilityNotChecked (warn, runbook
   `merge-request-mergeability`). Reasons are `forge_core::CheckReason`. Tests
   `review/mergeability/tests.rs`.
+  **Path-aware carry-forward** (plan 18 S4, ADR-0037 (c), migration 20261229100200,
+  `review/mergeability/paths.rs`): `record_check` stores the checked head's changed-path set
+  (`head_files` / `head_dirs` / `head_deleted_dirs` / `paths_complete`, NULL = unknown) and
+  `computed_target_sha` in the result's own UPDATE; a merge's `repository.pushed` payload names
+  what it landed (`landed`, `finish_merge(…, Option<&LandedPaths>)`). The subscriber
+  (`MergeRequestRefresh::with_path_filter`, `review.path_filter`) first runs `carry_forward_on`
+  — one UPDATE moving `checked_target_sha` of the decided rows at the landing's old tip whose
+  paths cannot interact (`interacts_sql`, the SQL twin of `forge_core::merge_paths::may_interact`,
+  bound array parameters) to the new tip — and requests a check only for the rest (info
+  `forge.review.mergeability_carried` with `carried` / `settled` / `rechecked`; a landing whose
+  paths cannot be used logs `forge.review.mergeability_paths_unused`). A row is carried exactly
+  when `computed_target_sha <> checked_target_sha` (`StoredMergeability::carried_from`);
+  `recheck_if_carried` replaces a carried answer a merge disproved (FG-REVIEW-0006) or a
+  direct merge needs computed (its merge result); `stored_paths` reads the set. The set is
+  stamped by the check that wrote it — `paths_head_sha`, `paths_seq` (its `check_seq`),
+  `paths_rule` (`merge_paths::RULE_VERSION`) — and the carry statement, `stored_paths` and
+  the reader of `computed_target_sha` use it only when the stamp is the row's own (`own_set!`:
+  `paths_head_sha = checked_head_sha AND paths_seq = check_seq`) and of the current rule: a
+  result written by a writer that does not know the columns is re-checked, never carried.
+  Tests `review/mergeability/paths_tests.rs` (`may_interact_matches_its_sql_twin`,
+  `a_result_stored_without_the_path_columns_is_rechecked_not_carried`,
+  `a_set_of_another_rule_version_is_rechecked`).
 - **Event scope rule** (`ChangeTx`, ADR-0016 Amendment D4): every event's
   `project_id` equals the audit row's — a project event needs an audit row naming
   that project, an audit row without a project publishes only instance-wide events
@@ -710,8 +732,18 @@ reason=fenced)` and changes nothing. `fail` requeues after 10 s ×
 `release` hands a job back at shutdown (ready now, attempt not counted).
 `jobs::reap` is ONE statement for up to 1000 expired leases (dead with
 `last_error_code = FG-DB-0007` when the attempts are used up, else requeued
-with the backoff). `JobRunner` (`JobHandler` per kind, one job at a time —
-a head-of-line limit to revisit before C8 / retention jobs; handler in its
+with the backoff). The claim order is a priority tier, then the oldest
+(`jobs::queue::priority_sql`: the merge queue's train pipeline and
+provisioning, then versions and queued merge requests' checks, then the
+rest, then a target push's mergeability fan-out, then conflict scans; a
+job ready for 5 minutes rises to the default tier). A mergeability or
+conflict-scan request deletes the queued jobs of the merge request's older
+requests in the statement that enqueues its own (one queued job per merge
+request; index `jobs_queued_merge_request`, migration 20261226100000).
+`JobRunner` (`JobHandler` per kind, one job per run; several runs at once
+share its per-kind caps (`limit_kind`) and its ordering keys
+(`jobs::ordering_key`: one merge request, one head never run twice at
+once); handler in its
 own task under `timeout_ms`: `execution_timeout` → FG-DB-0007 and retry,
 a panic → FG-SYS-0001 and retry; after an abort it waits up to 5 s for the
 handler to end before settling, else `abort_pending`; `run_once_until`
@@ -747,10 +779,59 @@ retried with backoff): DB failures, `subscriber_not_registered`,
 CONSTRAINT name is `xf002_unknown`). `Dispatcher` runs
 every registered subscriber for `forge worker` (a round starts no step
 after `ROUND_BUDGET` = 30 s, then `more`) and waits on the crate-private
-`Wake` (LISTEN
-`forge_events_sequenced` on the dedicated connection `Db::listen_options` — no
-statement / idle timeout, server-side TCP keepalive, a bounded `SELECT 1` at
-every 5 s poll). `states` / `check_lag` / `dead_letters` feed `forge doctor`
+`Wake` — since plan 18 S2 a waiter of the wake hub's `Events` channel
+(`forge_events_sequenced`; below), or of a hub of its own on a `Db` without
+one.
+
+**Wake hub (plan 18 S2, ADR-0037 (a); `src/wake.rs`)**: `WakeHub::spawn(&db,
+&Channel::ALL)` is the ONE LISTEN connection of a process (`forge serve`,
+`forge worker`), on a one-connection pool of its own from
+`Db::listen_options` (no statement / idle timeout, server-side TCP
+keepalive, a bounded `pg_notification_queue_usage()` read every 5 s: the
+link check and the `FG-DB-0023` sample in one) — outside the write and read
+pools, counted by `bootstrap::ConnectionBudget` (`+ 4`: a LISTEN connection
+per process, migration, maintenance). Channels: `Jobs` (`forge_jobs`,
+payload = job kind, `ci.job` for a CI job), `MergeQueue`
+(`forge_merge_queue`, no sender yet — plan 18 S3), `Refs` (`forge_refs`, no
+sender yet), `Events` (`forge_events_sequenced`). `Db::with_wake(hub,
+safety)` attaches it; `JobRunner::wait_for_work` (an idle runner: a
+notification of a kind it can take now, the next `run_after` of its kinds,
+or `jobs.safety_poll_ms`; one second while the listener is down) and
+`ci_runners::JobWait` (the runner long poll) wait on it. A wake is a hint:
+every waiter reads the database again. Every statement of `jobs::queue`
+that makes a job claimable or schedules it (`enqueue*_on`, `release`, the
+backoff of `fail` / `reap`) and every change that makes a CI job claimable
+(a planned pipeline, a retry, a played manual job, a cancel, a lease the
+reaper gives back, a runner re-tagged or resumed; the end of a job only
+when a dependant became pending or a running `gpu-eval` job freed its GPU
+place) notifies in its own transaction. Bursts coalesce (one wake per waiter with
+the distinct payloads; one idle job run per notification, each successful
+claim pokes the next). A scheduled job that became due between a claim and
+the due read (`jobs::idle`, a 1 s look-back) ends the wait once per job.
+A (re)connect wakes every waiter once; a lost link
+is logged (`FG-DB-0001` / `FG-DB-0002`, `operation=wake_listen`: once, on a
+new reason, and every 60 s while it lasts — a link that connects and drops
+is one lasting failure until it stayed up 5 s) and
+retried with a 250 ms – 5 s backoff. The listening task runs under a
+supervisor: a task that ends unasked is `FG-SYS-0001` `task=wake_hub`
+(`reason=task_panicked` / `task_ended` / `task_cancelled`), the waiters
+poll, and it is started again after 5 s. `FG-DB-0024 WakeupMissed` (warn,
+at most once a minute per channel, `suppressed` = the misses not logged
+since the last event): a safety-net look found work that had been ready
+(a CI job: claimable by that runner) for the whole safety period and no
+wake announced. `FG-DB-0023 NotifyQueueBacklog` (alert, at half full): the
+hub samples the queue on its LISTEN connection (logged once, then every
+60 s while it lasts) and `wake::notify_queue_usage` /
+`check_notify_queue` feed `forge doctor` (`db.notify_queue`) on the write
+pool — the primary; a standby always answers 0. **Operating notes**:
+LISTEN does not work through a transaction-mode pooler (PgBouncer
+`pool_mode = transaction` and the like) — the hub's connection must reach
+PostgreSQL directly, or nothing is delivered and `FG-DB-0024` repeats.
+NOTIFY serializes commits: a transaction that notifies takes one
+cluster-wide lock from its COMMIT until it ends, so if enqueue latency
+rises with the write rate, look for commits waiting on that lock
+(`pg_locks`: `locktype = 'object'`, `classid = 1262`, `objid = 0`, not
+granted) and for a filling queue (`FG-DB-0023`). `states` / `check_lag` / `dead_letters` feed `forge doctor`
 (`subscribers.lag`, `subscribers.dead_letters`).
 
 **Service accounts (M3 S0, migration `20261113100000`, ADR-0019 Addendum S0)**:

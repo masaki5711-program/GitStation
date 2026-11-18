@@ -11,6 +11,8 @@
 //! `forge/risk` rules (M4 close), as `forge serve` wires them.
 
 mod common;
+mod queue_paths;
+mod queue_train_lint;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -131,12 +133,32 @@ struct World {
     project: ProjectId,
     repo: forge_core::RepoId,
     base: String,
+    /// The files every commit of the test starts from (`BASE`, or
+    /// `DOC_BASE` without a CI definition).
+    base_files: &'static [(&'static str, &'static str)],
     session: i64,
 }
+
+/// `main`'s files: with a `.forge-ci.yml`, so a train gets its pipeline
+/// job (the tests write the `merge_queue` pipeline row themselves).
+const BASE: &[(&str, &str)] = &[
+    ("README.md", "base\n"),
+    (
+        ".forge-ci.yml",
+        "# synthetic: the test writes the train pipeline\n",
+    ),
+];
+/// `main`'s files in a repository without a CI definition (documents).
+const DOC_BASE: &[(&str, &str)] = &[("README.md", "base\n")];
 
 /// `acme/web` with `main` at a base commit; olga owns it, dave is a
 /// Developer.
 async fn world() -> World {
+    world_with(BASE).await
+}
+
+/// [`world`] with `main` at `base_files`.
+async fn world_with(base_files: &'static [(&'static str, &'static str)]) -> World {
     let t = FreshDb::migrated().await;
     let owner = user(&t, "olga").await;
     let dev = user(&t, "dave").await;
@@ -152,7 +174,7 @@ async fn world() -> World {
         .init_bare(&git, web.repository_id, uuid::Uuid::new_v4(), None)
         .await
         .expect("init");
-    let base = commit(&path, &[("README.md", "base\n")], None);
+    let base = commit(&path, base_files, None);
     plumb(&path, &["update-ref", "refs/heads/main", &base], None);
     let browser = Browser::new(git.clone(), storage.clone(), BrowseLimits::default());
     let review = Review::new(t.db.clone(), Arc::new(browser.clone()))
@@ -187,6 +209,7 @@ async fn world() -> World {
         project: web.project_id,
         repo: web.repository_id,
         base,
+        base_files,
         session,
     }
 }
@@ -233,12 +256,18 @@ impl World {
     /// Branch `name` one commit ahead of the base with `files`, and its
     /// merge request (checked as the worker does), by dave.
     async fn mr(&mut self, name: &str, files: &[(&str, &str)]) -> StoredMergeRequest {
-        let mut all = vec![("README.md", "base\n")];
+        let mut all = self.base_files.to_vec();
         all.extend_from_slice(files);
         let head = commit(&self.path, &all, Some(&self.base));
+        self.mr_at(name, &head).await
+    }
+
+    /// Branch `name` at commit `head` and its merge request (checked as
+    /// the worker does), by dave.
+    async fn mr_at(&mut self, name: &str, head: &str) -> StoredMergeRequest {
         plumb(
             &self.path,
-            &["update-ref", &format!("refs/heads/{name}"), &head],
+            &["update-ref", &format!("refs/heads/{name}"), head],
             None,
         );
         self.browser.invalidate(self.repo);
@@ -524,6 +553,129 @@ async fn a_green_batch_of_four_lands_with_one_compare_and_swap() {
     }
 }
 
+/// The train pipeline jobs (`ci.pipeline_create`, `source = merge_queue`).
+async fn train_jobs(w: &World) -> i64 {
+    count(
+        &w.t,
+        "SELECT count(*) AS n FROM forge.jobs WHERE kind = 'ci.pipeline_create' \
+         AND payload ->> 'source' = 'merge_queue'",
+    )
+    .await
+}
+
+/// Merge load test 2026-11-17 (doc fast path, ADR-0030 §5): a train whose
+/// commit has no `.forge-ci.yml` gets no pipeline job — the job would find
+/// no definition and write nothing — so the verdict is "no pipeline" at
+/// once and the batch lands on the next tick, with no pipeline row at all.
+#[tokio::test]
+async fn a_train_without_a_ci_definition_lands_without_a_pipeline_job() {
+    let mut w = world_with(DOC_BASE).await;
+    let mrs = four(&mut w).await;
+    let worker = w.worker("w1");
+    let built = worker.tick().await.expect("tick").expect("due");
+    assert_eq!(built.outcome, "built");
+    assert_eq!(train_jobs(&w).await, 0, "no pipeline job for the train");
+    let landed = worker.tick().await.expect("tick").expect("due");
+    assert_eq!(landed.outcome, "landed");
+    assert_outcome(&w, &mrs, &BTreeSet::new()).await;
+    let pipelines = count(&w.t, "SELECT count(*) AS n FROM forge.ci_pipelines").await;
+    assert_eq!(pipelines, 0);
+}
+
+/// The other side of the fast path: with a `.forge-ci.yml` at the train
+/// the job is enqueued with the batch and the batch waits for it.
+#[tokio::test]
+async fn a_train_with_a_ci_definition_waits_for_its_pipeline_job() {
+    let mut w = world().await;
+    let a = w.mr("fa", &[("fa.txt", "x\n")]).await;
+    w.enqueue(&a).await.expect("enqueue");
+    let worker = w.worker("w1");
+    let built = worker.tick().await.expect("tick").expect("due");
+    assert_eq!(built.outcome, "built");
+    assert_eq!(train_jobs(&w).await, 1);
+    let next = worker.tick().await.expect("tick").expect("due");
+    assert_eq!(next.outcome, "waiting");
+    assert_eq!(w.tip("main"), w.base);
+}
+
+/// Review of f44e7afd: a train whose `.forge-ci.yml` cannot be read (git
+/// does not answer `ls-tree` within the read timeout) falls back to the
+/// pipeline job — never to "no pipeline" — and the batch waits for it.
+#[tokio::test]
+async fn a_train_whose_definition_cannot_be_read_still_gets_its_pipeline_job() {
+    let mut w = world_with(DOC_BASE).await;
+    let a = w.mr("fa", &[("fa.txt", "x\n")]).await;
+    w.enqueue(&a).await.expect("enqueue");
+    let fake = tempfile::tempdir().expect("fake git dir");
+    let stalled = forge_git::test_git::stalled_git(w._home.path(), fake.path(), Some("ls-tree"));
+    let merger = Merger::new(w.t.db.clone(), stalled, w.storage.clone())
+        .with_browser(w.browser.clone())
+        .with_timeouts(forge_review::MergeTimeouts {
+            read: Duration::from_secs(2),
+            ..forge_review::MergeTimeouts::default()
+        })
+        .expect("timeouts");
+    let worker = MergeQueue::new(merger, "w1", w.rules()).with_limits(QueueLimits {
+        poll: Duration::ZERO,
+        ..QueueLimits::default()
+    });
+    let built = worker.tick().await.expect("tick").expect("due");
+    assert_eq!(built.outcome, "built");
+    assert_eq!(train_jobs(&w).await, 1, "the job decides, as before");
+    let next = worker.tick().await.expect("tick").expect("due");
+    assert_eq!(next.outcome, "waiting");
+    assert_eq!(w.tip("main"), w.base);
+}
+
+/// Review of f44e7afd (ADR-0030 §5): the fast path never passes a required
+/// check. With `ci/pipeline` required on `main` and no `.forge-ci.yml`, the
+/// train gets no job and no pipeline, and the landing refuses the entry
+/// with `required_check_missing` — what it did after the job ran.
+#[tokio::test]
+async fn a_required_pipeline_without_a_ci_definition_is_missing_at_the_landing() {
+    let mut w = world_with(DOC_BASE).await;
+    w.t.commit_audited(
+        ("project", w.project.get()),
+        &[
+            format!(
+                "INSERT INTO forge.protected_refs (project_id, pattern, push_min_role) \
+                 VALUES ({}, 'refs/heads/main', 'developer')",
+                w.project.get()
+            ),
+            format!(
+                "INSERT INTO forge.protected_ref_merge_rules (protected_ref_id, project_id, \
+                 required_approvals, required_checks, require_resolved_discussions) \
+                 SELECT id, project_id, 0, ARRAY['ci/pipeline']::text[], false \
+                 FROM forge.protected_refs WHERE project_id = {}",
+                w.project.get()
+            ),
+        ],
+    )
+    .await;
+    let a = w.mr("fa", &[("fa.txt", "x\n")]).await;
+    w.enqueue(&a)
+        .await
+        .expect("ci/pipeline is the queue's to test");
+    let worker = w.worker("w1");
+    let built = worker.tick().await.expect("tick").expect("due");
+    assert_eq!(built.outcome, "built");
+    assert_eq!(train_jobs(&w).await, 0);
+    for _ in 0..5 {
+        if worker.tick().await.expect("tick").is_none() {
+            break;
+        }
+    }
+    let entry = w.entry_of(&a).await;
+    assert_eq!(entry.state, EntryState::Removed);
+    assert_eq!(entry.reason.as_deref(), Some("required_check_missing"));
+    assert_eq!(
+        entry.error_code.as_deref(),
+        Some(ErrorCode::MergeBlocked.id())
+    );
+    assert_eq!(w.tip("main"), w.base, "the target never moved");
+    assert!(!w.main_has("fa.txt"));
+}
+
 #[tokio::test]
 async fn a_testing_train_is_pinned_by_its_hidden_ref() {
     let mut w = world().await;
@@ -592,7 +744,7 @@ async fn a_target_moved_while_testing_rebuilds_the_train() {
     // Someone pushes to main while the train is tested.
     let moved = commit(
         &w.path,
-        &[("README.md", "base\n"), ("other.txt", "o\n")],
+        &[w.base_files, &[("other.txt", "o\n")]].concat(),
         Some(&w.base),
     );
     plumb(&w.path, &["update-ref", "refs/heads/main", &moved], None);
@@ -900,7 +1052,7 @@ async fn a_new_version_pushed_while_queued_leaves_the_queue() {
     // A new version of the merge request before its batch is built.
     let newer = commit(
         &w.path,
-        &[("README.md", "base\n"), ("fa.txt", "y\n")],
+        &[w.base_files, &[("fa.txt", "y\n")]].concat(),
         Some(&w.base),
     );
     plumb(&w.path, &["update-ref", "refs/heads/fa", &newer], None);
@@ -1099,14 +1251,35 @@ impl World {
         )
     }
 
-    /// forge's own `forge/risk` run on `mr`'s head.
+    /// forge's own `forge/risk` run on `mr`'s head, and the
+    /// `forge/doc-lint` success `check.spec_index` gives a head without
+    /// documents (ADR-0030 Amendment 2026-11-17).
     async fn risk(&self, mr: &StoredMergeRequest, conclusion: CheckConclusion, summary: &str) {
+        self.forge_check(mr, forge_core::checks::RISK_CHECK, conclusion, summary)
+            .await;
+        self.forge_check(
+            mr,
+            forge_core::checks::DOC_LINT_CHECK,
+            CheckConclusion::Success,
+            "No document problem at this commit.",
+        )
+        .await;
+    }
+
+    /// One forge-written check run on `mr`'s head.
+    async fn forge_check(
+        &self,
+        mr: &StoredMergeRequest,
+        name: &str,
+        conclusion: CheckConclusion,
+        summary: &str,
+    ) {
         forge_db::test_support::record_forge_check(
             &self.t.db,
             self.project,
             &oid(mr.head_sha.as_deref().expect("head")),
             &forge_db::checks::NewCheckRun {
-                name: CheckName::parse(forge_core::checks::RISK_CHECK).expect("name"),
+                name: CheckName::parse(name).expect("name"),
                 status: CheckStatus::Completed,
                 conclusion: Some(conclusion),
                 summary: summary.to_owned(),
@@ -1115,6 +1288,31 @@ impl World {
             },
         )
         .await;
+    }
+
+    /// The auto-merge worker with another doc-lint wait (ADR-0030
+    /// Amendment 2026-11-17).
+    fn auto_waiting(&self, doc_lint_wait: Duration) -> forge_review::AutoMerger {
+        forge_review::AutoMerger::new(self.review.clone(), self.merger.clone()).with_limits(
+            forge_review::AutoMergeLimits {
+                recheck: Duration::ZERO,
+                doc_lint_wait,
+                ..forge_review::AutoMergeLimits::default()
+            },
+        )
+    }
+
+    /// `check.spec_index` jobs asked for `mr`'s head (queued, running or
+    /// done).
+    async fn spec_index_jobs(&self, mr: &StoredMergeRequest) -> i64 {
+        count(
+            &self.t,
+            &format!(
+                "SELECT count(*) AS n FROM forge.jobs WHERE kind = 'check.spec_index'                  AND payload->>'head_sha' = '{}'",
+                mr.head_sha.as_deref().expect("head")
+            ),
+        )
+        .await
     }
 
     /// What auto-merge recorded for `mr` (state, class, reason, detail).
@@ -1190,6 +1388,198 @@ async fn a_full_project_queues_and_lands_a_mergeable_merge_request() {
     // Once merged, auto-merge forgets it.
     auto.tick().await.expect("tick");
     assert_eq!(w.auto_state(&a).await, None);
+}
+
+/// Load test 2026-11-17 F5 (ADR-0030 Amendment 2026-11-17): a new
+/// project (`full`, no required checks) merged a document whose
+/// forge/doc-lint failed. Now: no doc-lint yet waits, a failed doc-lint
+/// stops with its one line (FG-REVIEW-0026, `program_breakage`,
+/// `doc_lint_failed`, detail `forge/doc-lint`) and nothing is queued; a
+/// new head whose doc-lint succeeds is queued.
+#[tokio::test]
+async fn a_failed_doc_lint_stops_auto_merge_on_a_project_without_required_checks() {
+    let mut w = world().await;
+    let a = w
+        .mr(
+            "doc",
+            &[(
+                "docs/spec.md",
+                "---
+doctype: spec
+---
+",
+            )],
+        )
+        .await;
+    let auto = w.auto();
+    w.forge_check(
+        &a,
+        forge_core::checks::RISK_CHECK,
+        CheckConclusion::Success,
+        "No risk found",
+    )
+    .await;
+    auto.tick().await.expect("tick");
+    assert_eq!(
+        w.auto_state(&a).await,
+        Some((
+            "waiting".to_owned(),
+            None,
+            "doc_lint_pending".to_owned(),
+            None
+        )),
+        "risk alone is not enough: the documents are not linted yet"
+    );
+    assert!(w.live_entry(&a).await.is_none());
+    // Nothing answers this head (no subscriber in this world, like a head
+    // from before the deploy): auto-merge asks for the run itself, once.
+    assert_eq!(w.spec_index_jobs(&a).await, 1, "asked for");
+    auto.tick().await.expect("tick");
+    assert_eq!(w.spec_index_jobs(&a).await, 1, "deduped while queued");
+    w.forge_check(
+        &a,
+        forge_core::checks::DOC_LINT_CHECK,
+        CheckConclusion::Failure,
+        "55 document problem(s) [FG-DOC-0001]",
+    )
+    .await;
+    let report = auto.tick().await.expect("tick");
+    assert_eq!(report.stopped, 1, "{report:?}");
+    assert_eq!(
+        w.auto_state(&a).await,
+        Some((
+            "stopped".to_owned(),
+            Some("program_breakage".to_owned()),
+            "doc_lint_failed".to_owned(),
+            Some("forge/doc-lint".to_owned()),
+        ))
+    );
+    assert!(w.live_entry(&a).await.is_none(), "never queued");
+    assert_eq!(w.state_of(&a).await, forge_core::MergeRequestState::Open);
+    // The lint passes on the same head (e.g. a migration date lowered the
+    // broken references): auto-merge goes on.
+    w.forge_check(
+        &a,
+        forge_core::checks::DOC_LINT_CHECK,
+        CheckConclusion::Success,
+        "No document problem at this commit.",
+    )
+    .await;
+    let report = auto.tick().await.expect("tick");
+    assert_eq!(report.queued, 1, "{report:?}");
+    assert!(w.live_entry(&a).await.is_some());
+}
+
+/// Review 2026-11-17: never an endless wait. A head whose doc-lint never
+/// arrives stops `not_assessed` / `doc_lint_missing` past the wait and stays
+/// stopped (no new asking, no flapping back to a wait); a run that arrives
+/// later still lets it go on.
+#[tokio::test]
+async fn a_doc_lint_that_never_arrives_stops_with_doc_lint_missing() {
+    let mut w = world().await;
+    let a = w
+        .mr(
+            "late",
+            &[(
+                "late.txt", "x
+",
+            )],
+        )
+        .await;
+    w.forge_check(
+        &a,
+        forge_core::checks::RISK_CHECK,
+        CheckConclusion::Success,
+        "No risk found",
+    )
+    .await;
+    let auto = w.auto_waiting(Duration::ZERO);
+    auto.tick().await.expect("tick");
+    assert_eq!(
+        w.auto_state(&a).await,
+        Some((
+            "waiting".to_owned(),
+            None,
+            "doc_lint_pending".to_owned(),
+            None
+        )),
+        "a first look waits and asks"
+    );
+    assert_eq!(w.spec_index_jobs(&a).await, 1);
+    let missing = Some((
+        "stopped".to_owned(),
+        Some("not_assessed".to_owned()),
+        "doc_lint_missing".to_owned(),
+        Some("forge/doc-lint".to_owned()),
+    ));
+    auto.tick().await.expect("tick");
+    assert_eq!(w.auto_state(&a).await, missing, "past the wait");
+    auto.tick().await.expect("tick");
+    assert_eq!(w.auto_state(&a).await, missing, "stays stopped");
+    assert!(w.live_entry(&a).await.is_none());
+    w.forge_check(
+        &a,
+        forge_core::checks::DOC_LINT_CHECK,
+        CheckConclusion::Success,
+        "No document problem at this commit.",
+    )
+    .await;
+    let report = auto.tick().await.expect("tick");
+    assert_eq!(report.queued, 1, "{report:?}");
+}
+
+/// Review 2026-11-17: a lint run that itself failed (`error`) never opens
+/// the gate: it is asked for again, then stops `doc_lint_error`.
+#[tokio::test]
+async fn an_errored_doc_lint_is_asked_again_then_stops_with_doc_lint_error() {
+    let mut w = world().await;
+    let a = w
+        .mr(
+            "err",
+            &[(
+                "err.txt", "x
+",
+            )],
+        )
+        .await;
+    w.forge_check(
+        &a,
+        forge_core::checks::RISK_CHECK,
+        CheckConclusion::Success,
+        "No risk found",
+    )
+    .await;
+    w.forge_check(
+        &a,
+        forge_core::checks::DOC_LINT_CHECK,
+        CheckConclusion::Error,
+        "forge/doc-lint could not be evaluated [FG-WEB-0002]",
+    )
+    .await;
+    let auto = w.auto_waiting(Duration::ZERO);
+    auto.tick().await.expect("tick");
+    assert_eq!(
+        w.auto_state(&a).await,
+        Some((
+            "waiting".to_owned(),
+            None,
+            "doc_lint_pending".to_owned(),
+            None
+        )),
+        "an error is no pass"
+    );
+    assert_eq!(w.spec_index_jobs(&a).await, 1, "asked again");
+    auto.tick().await.expect("tick");
+    assert_eq!(
+        w.auto_state(&a).await,
+        Some((
+            "stopped".to_owned(),
+            Some("not_assessed".to_owned()),
+            "doc_lint_error".to_owned(),
+            Some("forge/doc-lint".to_owned()),
+        ))
+    );
+    assert!(w.live_entry(&a).await.is_none());
 }
 
 /// FG-REVIEW-0026 against real rows: each stop class of forge/risk keeps
@@ -1513,7 +1903,7 @@ impl World {
     /// request's tree is `README.md` and its own files: what it leaves out
     /// of `files` it deletes).
     fn rebase_main(&mut self, files: &[(&str, &str)]) {
-        let mut all = vec![("README.md", "base\n")];
+        let mut all = self.base_files.to_vec();
         all.extend_from_slice(files);
         let next = commit(&self.path, &all, Some(&self.base));
         plumb(&self.path, &["update-ref", "refs/heads/main", &next], None);
@@ -1921,4 +2311,149 @@ async fn a_persons_stop_cuts_the_batch_before_the_auto_entry_in_order() {
     assert_eq!(w.state_of(&h).await, forge_core::MergeRequestState::Merged);
     assert_eq!(w.state_of(&x).await, forge_core::MergeRequestState::Merged);
     assert!(w.main_has("x.txt") && !w.main_has("a.txt"));
+}
+
+/// JSON log lines written on the installing thread while its guard lives.
+/// One global subscriber writes to a thread-local sink (a thread-local
+/// subscriber would let a callsite first hit by a parallel test stay
+/// cached as "never": the pattern of forge-db `runner_stop_tests`).
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+thread_local! {
+    static SINK: std::cell::RefCell<Option<Captured>> = const { std::cell::RefCell::new(None) };
+}
+
+struct ThreadSink;
+
+impl std::io::Write for ThreadSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        SINK.with(|s| {
+            if let Some(c) = s.borrow().as_ref() {
+                c.0.lock().expect("log buffer").extend_from_slice(buf);
+            }
+        });
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct CaptureGuard;
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        SINK.with(|s| s.borrow_mut().take());
+    }
+}
+
+impl Captured {
+    fn install(&self) -> CaptureGuard {
+        static GLOBAL: std::sync::Once = std::sync::Once::new();
+        GLOBAL.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                // Debug: the train lint's skip line (`queue_train_lint`).
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(|| ThreadSink)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("the only global subscriber");
+        });
+        SINK.with(|s| *s.borrow_mut() = Some(self.clone()));
+        CaptureGuard
+    }
+
+    /// The captured events as JSON lines.
+    fn lines(&self) -> Vec<serde_json::Value> {
+        let bytes = self.0.lock().expect("log buffer").clone();
+        String::from_utf8(bytes)
+            .expect("utf-8 logs")
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("a JSON log line"))
+            .collect()
+    }
+
+    /// The levels of the captured events named `event`, in order.
+    fn levels(&self, event: &str) -> Vec<String> {
+        self.lines()
+            .iter()
+            .filter(|e| e["fields"]["event"] == event)
+            .map(|e| e["level"].as_str().unwrap_or("").to_owned())
+            .collect()
+    }
+
+    /// The fields of the captured events named `event`.
+    fn named(&self, event: &str) -> Vec<serde_json::Value> {
+        self.lines()
+            .iter()
+            .filter(|e| e["fields"]["event"] == event)
+            .map(|e| e["fields"].clone()) // clone: the fields outlive the line
+            .collect()
+    }
+}
+
+/// Plan 18 S0 (measure, no behavior change): the batch's two log lines
+/// carry what its phases cost — the build on `batch_built`; the wait for
+/// the merge lock, the landing under it and the train lint (plan 18 S1:
+/// measured when one is injected — `queue_train_lint` — and 0 for this
+/// worker without one) on `batch_landed`; each with the git processes the
+/// phase started.
+#[tokio::test]
+async fn batch_landed_log_carries_phase_timings() {
+    let mut w = world().await;
+    let mrs = four(&mut w).await;
+    let worker = w.worker("w1");
+    let logs = Captured::default();
+    let started = std::time::Instant::now();
+    let sizes = {
+        let _guard = logs.install();
+        w.drive(&worker, &BTreeSet::new()).await
+    };
+    let wall_ms = u64::try_from(started.elapsed().as_millis()).expect("ms") + 1;
+    assert_eq!(sizes, [4]);
+    assert_outcome(&w, &mrs, &BTreeSet::new()).await;
+
+    let built = logs.named("forge.merge_queue.batch_built");
+    assert_eq!(built.len(), 1, "{built:?}");
+    let built = &built[0];
+    let build_ms = built["build_ms"].as_u64();
+    assert!(
+        build_ms.is_some_and(|ms| (1..=wall_ms).contains(&ms)),
+        "build_ms within the run's {wall_ms} ms: {built}"
+    );
+    // Every member is merged onto the train by git.
+    assert!(
+        built["git_spawns"].as_u64().is_some_and(|n| n >= 4),
+        "git_spawns of the build: {built}"
+    );
+
+    let landed = logs.named("forge.merge_queue.batch_landed");
+    assert_eq!(landed.len(), 1, "{landed:?}");
+    let landed = &landed[0];
+    assert_eq!(landed["size"], 4, "{landed}");
+    assert_eq!(
+        landed["lint_ms"].as_u64(),
+        Some(0),
+        "no train lint injected: {landed}"
+    );
+    let lock_wait_ms = landed["lock_wait_ms"].as_u64();
+    let land_ms = landed["land_ms"].as_u64();
+    assert!(
+        lock_wait_ms.is_some_and(|ms| ms <= wall_ms),
+        "lock_wait_ms: {landed}"
+    );
+    assert!(
+        land_ms.is_some_and(|ms| (1..=wall_ms).contains(&ms)),
+        "land_ms within the run's {wall_ms} ms: {landed}"
+    );
+    // The landing moves the target with git (the compare-and-swap).
+    assert!(
+        landed["git_spawns"].as_u64().is_some_and(|n| n >= 1),
+        "git_spawns of the landing: {landed}"
+    );
+    // The phases of one batch fit in the run that drove it.
+    let phases = build_ms.unwrap_or(0) + lock_wait_ms.unwrap_or(0) + land_ms.unwrap_or(0);
+    assert!(phases <= wall_ms, "{phases} ms of phases in {wall_ms} ms");
 }

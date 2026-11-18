@@ -656,6 +656,36 @@ pub async fn candidates(
     .await
 }
 
+/// What auto-merge last recorded about `forge/doc-lint` on `head` of `mr`
+/// (ADR-0030 Amendment 2026-11-17): the stored reason when it is one of
+/// `reasons` on this very head, and how long it has stood (the database's
+/// clock, from `changed_at`). `None`: another head, another reason, no row.
+pub async fn doc_lint_wait(
+    db: &Db,
+    mr: MergeRequestId,
+    head: &ObjectId,
+    reasons: &[&str],
+) -> Result<Option<(String, Duration)>, ForgeError> {
+    const QUERY: &str = "auto_merge.doc_lint_wait";
+    db.within(QUERY, async {
+        let row: Option<(String, f64)> = sqlx::query_as(
+            "SELECT reason, greatest(extract(epoch FROM now() - changed_at), 0)::float8              FROM forge.auto_merge_states              WHERE merge_request_id = $1 AND head_sha = $2 AND reason = ANY($3)",
+        )
+        .bind(mr.get())
+        .bind(head.as_str())
+        .bind(reasons)
+        .fetch_optional(db.pool().executor())
+        .await
+        .map_err(|e| read_query_error(QUERY, e))?;
+        Ok(row.map(|(reason, secs)| {
+            // A finite, non-negative number of seconds (the query clamps it).
+            let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+            (reason, Duration::from_secs_f64(secs))
+        }))
+    })
+    .await
+}
+
 /// A state the worker records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewState<'a> {
@@ -680,6 +710,13 @@ pub async fn record_state(db: &Db, new: &NewState<'_>) -> Result<bool, ForgeErro
         .map(|d| d.chars().take(255).collect::<String>())
         .filter(|d| !d.is_empty() && d.len() <= 255);
     db.within(QUERY, async {
+        // One transaction: the state and, for a new stop, the portal's news
+        // of it (ADR-0036; nothing when news is off).
+        let mut tx = db
+            .write_pool()
+            .begin()
+            .await
+            .map_err(|e| query_error(QUERY, e))?;
         let changed: bool = sqlx::query_scalar(
             "WITH old AS (SELECT state, class, reason, head_sha FROM forge.auto_merge_states \
              WHERE merge_request_id = $1) \
@@ -713,9 +750,35 @@ pub async fn record_state(db: &Db, new: &NewState<'_>) -> Result<bool, ForgeErro
         .bind(detail)
         .bind(new.error_code.map(|c| c.id()))
         .bind(new.request_id.as_str())
-        .fetch_one(db.write_pool())
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| query_error(QUERY, e))?;
+        if changed && new.state == "stopped" && db.portal_news().is_some() {
+            // One read for both facts of the news item.
+            let facts: Option<(i64, i64)> =
+                sqlx::query_as("SELECT author_id, iid FROM forge.merge_requests WHERE id = $1")
+                    .bind(new.merge_request.get())
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| query_error(QUERY, e))?;
+            let (author, iid) = (facts.map(|f| f.0), facts.map(|f| f.1));
+            let draft = crate::portal::NewsDraft {
+                source_id: forge_core::portal::auto_merge_source_id(
+                    new.merge_request.get(),
+                    new.head_sha.as_str(),
+                ),
+                topic: forge_core::portal::NewsTopic::AutoMergeStopped,
+                project: new.project,
+                facts: serde_json::json!({
+                    "iid": iid,
+                    "class": new.class.map(StopClass::as_str),
+                }),
+                audience: author.into_iter().map(UserId::new).collect(),
+                request_id: new.request_id.clone(), // clone: the draft owns its request id
+            };
+            crate::portal::stage(db, &mut tx, &draft).await?;
+        }
+        tx.commit().await.map_err(|e| query_error(QUERY, e))?;
         Ok(changed)
     })
     .await

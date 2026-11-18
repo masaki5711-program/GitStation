@@ -32,6 +32,8 @@ pub mod integration;
 pub mod list_page;
 pub mod merge;
 pub mod merge_conditions;
+/// Plan 18 S4 (ADR-0037 (c)): changed-path sets and `may_interact`.
+pub mod merge_paths;
 pub mod merge_queue;
 pub mod merge_request;
 pub mod merge_results;
@@ -41,6 +43,8 @@ pub mod namespace_path;
 pub mod namespace_resolver;
 // ── M3 N1: notification kinds and delivery states ──
 pub mod notification;
+// ADR-0036: the PFS portal's widgets and news.
+pub mod portal;
 // ── end M3 N1 ──
 #[cfg(any(test, feature = "test-support"))]
 pub mod path_vectors;
@@ -70,6 +74,8 @@ pub mod spec_index;
 // ── end M3 X4 ──
 pub mod telemetry;
 pub mod token;
+// Plan 18 S1: the document lint of a merge-queue train (ADR-0037 (b)).
+pub mod train_lint;
 // M4 C3: the runner's and the job's tokens (ADR-0029 §1).
 pub mod ci_token;
 // M4 C6: CI variables (secrets) and their masking (ADR-0029 C6).
@@ -170,6 +176,8 @@ mod event_type_tests;
 mod feed_tests;
 #[cfg(test)]
 mod integration_tests;
+#[cfg(test)]
+mod merge_paths_tests;
 #[cfg(test)]
 mod merge_request_tests;
 #[cfg(test)]

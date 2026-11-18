@@ -1,7 +1,8 @@
 //! `forge doctor` — read-only checks of everything `forge serve` needs:
 //! configuration, database (reachable, TLS, version, read role), the
 //! bootstrap guards of ADR-0018 (`db.bootstrap`), the connection budget
-//! (`db.connections`), schema, the outbox backlog and sequencer lag
+//! (`db.connections`), the server's NOTIFY queue (`db.notify_queue`, plan
+//! 18 S2), schema, the outbox backlog and sequencer lag
 //! (`outbox.unsequenced_count`, `outbox.sequencer_lag`), the audit seal
 //! (`audit.seal_backlog`, `audit.seal_verify`), the job queue
 //! (`jobs.dead`, `jobs.expired_leases`, `jobs.queue_depth`), the event
@@ -57,6 +58,8 @@ mod mirror;
 // M3 N1: FG-INT-0015 (the mail queue and the relay).
 mod notify;
 mod oidc;
+// ADR-0036: the PFS portal's news.
+mod portal;
 mod render;
 // ── D4 MR3b ──
 mod repositories;
@@ -96,9 +99,11 @@ pub struct Report {
 }
 
 /// The checks that need a connected database.
-const DB_CHECKS: [&str; 42] = [
+const DB_CHECKS: [&str; 44] = [
     "db.bootstrap",
     "db.connections",
+    // Plan 18 S2: FG-DB-0023 (the server's NOTIFY queue).
+    "db.notify_queue",
     "schema",
     "outbox.unsequenced_count",
     "outbox.sequencer_lag",
@@ -167,6 +172,8 @@ const DB_CHECKS: [&str; 42] = [
     ci_secrets::NAME,
     // M4 C11: FG-DEPLOY-0008 / 0004 (the deploy key, the pinned host keys).
     deploy::NAME,
+    // ADR-0036: FG-INT-0023 / 0022 (the portal's news: given up, waiting).
+    portal::NEWS,
 ];
 
 /// Every failed check is logged once here (with `request_id`); the caller
@@ -279,6 +286,7 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
         ),
         Err(e) => fail("db.connections", e),
     };
+    let notify_queue = notify_queue_check(db).await;
     let schema = match forge_db::status(db, &MIGRATOR).await {
         Ok(st) => match st.incompatibility() {
             None => ok(
@@ -322,9 +330,11 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
     let runners = ci_runners::runners_check(db).await;
     let secret_keys = ci_secrets::secret_keys_check(db, cfg).await;
     let known_hosts = deploy::known_hosts_check(db, cfg).await;
+    let portal_news = portal::news_check(db, cfg).await;
     vec![
         bootstrap,
         connections,
+        notify_queue,
         schema,
         unsequenced,
         lag,
@@ -366,7 +376,23 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
         runners,
         secret_keys,
         known_hosts,
+        portal_news,
     ]
+}
+
+/// `db.notify_queue` (`FG-DB-0023`, plan 18 S2): how full the server's
+/// NOTIFY queue is. It fills while a session that LISTENs stays in a
+/// transaction; full, every transaction that notifies fails at its commit.
+async fn notify_queue_check(db: &Db) -> Check {
+    const NAME: &str = "db.notify_queue";
+    let usage = match forge_db::wake::notify_queue_usage(db).await {
+        Ok(usage) => usage,
+        Err(e) => return fail(NAME, e),
+    };
+    match forge_db::wake::check_notify_queue(usage) {
+        Ok(()) => ok(NAME, &format!("{:.1} % used", usage * 100.0)),
+        Err(e) => fail(NAME, e),
+    }
 }
 
 // ── C6: the job queue ────────────────────────────────────────────────────

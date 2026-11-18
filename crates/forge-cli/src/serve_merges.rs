@@ -43,7 +43,7 @@ use forge_review::Merger;
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 
-/// How often an idle runner looks for a merge.
+/// How often an idle runner without a wake hub looks for a merge.
 const POLL_PERIOD: Duration = Duration::from_secs(1);
 /// How often stuck attempts are reconciled.
 pub(crate) const RECONCILE_PERIOD: Duration = Duration::from_secs(60);
@@ -183,6 +183,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         // M4 C8: the merge queue's own outcomes (its landing never runs
         // the merge job).
         | ErrorCode::MergeQueueChecksFailed
+        | ErrorCode::MergeQueueDocLintFailed
         | ErrorCode::MergeQueueStalled
         | ErrorCode::MergeQueueEntryRefused
         // M4 C6: CI secrets and artifacts, never a merge's.
@@ -231,6 +232,10 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::AdministrationOrphaned
         | ErrorCode::LoginStateInvalid
         | ErrorCode::IdTokenInvalid
+        | ErrorCode::AccessTokenInvalid
+        | ErrorCode::PortalTokenInvalid
+        | ErrorCode::PortalUserNotLinked
+        | ErrorCode::PortalWidgetSettingInvalid
         | ErrorCode::LoginNotPermitted
         | ErrorCode::IdentityLinkConflict
         | ErrorCode::IdentityProviderUnavailable
@@ -273,6 +278,8 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::JobDeadLettered
         | ErrorCode::JobLeaseExpired
         | ErrorCode::JobQueueBacklog
+        | ErrorCode::NotifyQueueBacklog
+        | ErrorCode::WakeupMissed
         | ErrorCode::MembershipDataInvalid
         | ErrorCode::CredentialDataInvalid
         | ErrorCode::ProtectedRefDataInvalid
@@ -328,6 +335,9 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::PushMirrorTargetInvalid
         | ErrorCode::WebhookDisabled
         | ErrorCode::WebhookAttemptFailed
+        | ErrorCode::PortalNewsAttemptFailed
+        | ErrorCode::PortalNewsUndeliverable
+        | ErrorCode::PortalServiceTokenUnavailable
         | ErrorCode::ApprovalRuleChanged
         | ErrorCode::MergeRuleChanged
         // M3 C1: a stored run this build cannot read stays unreadable;
@@ -573,6 +583,16 @@ async fn run_jobs(runner: Arc<JobRunner>, mut stop: watch::Receiver<bool>) {
             Ok(Some(_)) => {
                 streak.reset();
                 continue;
+            }
+            // Plan 18 S2: idle, the runner waits for `NOTIFY forge_jobs`
+            // (a merge was requested) or its safety-net period.
+            Ok(None) if runner.waits_on_wake() => {
+                streak.reset();
+                match crate::worker::jobs::wait_for_work(&runner, &mut stop).await {
+                    Ok(true) => continue,
+                    Ok(false) => break,
+                    Err(e) => streak.fail(e, "merge_runner_wait"),
+                }
             }
             Ok(None) => {
                 streak.reset();

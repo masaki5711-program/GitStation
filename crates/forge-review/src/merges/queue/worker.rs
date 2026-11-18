@@ -11,7 +11,9 @@
 //!   squash, the frozen message, the requester and author identities); a
 //!   conflicting entry is removed. The train's tip is pointed at by
 //!   `refs/merge-queue/<queue_id>/train` and its pipeline (`source =
-//!   merge_queue`) is enqueued with the batch.
+//!   merge_queue`) is enqueued with the batch — unless the train has no
+//!   `.forge-ci.yml`: then no job, and the verdict is "no pipeline" at once
+//!   (the job would write nothing; ADR-0030 §5).
 //! - **testing**: an entry that left (dequeued, a new head, closed) or a
 //!   target that moved throws the batch away (the entries go back in
 //!   order); a pipeline still running waits, past the deadline the batch is
@@ -36,13 +38,17 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use forge_auth::Action;
 use forge_core::auto_merge::{
     merge_result_decision, merge_result_reason, MergeResultAssessor, MergeResultDecision,
     MergeResultRange, ResultStep, MERGE_RESULT_UNAVAILABLE,
 };
+
+/// The CI definition at a commit's root (forge-pipelines' `CI_FILE`; the
+/// pipeline job reads the same path).
+const CI_DEFINITION: &str = ".forge-ci.yml";
 
 /// The whole judgement of one batch's merge result in one step (every
 /// train step together, not steps × the assessor's own budget).
@@ -57,6 +63,7 @@ pub const MERGE_RESULT_MAX_FAILURES: u32 = 3;
 /// settings are read again (the toggle race's test).
 pub type AfterFence = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 use forge_core::merge_queue::{bisected_limit, BatchState, EntryState, Isolation, MAX_REAPS};
+use forge_core::train_lint::TrainDocLint;
 use forge_core::{
     telemetry, CheckConclusion, CheckName, CheckRun, MergeMethod, MergeRequestState, MergeState,
     ObjectId, RefName, RepoId, RequestId,
@@ -77,6 +84,9 @@ use super::super::execute::{is_refusal, Subject};
 use super::super::{account_commit_identity, Merger};
 use super::{decide_queued, train_run, Asked, TrainRuns};
 
+// Plan 18 S1 (ADR-0037 (b)): the document lint of a train before it lands.
+mod train_lint;
+
 /// The bounds of the queue's worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueLimits {
@@ -89,6 +99,10 @@ pub struct QueueLimits {
     pub poll: Duration,
     /// The most changed paths read to find a migration (more: alone).
     pub max_paths: usize,
+    /// The most the document lint of one train may take (plan 18 S1,
+    /// `merge_queue.train_lint_budget_ms`); used when a lint is injected
+    /// ([`MergeQueue::with_train_lint`]).
+    pub train_lint_budget: Duration,
 }
 
 impl Default for QueueLimits {
@@ -98,8 +112,49 @@ impl Default for QueueLimits {
             test_timeout: Duration::from_secs(2 * 3600),
             poll: Duration::from_secs(10),
             max_paths: 5000,
+            train_lint_budget: Duration::from_secs(10),
         }
     }
+}
+
+/// What a landing measured before its records, for the
+/// `forge.merge_queue.batch_landed` line (plan 18 S0; log fields only).
+#[derive(Debug, Clone, Copy)]
+struct LandClock {
+    /// Waited for the repository's merge lock.
+    lock_wait: Duration,
+    /// When the lock was held.
+    locked: Instant,
+    /// The step's git processes when the lock was asked for.
+    spawns_before: u64,
+    /// The train's document lint before this landing (plan 18 S1): the
+    /// whole time the gate waited for its answer. Zero when nothing was
+    /// asked: no lint injected, or a recovery. For a train the lint does
+    /// not apply to it is the time to find that out (the read of
+    /// `.forge/repo.yml` and the list of the changed paths), not zero.
+    lint: Duration,
+}
+
+impl LandClock {
+    /// Starts when the merge lock is asked for.
+    fn asked() -> (Instant, u64) {
+        (Instant::now(), forge_git::scoped_git_spawns())
+    }
+
+    /// The lock is held now; `lint`: what the train's lint took.
+    fn locked((asked, spawns_before): (Instant, u64), lint: Duration) -> Self {
+        Self {
+            lock_wait: asked.elapsed(),
+            locked: Instant::now(),
+            spawns_before,
+            lint,
+        }
+    }
+}
+
+/// Whole milliseconds as a log field.
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// What one tick did (the worker's log and the tests).
@@ -120,6 +175,9 @@ pub struct MergeQueue {
     worker: String,
     /// `forge/risk`'s rules on a merge result (M4 close).
     risk: Arc<dyn MergeResultAssessor>,
+    /// The document lint of a train before it lands (plan 18 S1; `None`:
+    /// the gate is off and trains land as before it existed).
+    pub(super) train_lint: Option<Arc<dyn TrainDocLint>>,
     /// Consecutive failed merge result judgements per batch (this worker's;
     /// a worker that takes the queue over counts again from zero).
     failures: Arc<Mutex<HashMap<i64, u32>>>,
@@ -175,10 +233,28 @@ impl MergeQueue {
             limits: QueueLimits::default(),
             worker: worker.into(),
             risk,
+            train_lint: None,
             failures: Arc::new(Mutex::new(HashMap::new())),
             crash_after_cas: false,
             after_fence: None,
         }
+    }
+
+    /// Lint every train's documents before it lands (plan 18 S1, ADR-0037
+    /// (b)): forge-checks' `TrainLint`, within
+    /// [`QueueLimits::train_lint_budget`]. Without it no train is linted
+    /// (the behavior before the gate — `forge serve`'s switch is
+    /// `merge_queue.train_lint_budget_ms = 0`).
+    #[must_use]
+    pub fn with_train_lint(mut self, lint: Arc<dyn TrainDocLint>) -> Self {
+        self.train_lint = Some(lint);
+        self
+    }
+
+    /// Whether trains are linted before they land
+    /// ([`MergeQueue::with_train_lint`]).
+    pub fn lints_trains(&self) -> bool {
+        self.train_lint.is_some()
     }
 
     /// Tests only: see [`AfterFence`].
@@ -237,7 +313,12 @@ impl MergeQueue {
         else {
             return Ok(None);
         };
-        let stepped = self.step(&claimed).await;
+        // The step's git processes are counted apart from the requests
+        // served at the same time (the `git_spawns` log fields). The count
+        // is the spawns made on this task: work moved to another task and
+        // reads served by a reused `cat-file --batch-command` process are
+        // not in it (`forge_git::counting_spawns`).
+        let stepped = forge_git::counting_spawns(self.step(&claimed)).await;
         let next_in = match &stepped {
             Ok(report) if matches!(report.outcome, "waiting" | "paused" | "idle") => {
                 self.limits.poll
@@ -313,6 +394,13 @@ impl MergeQueue {
     ) -> Result<(), ForgeError> {
         if db::remove_queued(&self.merger.db, entry.id, reason, code).await? {
             log_removed(entry, None, reason, code, &entry.request_id);
+            if code == ErrorCode::MergeRequestConflict {
+                // Plan 18 S4: a carried-forward "mergeable" the train just
+                // disproved is replaced by a computed answer.
+                self.merger
+                    .recompute_carried(entry.merge_request, &entry.request_id)
+                    .await;
+            }
         }
         Ok(())
     }
@@ -320,6 +408,7 @@ impl MergeQueue {
     // ── building a batch ──
 
     async fn build(&self, claimed: &Claimed) -> Result<TickReport, ForgeError> {
+        let (started, spawns_before) = (Instant::now(), forge_git::scoped_git_spawns());
         let queue = &claimed.queue;
         let report = |outcome, batch_id| TickReport {
             queue_id: queue.id,
@@ -451,6 +540,13 @@ impl MergeQueue {
                 .await?;
         }
         let request_id = RequestId::generate();
+        // Merge load test 2026-11-17 (doc fast path): a train with no
+        // `.forge-ci.yml` gets no pipeline job — the job would find no
+        // definition and write nothing, and the verdict would read
+        // `TrainPipeline::None` once it ran (ADR-0030 §5). Without the job
+        // the verdict reads `None` at once; the landing's decision is the
+        // same (a required `ci/pipeline` is missing either way).
+        let definition = self.train_has_definition(repo, &prev, &request_id).await;
         let pipeline = create_job(
             &PipelineRequest {
                 project: queue.project_id,
@@ -478,7 +574,7 @@ impl MergeQueue {
                 .collect(),
             request_id: request_id.clone(), // clone: the log line below
             deadline: self.limits.test_timeout,
-            pipeline,
+            pipeline: definition.then_some(pipeline),
         };
         let Some(batch) = db::create_batch(&self.merger.db, &new).await? else {
             return Ok(report("raced", None));
@@ -497,8 +593,53 @@ impl MergeQueue {
             size = members.len(),
             entries = %ids.join(","),
             isolate = members.first().and_then(|(_, _, i)| i.map(Isolation::as_str)),
+            pipeline_job = definition,
+            // From the queued entries' read to the batch's row.
+            build_ms = millis(started.elapsed()),
+            git_spawns = forge_git::scoped_git_spawns().saturating_sub(spawns_before),
         );
         Ok(report("built", Some(batch)))
+    }
+
+    /// Whether the train's commit has a root entry `.forge-ci.yml` (any
+    /// kind: a directory or a link is the pipeline job's to judge, an
+    /// `invalid` pipeline). A read that fails counts as `true` — the job
+    /// is enqueued and decides as before; the failure is logged with its
+    /// code (`forge.merge_queue.definition_unread`).
+    async fn train_has_definition(
+        &self,
+        repo: RepoId,
+        train: &ObjectId,
+        request_id: &RequestId,
+    ) -> bool {
+        let read = self
+            .merger
+            .git
+            .root_entry(
+                &self.merger.storage,
+                repo,
+                None,
+                train,
+                CI_DEFINITION,
+                self.merger.timeouts.read,
+            )
+            .await;
+        match read {
+            Ok(entry) => entry.is_some(),
+            Err(e) => {
+                tracing::warn!(
+                    target: "forge_review",
+                    event = "forge.merge_queue.definition_unread",
+                    error_code = e.code().id(),
+                    request_id = %request_id,
+                    repo_id = repo.get(),
+                    train_sha = train.as_str(),
+                    error = %e,
+                    "could not read .forge-ci.yml at the train; its pipeline job decides"
+                );
+                true
+            }
+        }
     }
 
     /// Why `entry` must run alone (ADR-0030 §4): a fast-forward, a
@@ -767,6 +908,13 @@ impl MergeQueue {
                 if paused {
                     return Ok("paused");
                 }
+                // Plan 18 S1: the documents of the train's tree, before
+                // anything else decides the landing. A train that cannot be
+                // linted does not land.
+                let lint = match self.train_lint_gate(batch, &testing, repo).await? {
+                    train_lint::TrainLintGate::Land(took) => took,
+                    train_lint::TrainLintGate::Ended(outcome) => return Ok(outcome),
+                };
                 // M4 close: the merge result of the auto-merge entries.
                 let judged = self
                     .merge_result(batch, &testing, repo, &claimed.queue.target_branch)
@@ -795,7 +943,7 @@ impl MergeQueue {
                 // No pipeline row at all (no `.forge-ci.yml`): the landing's
                 // decision finds `ci/pipeline` missing if it is required.
                 let run = train_run(id.map(|_| green));
-                self.land(claimed, batch, &testing, repo, run).await
+                self.land(claimed, batch, &testing, repo, run, lint).await
             }
         }
     }
@@ -1249,16 +1397,20 @@ impl MergeQueue {
         testing: &[StoredEntry],
         repo: RepoId,
         run: Option<CheckRun>,
+        lint: Duration,
     ) -> Result<&'static str, ForgeError> {
+        let asked = LandClock::asked();
         let mut lock =
             merges::lock_merges(&self.merger.db, repo, self.merger.timeouts.lock_wait).await?;
+        let clock = LandClock::locked(asked, lint);
         let landed = self
-            .land_locked(&mut lock, claimed, batch, testing, repo, run)
+            .land_locked(&mut lock, claimed, batch, testing, repo, run, clock)
             .await;
         lock.release().await;
         landed
     }
 
+    #[allow(clippy::too_many_arguments)] // the landing's inputs and its clock (log fields)
     async fn land_locked(
         &self,
         lock: &mut MergeLock,
@@ -1267,6 +1419,7 @@ impl MergeQueue {
         testing: &[StoredEntry],
         repo: RepoId,
         run: Option<CheckRun>,
+        clock: LandClock,
     ) -> Result<&'static str, ForgeError> {
         let target = &claimed.queue.target_branch;
         // Review MEDIUM: the emergency stop is read again under the lock.
@@ -1514,7 +1667,7 @@ impl MergeQueue {
                 .with_context("reason", "test_crash_after_cas")
                 .with_context("queue_batch_id", batch.id));
         }
-        self.record_all(lock, batch, &decided, repo).await?;
+        self.record_all(lock, batch, &decided, repo, clock).await?;
         Ok("landed")
     }
 
@@ -1617,20 +1770,37 @@ impl MergeQueue {
     }
 
     /// The normal merge record per entry, in train order (ADR-0030 §6.5),
-    /// then the entries `merged` and the batch `landed`.
+    /// then the entries `merged` and the batch `landed`. Plan 18 S4: what
+    /// the batch changed on the target is listed ONCE (base → train) and
+    /// written into every entry's record — the first one the refresh
+    /// handles carries the merge requests the whole batch cannot interact
+    /// with to the train's tip, the others find them settled there.
     async fn record_all(
         &self,
         lock: &MergeLock,
         batch: &StoredBatch,
         decided: &[(StoredEntry, StoredMerge, Subject)],
         repo: RepoId,
+        clock: LandClock,
     ) -> Result<(), ForgeError> {
+        let landed = match decided.first() {
+            Some((_, attempt, _)) => {
+                let moved = (&attempt.target_branch, &batch.base_sha, &batch.train_sha);
+                self.merger
+                    .landed_paths(lock, repo, moved, &batch.request_id)
+                    .await
+            }
+            None => None,
+        };
         for (entry, attempt, subject) in decided {
             let executing = StoredMerge {
                 state: MergeState::Executing,
                 ..attempt.clone() // clone: the executing view of the same attempt
             };
-            let report = self.merger.record(lock, &executing, subject, &[]).await?;
+            let report = self
+                .merger
+                .record_with(lock, &executing, subject, &[], landed.as_ref())
+                .await?;
             if !db::entry_merged(&self.merger.db, entry.id).await? {
                 // Review MEDIUM: the merge is recorded (the merge request is
                 // merged) but the entry was not `testing` with its attempt —
@@ -1675,6 +1845,15 @@ impl MergeQueue {
             size = decided.len(),
             base_sha = batch.base_sha.as_str(),
             train_sha = batch.train_sha.as_str(),
+            // The train's document lint before the landing (plan 18 S1; 0:
+            // nothing was asked — the gate is off, or a recovery; a skipped
+            // train: what it took to find that out).
+            lint_ms = millis(clock.lint),
+            lock_wait_ms = millis(clock.lock_wait),
+            // Under the merge lock: the decisions, the compare-and-swap,
+            // the records (a recovery: the records that were left).
+            land_ms = millis(clock.locked.elapsed()),
+            git_spawns = forge_git::scoped_git_spawns().saturating_sub(clock.spawns_before),
         );
         Ok(())
     }
@@ -1712,13 +1891,16 @@ impl MergeQueue {
                 )
                 .await;
         };
+        let asked = LandClock::asked();
         let lock = match merges::try_lock_merges(&self.merger.db, repo).await? {
             Some(lock) => lock,
             // A landing still runs (its worker holds the lock): later.
             None => return Ok("waiting"),
         };
+        // A recovery lints nothing: the target already moved to the train.
+        let clock = LandClock::locked(asked, Duration::ZERO);
         let settled = self
-            .recover_locked(&lock, claimed, batch, &entries, repo)
+            .recover_locked(&lock, claimed, batch, &entries, repo, clock)
             .await;
         lock.release().await;
         settled
@@ -1731,6 +1913,7 @@ impl MergeQueue {
         batch: &StoredBatch,
         entries: &[StoredEntry],
         repo: RepoId,
+        clock: LandClock,
     ) -> Result<&'static str, ForgeError> {
         let tip = self.read_tip(repo, &claimed.queue.target_branch).await?;
         let mut attempts = Vec::new();
@@ -1804,7 +1987,7 @@ impl MergeQueue {
             }
             decided.push((entry.clone(), attempt, subject)); // clone: the record needs it
         }
-        self.record_all(lock, batch, &decided, repo).await?;
+        self.record_all(lock, batch, &decided, repo, clock).await?;
         Ok("recovered")
     }
 }

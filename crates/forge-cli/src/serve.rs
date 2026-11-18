@@ -121,8 +121,14 @@ pub fn serve(bind: &str, cfg: &Config) -> Result<String, ForgeError> {
     block_on(async {
         let smart_http = smart_http(storage, &cfg.git_http, cfg.git_pack)?;
         forge_git::version::detect(&smart_http.git).await?;
-        let db = Db::connect(database).await?;
+        // ADR-0036: the business changes stage portal news only when on.
+        let db = Db::connect(database)
+            .await?
+            .with_portal_news(crate::portal::news_policy(cfg)?);
         forge_db::check_schema(&db, &MIGRATOR).await?;
+        // Plan 18 S2: the job runners and the runner long poll of this
+        // process wait on its wake hub (attached before the first clone).
+        let (db, wake_hub) = crate::wake::attach(db, cfg)?;
         // Pushes load their protection snapshot from, and are recorded in,
         // the database (forge-web reads both through forge-core traits).
         let smart_http = smart_http
@@ -138,7 +144,10 @@ pub fn serve(bind: &str, cfg: &Config) -> Result<String, ForgeError> {
                 smart_http.git.clone(),     // clone: Arc handles
                 smart_http.storage.clone(), // clone: the root path
             )
-            .with_browser(smart_http.browse.clone()), // clone: shares the ref cache
+            .with_browser(smart_http.browse.clone()) // clone: shares the ref cache
+            // Plan 18 S4: a landing's record says what it changed
+            // (`review.path_filter` / `review.paths_max`; off: no paths).
+            .with_paths(cfg.review.path_filter_max()),
         );
         // M4 C8 (ADR-0030 §13): the merge queue's worker, next to the merges
         // (its landing writes the target branches under the same lock). M4
@@ -151,11 +160,28 @@ pub fn serve(bind: &str, cfg: &Config) -> Result<String, ForgeError> {
             smart_http.browse.clone(),  // clone: shares the ref cache
             Arc::new(db.clone()),       // clone: the same Db loads projects
         ));
-        let queue_tasks = crate::serve_merge_queue::spawn(Arc::new(forge_review::MergeQueue::new(
+        let mut queue = forge_review::MergeQueue::new(
             forge_review::Merger::clone(&merger),
             format!("serve-{}", forge_core::RequestId::generate()),
             merge_result_risk,
-        )));
+        );
+        // Plan 18 S1 (ADR-0037 (b)): the documents of a train's tree are
+        // linted before it lands. `merge_queue.train_lint_budget_ms = 0`
+        // injects nothing — the gate is off, logged by the spawn below.
+        if let Some(train_lint_budget) = cfg.merge_queue.train_lint_budget() {
+            queue = queue
+                .with_limits(forge_review::QueueLimits {
+                    train_lint_budget,
+                    ..forge_review::QueueLimits::default()
+                })
+                .with_train_lint(Arc::new(forge_checks::train_lint::TrainLint::new(
+                    db.clone(),                 // clone: the pool handle is shared
+                    smart_http.git.clone(),     // clone: Arc handles
+                    smart_http.storage.clone(), // clone: the root path
+                    smart_http.browse.clone(),  // clone: shares the ref cache
+                )));
+        }
+        let queue_tasks = crate::serve_merge_queue::spawn(Arc::new(queue));
         // M4 C10 (plan 04 M-4): the system's revert drafts after a failed
         // target pipeline write a branch: here, next to the browse cache.
         let revert_tasks = crate::serve_reverts::spawn(
@@ -308,6 +334,21 @@ pub fn serve(bind: &str, cfg: &Config) -> Result<String, ForgeError> {
                 )
                 .with_api_config(&cfg.api),
             );
+        // ADR-0036: the portal's widget routes verify with the sign-in.
+        if let Some(portal) = crate::portal::widgets(cfg, oidc.as_ref()) {
+            tracing::info!(
+                portal_client = %cfg.portal.client_id,
+                "forge.serve.portal_widgets_enabled"
+            );
+            state = state.with_portal(portal);
+        } else if cfg.portal.enabled {
+            tracing::warn!(
+                error_code = forge_errors::ErrorCode::ConfigInvalid.id(),
+                config_key = "portal.enabled",
+                reason = "needs_auth_oidc",
+                "forge.serve.portal_widgets_disabled"
+            );
+        }
         match oidc {
             Some(oidc) => {
                 tracing::info!(issuer = oidc.issuer(), "forge.serve.oidc_enabled");
@@ -427,6 +468,7 @@ pub fn serve(bind: &str, cfg: &Config) -> Result<String, ForgeError> {
                 &forge_core::RequestId::generate(),
             );
         }
+        crate::wake::stop(&wake_hub).await;
         db.close().await;
         served?;
         tracing::info!("forge.serve.stopped");
@@ -485,6 +527,8 @@ fn smart_http(
         usize::try_from(limits.max_streams_per_principal).unwrap_or(usize::MAX);
     git.stream_idle_timeout = limits.idle_timeout;
     git.stream_timeout_total = limits.timeout;
+    // A user's streams over their cap wait this long (2026-11-17 F4).
+    git.principal_wait = limits.busy_wait;
     let smart = SmartHttp::new(Git::new(git), storage, GitHttpLimits::from_config(limits));
     // M3 X8: the push checks run this binary's `forge hook pre-receive`.
     // Without a usable path to it, or with a hooks directory forge did not

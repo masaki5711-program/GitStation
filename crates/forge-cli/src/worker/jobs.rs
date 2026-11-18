@@ -1,7 +1,31 @@
 //! The job tasks of `forge worker` (ADR-0016 §7): the job runner (claims
-//! one job at a time for the kinds with a registered handler, every second
-//! while idle, at once again after a job) and the reaper (every 30 s, also
-//! once at startup so leases left by a crashed worker are ended early).
+//! a job for the kinds with a registered handler, at once again after a
+//! job) and the reaper (every 30 s, also once at startup so leases left by
+//! a crashed worker are ended early).
+//!
+//! **Idle** (plan 18 S2): a run that found nothing waits for a wake of the
+//! process's hub — `NOTIFY forge_jobs, <kind>` from the statement that
+//! made a job claimable — or the due time of the next scheduled job, and
+//! looks by itself every `jobs.safety_poll_ms` (10 s) at the latest, every
+//! second while the LISTEN connection is down
+//! (`forge_db::jobs::JobRunner::wait_for_work`). The wake is a hint: the
+//! claim reads the queue. On a `Db` without a hub the run sleeps
+//! [`JOB_POLL_PERIOD`] instead, as before plan 18.
+//!
+//! **Slots** (merge load test 2026-11-17, F2): the runner runs in
+//! `review.worker_job_concurrency` slots (default 4) — one supervised task
+//! each, sharing one `JobRunner`. The claim order is forge-db's priority
+//! (the merge queue's train pipeline, versions and queued merge requests'
+//! checks before a target push's fan-out and the conflict scans). Each
+//! kind has a cap ([`KIND_CAPS`], 1 for a kind not listed), so a slow kind
+//! never takes every slot; and two jobs with the same ordering key never
+//! run at once (forge-db `jobs::ordering_key`): one merge request's
+//! versions (`merge_request.refresh` must not record an older head after a
+//! newer one), checks and scans, one merge request's spec index, one
+//! head's risk and drift runs. The other kinds (provision, schedules,
+//! spec publish, relink) keep cap 1: one at a time, as before. Every run
+//! holds at most a few write-pool connections at a time, hence the bound
+//! of half the write pool.
 //!
 //! Handlers are registered in [`handlers`]: `repository.provision` (step
 //! D4 MR3b, `provision`), `merge_request.refresh` (M3 R1b, `review`),
@@ -22,10 +46,11 @@
 //! end after the abort keeps its job leased (`left_leased`) instead of
 //! being released, so it can never overlap the next attempt.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use forge_db::jobs::{JobHandler, JobRunner, Ran, REAP_BATCH};
+use forge_db::jobs::{JobHandler, JobKind, JobRunner, Ran, REAP_BATCH};
 use forge_db::Db;
 use forge_errors::ForgeError;
 use tokio::sync::watch;
@@ -41,12 +66,47 @@ use super::spec_publish::SpecPublishHandler;
 use super::supervise::Next;
 use super::work_items::RelinkHandler;
 
-/// How often an idle runner looks for a ready job.
+/// How often an idle runner without a wake hub looks for a ready job; also
+/// the base of a failing runner's backoff.
 pub(crate) const JOB_POLL_PERIOD: Duration = Duration::from_secs(1);
 /// How often expired leases are reaped (ADR-0016 §7).
 pub(crate) const REAP_PERIOD: Duration = Duration::from_secs(30);
 /// How long a job in progress may finish after a shutdown request.
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// The most jobs of a kind running at once in one worker (a kind not
+/// listed: 1). The conflict scan is the slow one (seconds of git per run).
+pub(crate) const KIND_CAPS: &[(&str, usize)] = &[
+    (forge_db::review::REFRESH_JOB, 2),
+    (forge_db::review::MERGEABILITY_JOB, 3),
+    (forge_db::review::CONFLICT_SCAN_JOB, 1),
+    (forge_db::pipelines::PIPELINE_CREATE_JOB, 2),
+    (forge_db::checks::risk::RISK_JOB, 2),
+    (forge_db::checks::spec_drift::SPEC_DRIFT_JOB, 2),
+    (forge_db::checks::spec_index::SPEC_INDEX_JOB, 2),
+];
+
+/// The cap of `kind` ([`KIND_CAPS`]).
+pub(crate) fn kind_cap(kind: &JobKind) -> NonZeroUsize {
+    KIND_CAPS
+        .iter()
+        .find(|(k, _)| *k == kind.as_str())
+        .and_then(|(_, cap)| NonZeroUsize::new(*cap))
+        .unwrap_or(NonZeroUsize::MIN)
+}
+
+/// The main job runner: every handler of [`handlers`], each kind under
+/// its cap ([`kind_cap`]). It claims exactly the registered kinds, each in
+/// forge-db's priority tiers (a kind not named there is the default tier).
+pub(crate) fn main_runner(db: &Db, storage: &Storage) -> Result<JobRunner, ForgeError> {
+    let mut runner = JobRunner::new(db.clone(), forge_db::jobs::WorkerId::generate()); // clone: pool handles
+    for handler in handlers(db, storage)? {
+        // Merge load test 2026-11-17 (F2): each kind under its cap.
+        runner.limit_kind(&handler.kind(), kind_cap(&handler.kind()));
+        runner.register(handler)?;
+    }
+    Ok(runner)
+}
 
 /// Every job handler of this build: `repository.provision` (D4 MR3b),
 /// `merge_request.refresh` (M3 R1b: merge request versions),
@@ -90,12 +150,15 @@ pub(crate) fn handlers(db: &Db, storage: &Storage) -> Result<Vec<Arc<dyn JobHand
 }
 
 /// One run of the job runner: one job (or none); a shutdown request gives
-/// the job in progress `grace`, then releases it.
+/// the job in progress `grace`, then releases it. A run that found nothing
+/// waits for work before it returns (module docs), until a stop is
+/// requested.
 pub(crate) async fn run_job(
     jobs: &JobRunner,
     grace: Duration,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<Next, ForgeError> {
+    let mut idle = shutdown.clone(); // clone: the idle wait watches the signal too
     let stop = async move {
         // The watch guard is dropped inside this statement, never held
         // across an await. A closed channel without a request never stops
@@ -116,8 +179,30 @@ pub(crate) async fn run_job(
             | Ran::LeftLeased { .. }
             | Ran::Unrecorded { .. },
         ) => Next::Immediately,
+        None if jobs.waits_on_wake() => {
+            // Stopped or not: the task loop looks at the signal (and
+            // reports a closed channel) before the next run.
+            wait_for_work(jobs, &mut idle).await?;
+            Next::Waited
+        }
         None => Next::AfterPeriod,
     })
+}
+
+/// The idle wait of a runner on the wake hub
+/// (`forge_db::jobs::JobRunner::wait_for_work`). `Ok(false)`: ended early
+/// by a stop request or a closed stop channel — the caller must not look
+/// again without checking it. `Err`: the next due time could not be read
+/// (the caller backs off).
+pub(crate) async fn wait_for_work(
+    jobs: &JobRunner,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<bool, ForgeError> {
+    tokio::select! {
+        waited = jobs.wait_for_work() => waited.map(|()| true),
+        // The watch guard is dropped with this arm, before any await.
+        _ = stop.wait_for(|stop| *stop) => Ok(false),
+    }
 }
 
 /// One run of the reaper (it logs every expired lease itself).
