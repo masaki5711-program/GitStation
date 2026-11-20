@@ -109,17 +109,28 @@ merge request in place (ADR-0024 §1).
   2026-11-11): a stored clean check becomes the merge result — `Git::write_merge_result` (the
   trial merge's tree, parents target tip then head), once per (head, target tip) pair
   (`forge_db::review::merge_result_of` / `record_merge_result`, which also enqueues the merge
-  request pipeline on the result), and `refs/merge-requests/<iid>/merge` pointed at it while the
+  request pipeline on the result — plan 18 S5: only on a new head's first merge result, unless
+  `Mergeability::with_pipeline_on_target_move(true)` (`ci.mr_pipeline_on_target_move`, set by
+  `forge worker`) or the job carries a person's ask (`check_asked`, `"pipeline": true`)), and `refs/merge-requests/<iid>/merge` pointed at it while the
   run's seq is the latest (decided and written under `lock_version_refs`, the merge request's refs lock); a conflict / no target / unrelated / no version deletes the ref
   (`CheckReport::merge_result`, `merge_ref`; logs `forge.review.merge_result_updated` /
   `_removed`). Required checks are resolved against the live target tip
   (`forge_core::MergeCheckRuns::resolve`, `conditions((target, tip), …)`): a `ci/pipeline` run on an
   earlier merge result only is `BlockReason::RequiredCheckStale` (other names: the head's run counts) (`RequiredCheck::stale`), and `blocked()`
-  answers FG-CI-0013 RequiredCheckStale when it is the first reason. `MergeStatus::merge_result_sha`.
+  answers FG-CI-0013 RequiredCheckStale when it is the first reason (plan 18 S5: with context
+  `hint=merge_queue`, `merges::evaluate::HINT_MERGE_QUEUE`, carried to the error body by forge-web).
+  `MergeStatus::merge_result_sha`; plan 18 S5: `MergeStatus::check_target` (the target tip a
+  check's run is as of, `forge_core::MergeCheckRuns::resolved_target`).
   `prune_merge_results` (the worker's mergeability sweep) deletes the merge ref and the rows of closed
   and merged merge requests, keeping a row a pending or running pipeline needs.
   Tests in `tests/approvals_git.rs` (`a_required_check_of_an_older_merge_result_is_stale_and_blocks_the_merge`
-  and seven more).
+  and seven more; plan 18 S5: `a_target_move_creates_no_merge_request_pipeline`,
+  `a_new_head_creates_one`, `ci_mr_pipeline_on_target_move_restores_the_old_behavior`,
+  `direct_merge_on_a_stale_pipeline_hints_the_queue`,
+  `a_pipeline_of_another_head_never_satisfies_ci_pipeline`,
+  `an_asked_check_enqueues_the_pipeline_on_the_current_target_once`; `tests/queue_paths/mod.rs`:
+  `an_asked_check_of_a_carried_mr_writes_its_merge_result_and_one_pipeline`,
+  `with_the_key_at_default_the_train_pipeline_gates_a_queued_landing`).
 
 - M3 X6 (conflict prediction, plan 04 C-2, ADR-0024 Amendment X6; `src/conflicts.rs`):
   `scan(&Db, &ConflictPredictor, ConflictScanRequest, &RequestId) -> ScanReport`, the body of the
@@ -266,8 +277,37 @@ Tests: `tests/merge_queue_git.rs` (`a_full_project_queues_and_lands_…`,
 `every_stop_class_keeps_…`, `a_warning_does_not_stop_auto_merge`,
 `the_emergency_stop_pauses_auto_merge_and_its_queue_entries`, …).
 
+**Woken, not polling (plan 18 S3, ADR-0037 (a) and its S3 addendum)**:
+`merges/queue/worker/turn.rs` — `MergeQueue::turns(workers)` gives the
+`QueueTurn`s `forge serve` runs (`merge_queue.workers`, lease owner
+`<worker>-<n>`): `QueueTurn::tick` claims one due queue, steps it and
+releases it; `QueueTurn::idle` waits for `forge_merge_queue` (sent by
+forge-db in the transaction of an enqueue, a dequeue, a resume, a train
+pipeline that ended, a create job that left no pipeline), the next due time
+(`merge_queue::next_due`) or `QueueLimits::idle`
+(`merge_queue.safety_poll_ms`); a waiting queue is looked at again after
+`QueueLimits::poll` (`merge_queue.waiting_safety_poll_ms`), a step that
+could not run after at most 10 s (`retry`). One queue is stepped by one turn
+at a time — the claim's lease, not the wake. A queue released due now is
+announced on `forge_merge_queue` by the release's statement, so another
+turn (of this or another process) in a whole wait claims it.
+`MergeQueue::wake(queue_id)`
+is the in-process nudge the `Review` commands send after their commit. A
+queue found by a whole safety-net wait after being claimable that long is
+`FG-DB-0024` (`channel=forge_merge_queue`). `merges/auto/watch.rs` —
+`AutoMerger::watch(safety)` gives the `AutoMergeWatch`: `wait` ends on
+`forge_events_sequenced` (`decide_events`: only the merge requests the
+events after the cursor name, 10 reads of 200 per wake and at once again
+while more wait; no cursor before the first successful sweep), on
+`forge_auto_merge` (`decide_named`, in slices of `NAMED_MAX`) or
+for the sweep of everything each `auto_merge.safety_poll_ms` (`sweep`); at
+most `DECIDE_AT_ONCE` (4) merge requests are decided at once. Without a
+live listener both fall back to their poll of before plan 18 (2 s / the 5 s
+`tick`). Tests: `tests/queue_wake/` (a module of `tests/merge_queue_git.rs`).
+
 **Runbooks**: `secret-removal` (R1b), `merge-execution` (R4), `codeowners` and
-`merge-blocked` (R5), `auto-merge` (M4 C9).
+`merge-blocked` (R5), `auto-merge` (M4 C9), `merge-queue` (the queue; its
+"起床と安全網" for plan 18 S3).
 
 **Tests**: `tests/commands.rs` (the full flow through proofs, a role removed or a
 Maintainer demoted after the proof, missing branches, bad input and mismatched

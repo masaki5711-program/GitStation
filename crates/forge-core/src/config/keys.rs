@@ -247,6 +247,21 @@ pub const KEYS: &[Key] = &[
     number("review.paths_max", "FORGE_REVIEW_PATHS_MAX"),
     // Plan 18 S2 (ADR-0037 (a)): the idle job runner's safety-net period.
     number("jobs.safety_poll_ms", "FORGE_JOBS_SAFETY_POLL_MS"),
+    // Plan 18 S3 (ADR-0037 (a)): how the merge queue's turns and the
+    // auto-merge worker wait when no notification wakes them.
+    number(
+        "merge_queue.safety_poll_ms",
+        "FORGE_MERGE_QUEUE_SAFETY_POLL_MS",
+    ),
+    number(
+        "merge_queue.waiting_safety_poll_ms",
+        "FORGE_MERGE_QUEUE_WAITING_SAFETY_POLL_MS",
+    ),
+    number("merge_queue.workers", "FORGE_MERGE_QUEUE_WORKERS"),
+    number(
+        "auto_merge.safety_poll_ms",
+        "FORGE_AUTO_MERGE_SAFETY_POLL_MS",
+    ),
     // Plan 18 S1 (ADR-0037 (b)): the train lint's budget (0: off).
     number(
         "merge_queue.train_lint_budget_ms",
@@ -356,6 +371,11 @@ pub const KEYS: &[Key] = &[
     // Plan 17 P17-1: the GPU runner's projects and per-project limit.
     text("ci.gpu_eval_projects", "FORGE_CI_GPU_EVAL_PROJECTS"),
     number("ci.gpu_eval_max_running", "FORGE_CI_GPU_EVAL_MAX_RUNNING"),
+    // Plan 18 S5: the merge request pipeline on a target move (default off).
+    boolean(
+        "ci.mr_pipeline_on_target_move",
+        "FORGE_CI_MR_PIPELINE_ON_TARGET_MOVE",
+    ),
     // ADR-0036: the PFS portal's home widgets and news.
     boolean("portal.enabled", "FORGE_PORTAL_ENABLED"),
     text("portal.registry_url", "FORGE_PORTAL_REGISTRY_URL"),

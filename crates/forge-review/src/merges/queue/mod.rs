@@ -33,11 +33,25 @@ use crate::{
     account, caller, change_context, loaded, locked, require, shape_mismatch, Review, ReviewRequest,
 };
 
+mod early;
 mod worker;
 
 pub use worker::{
-    AfterFence, MergeQueue, QueueLimits, TickReport, MERGE_RESULT_BUDGET, MERGE_RESULT_MAX_FAILURES,
+    AfterFence, MergeQueue, QueueLimits, QueueTurn, Roused, TickReport, MERGE_RESULT_BUDGET,
+    MERGE_RESULT_MAX_FAILURES,
 };
+
+/// Wake the queue turns of THIS process for queue `queue_id` (plan 18 S3,
+/// ADR-0037 (a)): the change that made it actionable is committed. The
+/// transaction already sent `forge_merge_queue` to every process; this is
+/// the in-process path that does not wait for the listener's connection.
+/// A hint only: the turn that wakes claims and reads the tables. Nothing
+/// without a hub (a one-shot command).
+pub(crate) fn wake_queue(db: &forge_db::Db, queue_id: i64) {
+    if let Some(hub) = db.wake() {
+        hub.nudge(forge_db::wake::Channel::MergeQueue, &queue_id.to_string());
+    }
+}
 
 /// The runs a queued merge is decided on: `ci/pipeline` (the name forge
 /// reports on merge results) from the train — `None` is "no run" — and
@@ -367,9 +381,8 @@ impl Review {
         let (project, Some(iid)) = *proof.id() else {
             return Err(shape_mismatch("merge_queue_enqueue"));
         };
-        let settings = super::conditions::settings_of(
-            &forge_db::review::merge_settings(&self.db, project).await?,
-        );
+        let stored_settings = forge_db::review::merge_settings(&self.db, project).await?;
+        let settings = super::conditions::settings_of(&stored_settings);
         let method = ask.method.unwrap_or_else(|| settings.default_method());
         settings.check(method)?;
         let user = caller(proof)?;
@@ -384,6 +397,21 @@ impl Review {
                     .with_context("merge_request_id", current.id.get()),
             );
         }
+        // Load test 2026-11-19: what the database alone refuses is answered
+        // before any git call (`early.rs`), with the full path's error —
+        // after the checks the full path makes first without git (the
+        // repository is ready, the review git is configured).
+        crate::ready(project, repo)?;
+        self.review_git()?;
+        if let Some(refused) = self
+            .refused_without_git(&current, &ask.sha, method, &stored_settings)
+            .await?
+        {
+            return Err(refused.with_context("merge_request_id", current.id.get()));
+        }
+        // The tips through the browse API's ref list (cached until a ref
+        // write is announced, `forge_refs`): sequential, so the second
+        // name is answered by the list the first one read.
         let mut tips = Vec::with_capacity(2);
         for (which, name) in [
             ("source_branch", &current.source_branch),
@@ -489,6 +517,7 @@ impl Review {
             head_sha = entry.head_sha.as_str(),
             method = entry.method.as_str(),
         );
+        wake_queue(&self.db, entry.queue_id);
         Ok(entry)
     }
 
@@ -625,6 +654,7 @@ impl Review {
             method = entry.method.as_str(),
             by = "auto_merge",
         );
+        wake_queue(&self.db, entry.queue_id);
         Ok(entry)
     }
 
@@ -659,6 +689,7 @@ impl Review {
             entry_id = entry.id,
             queue_id = entry.queue_id,
         );
+        wake_queue(&self.db, entry.queue_id);
         Ok(entry)
     }
 
@@ -703,6 +734,10 @@ impl Review {
             target = target.as_str(),
             changed = outcome == PauseOutcome::Changed,
         );
+        // A resumed queue has work again; a pause makes nothing actionable.
+        if !paused && outcome == PauseOutcome::Changed {
+            wake_queue(&self.db, queue.id);
+        }
         Ok((outcome, queue))
     }
 
