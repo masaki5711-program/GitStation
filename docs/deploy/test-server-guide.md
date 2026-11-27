@@ -219,6 +219,7 @@ psql -d forge -f 03-database-objects.sql
 | `<SECRETS_DIR>/audit-seal-keys` | 1 行 1 鍵 `<key_id> <16進>`。key_id は 1〜32767、鍵は 32〜64 バイト | `audit.seal_keys_file`（**worker に必須**） | `crates/forge-core/src/config/audit.rs` |
 | `<SECRETS_DIR>/web-session-keys` | `cursor-keys` と同じ形式（kid 1〜65535、32 バイト） | `web.session_key_file`（OIDC を使うなら**必須**） | `crates/forge-core/src/web_keys.rs` |
 | `<SECRETS_DIR>/oidc-client-secret` | Keycloak のクライアントの秘密（1 行） | `auth.oidc.client_secret_file` | `crates/forge-core/src/config/auth.rs` |
+| `<SECRETS_DIR>/act-as-hmac-keys` | 1 行 1 鍵 `<kid>:<32 バイトの base64> active`（`active` はちょうど 1 つ）。runbook `act-as` の「鍵の入れ替え」 | `auth.act_as_hmac_keys_file`（Kanflow の「本人として」の操作を使うなら**必須**。無いと FG-AUTH-0003 `act_as_not_configured`） | `crates/forge-core/src/act_as.rs` |
 
 鍵の生成例（**提案**。形式はここの出典どおり）:
 
@@ -227,6 +228,7 @@ umask 077
 printf '1 %s\n' "$(openssl rand -hex 32)" > <SECRETS_DIR>/cursor-keys
 printf '1 %s\n' "$(openssl rand -hex 32)" > <SECRETS_DIR>/audit-seal-keys
 printf '1 %s\n' "$(openssl rand -hex 32)" > <SECRETS_DIR>/web-session-keys
+printf '1:%s active\n' "$(openssl rand -base64 32)" > <SECRETS_DIR>/act-as-hmac-keys
 ```
 
 - 監査の封印の鍵は「足すだけ・消さない」（古い鍵は古い封印の検証に要る）(出典: `crates/forge-core/src/config/audit.rs`)。
@@ -266,6 +268,9 @@ seal_keys_file = "<SECRETS_DIR>/audit-seal-keys" # worker に必須
 [web]
 base_url = "https://<TEST_SERVER_HOST>"          # serve に必須。パス・クエリ・ユーザー情報なし
 session_key_file = "<SECRETS_DIR>/web-session-keys"
+
+[auth]
+act_as_hmac_keys_file = "<SECRETS_DIR>/act-as-hmac-keys"  # 代理実行 (Kanflow の「本人として」) を使うなら必須
 
 # --- Keycloak を使うときだけ。ひとまとまり (全部なし or 必須が全部) ---
 [auth.oidc]

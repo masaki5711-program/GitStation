@@ -72,6 +72,12 @@ timeout_ms = 3600000
 base_url = "https://gitstation.example.internal"
 session_key_file = "/etc/forge/secrets/web-session-keys"
 
+[auth]
+# Acting for a person (Forge-Act-As, ADR-0025, runbook act-as); without it
+# every act-as call is refused with FG-AUTH-0003 reason=act_as_not_configured.
+# Format: `<kid>:<base64 of 32 bytes> active`.
+act_as_hmac_keys_file = "/etc/forge/secrets/act-as-hmac-keys"
+
 [auth.oidc]
 # PFS Keycloak (the company IdP). PLACEHOLDER realm URL: it must equal the
 # discovery document's `issuer` character for character.

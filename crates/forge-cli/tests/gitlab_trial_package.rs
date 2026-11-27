@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use forge_core::config::{self, Config, Env};
 
+/// The act-as key file format (`<kid>:<base64 of 32 bytes> active`); synthetic.
+const ACT_AS_KEY_LINE: &str = "1:P8GafluNTG+AkaKzxNXm9wgZKjtMXW5/gJGis8TV5vc= active\n";
 const KEY_LINE: &str = "1 3f1c9a7e5b2d4c6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7\n";
 const SECRETS: &str = "/run/forge/secrets/";
 
@@ -67,6 +69,8 @@ impl Installed {
         for name in secret_names(&toml) {
             let text = if name.ends_with(".pw") || name == "oidc-client-secret" {
                 "synthetic\n"
+            } else if name == "act-as-hmac-keys" {
+                ACT_AS_KEY_LINE
             } else {
                 KEY_LINE
             };
@@ -111,6 +115,14 @@ fn the_trial_configuration_loads_for_serve_worker_and_migrate() {
     let oidc = serve.auth.oidc.as_ref().expect("auth.oidc configured");
     assert!(oidc.allow_insecure_issuer);
     assert!(serve.web.session_keys().expect("session keys").is_some());
+    // Acting for a person (the Kanflow integration): without the key every
+    // Forge-Act-As call is FG-AUTH-0003 act_as_not_configured.
+    let act_as = serve
+        .auth
+        .act_as_keys()
+        .expect("act-as keys parse")
+        .expect("auth.act_as_hmac_keys_file configured");
+    assert_eq!(act_as.active_kid().expect("one active key"), 1);
     serve
         .database
         .reject_privileged_logins()

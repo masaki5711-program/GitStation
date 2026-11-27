@@ -55,6 +55,13 @@ seal_keys_file = "/run/forge/secrets/audit-seal-keys"
 allow_insecure_http = true
 session_key_file = "/run/forge/secrets/web-session-keys"
 
+[auth]
+# Acting for a person (Forge-Act-As, ADR-0025; runbook act-as): the keyed
+# MAC of the act-as assertions. Without it every act-as call is refused
+# with FG-AUTH-0003 reason=act_as_not_configured (the Kanflow integration's
+# "as the person" search). Format `<kid>:<base64 of 32 bytes> active`.
+act_as_hmac_keys_file = "/run/forge/secrets/act-as-hmac-keys"
+
 [auth.oidc]
 # The PFS Keycloak, realm iotpf (issuer comes from OIDC_ISSUER). The trial
 # Keycloak is plain http on a LAN address: allowed for the trial only.

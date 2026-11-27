@@ -79,6 +79,11 @@ impl Installed {
         ] {
             write_secret(&at(&format!("/etc/forge/secrets/{name}")), KEY_LINE);
         }
+        // `<kid>:<base64 of 32 bytes> active` (synthetic).
+        write_secret(
+            &at("/etc/forge/secrets/act-as-hmac-keys"),
+            "1:P8GafluNTG+AkaKzxNXm9wgZKjtMXW5/gJGis8TV5vc= active\n",
+        );
         write_secret(&at("/etc/forge/secrets/backup.key"), BACKUP_KEY);
         write_secret(
             &at("/etc/forge/secrets-privileged/db-migrate.pw"),
