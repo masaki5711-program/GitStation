@@ -361,7 +361,7 @@ async fn a_retarget_resets_to_unchecked_and_enqueues_a_check() {
     t.drop_now().await;
 }
 
-fn pushed(name: &str, kind: PushUpdateKind) -> PushedRef {
+pub(super) fn pushed(name: &str, kind: PushUpdateKind) -> PushedRef {
     let (old, new) = match kind {
         PushUpdateKind::Create => (oid('0'), oid('b')),
         PushUpdateKind::Delete => (oid('a'), oid('0')),
@@ -378,7 +378,7 @@ fn pushed(name: &str, kind: PushUpdateKind) -> PushedRef {
     }
 }
 
-async fn push(t: &FreshDb, user: UserId, request: &str, push: &PushRecord) {
+pub(super) async fn push(t: &FreshDb, user: UserId, request: &str, push: &PushRecord) {
     let who = Pusher {
         request_id: RequestId::parse(request).expect("request id"),
         user,

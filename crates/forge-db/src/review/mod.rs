@@ -109,7 +109,7 @@ pub use prepare::{
     prepare_job, prepared_version, unanswered_dead_prepares, UnansweredPrepare, BACKSTOP_DELAY,
     PREPARED, PREPARE_JOB, PREPARE_TIMEOUT,
 };
-pub use refresh::{MergeRequestRefresh, REFRESH_SUBSCRIBER};
+pub use refresh::{MergeRequestRefresh, AUTO_MERGE_WAITS_ON_MERGEABILITY, REFRESH_SUBSCRIBER};
 pub use settings::{
     merge_settings, put_merge_settings_mr_decided, restore_expired_codeowners,
     toggle_codeowners_mr_decided, CodeownersChange, CodeownersEnforcement, RestoreReport,

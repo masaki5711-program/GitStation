@@ -2,8 +2,9 @@
 //!
 //! `review.mergeability_fanout_max` (default 50, at least 1, at most 500):
 //! one push to a target branch enqueues the mergeability check for at most
-//! this many open merge requests targeting it (the most recently updated
-//! first). The others are marked `unchecked` (their merge stays blocked on
+//! this many open merge requests targeting it (those auto-merge waits on
+//! the oldest first, then the most recently updated; ADR-0037 Amendment
+//! 2026-11-28). The others are marked `unchecked` (their merge stays blocked on
 //! `mergeability_unknown`, never "mergeable") and the overflow is logged
 //! once (`forge.review.mergeability_deferred`); their next push, retarget
 //! or reopen checks them again. 500 matches the version job's own fan-out
