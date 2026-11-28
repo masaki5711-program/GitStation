@@ -198,3 +198,28 @@ async fn a_train_built_on_a_front_that_failed_meanwhile_is_refused() {
     assert_eq!(ids.last(), Some(&next));
     w.t.drop_now().await;
 }
+
+/// Review MEDIUM: a queue paused while the front landed refuses the train
+/// built behind it (it stays queued; the next build after the pause is on
+/// the target).
+#[tokio::test]
+async fn a_train_built_on_a_landed_front_of_a_paused_queue_is_refused() {
+    let w = world().await;
+    let (queue, front, next) = front_and_next(&w).await;
+    assert!(begin_landing(&w.t.db, front).await.expect("landing"));
+    batch_landed_chain(&w.t.db, front).await.expect("landed");
+    w.t.exec_superuser(&format!(
+        "UPDATE forge.merge_queues SET paused = true WHERE id = {queue}"
+    ))
+    .await;
+    let refused = create_batch(
+        &w.t.db,
+        &new_batch(queue, &w, next, oid('c'), oid('d'), Some(front), 2),
+    )
+    .await
+    .expect("create");
+    assert_eq!(refused, None);
+    assert!(live_batches(&w.t.db, queue).await.expect("live").is_empty());
+    db_entry(&w, next).await; // still queued
+    w.t.drop_now().await;
+}

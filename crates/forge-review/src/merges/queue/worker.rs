@@ -1874,25 +1874,8 @@ impl MergeQueue {
             )
             .await;
         if let Err(e) = deleted {
-            // Plan 18 S9 overlap: the next train (built while this one
-            // landed) moved it — it is that live batch's ref now. A ref at
-            // a train no live batch owns is still the sweep's (WARN below).
-            if let Ok(Some(now)) = self.read_tip(repo, &gone[0].name).await {
-                let owned = db::live_batches(&self.merger.db, batch.queue_id)
-                    .await
-                    .is_ok_and(|live| live.iter().any(|b| b.train_sha == now));
-                if &now != at && owned {
-                    tracing::debug!(
-                        target: "forge_review",
-                        event = "forge.merge_queue.train_ref_moved_on",
-                        request_id = %batch.request_id,
-                        queue_id = batch.queue_id,
-                        batch_id = batch.id,
-                        train_sha = at.as_str(),
-                        now_sha = now.as_str(),
-                    );
-                    return;
-                }
+            if self.train_moved_on(repo, batch, &gone[0].name, at).await {
+                return;
             }
             // Already gone: nothing to do; any other failure is the sweep's.
             tracing::warn!(
@@ -1905,6 +1888,79 @@ impl MergeQueue {
                 train_sha = at.as_str(),
                 "the train ref was not deleted (the maintenance sweep deletes a stale one)"
             );
+        }
+    }
+
+    /// Plan 18 S9 overlap: whether the train ref `name`, not deleted at
+    /// `at`, was moved on by the next train — built on `at` while `batch`
+    /// landed (`at` is an ancestor of where it points now). Such a ref is
+    /// that train's (its batch may still be about to commit), so it is
+    /// logged at debug, not as kept. `false`: still at `at`, gone, at a
+    /// train not built on `at` (the sweep's, WARN), or not readable — the
+    /// read's failure is logged with its code and the WARN follows.
+    async fn train_moved_on(
+        &self,
+        repo: RepoId,
+        batch: &StoredBatch,
+        name: &RefName,
+        at: &ObjectId,
+    ) -> bool {
+        let now = match self.read_tip(repo, name).await {
+            Ok(Some(now)) if &now != at => now,
+            Ok(_) => return false,
+            Err(e) => {
+                tracing::warn!(
+                    target: "forge_review",
+                    event = "forge.merge_queue.train_ref_unread",
+                    error_code = e.code().id(),
+                    request_id = %batch.request_id,
+                    queue_id = batch.queue_id,
+                    batch_id = batch.id,
+                    train_sha = at.as_str(),
+                    "the train ref could not be read after its deletion was refused"
+                );
+                return false;
+            }
+        };
+        let built_on = self
+            .merger
+            .git
+            .is_ancestor(
+                &self.merger.storage,
+                repo,
+                at,
+                &now,
+                self.merger.timeouts.read,
+            )
+            .await;
+        match built_on {
+            Ok(true) => {
+                tracing::debug!(
+                    target: "forge_review",
+                    event = "forge.merge_queue.train_ref_moved_on",
+                    request_id = %batch.request_id,
+                    queue_id = batch.queue_id,
+                    batch_id = batch.id,
+                    train_sha = at.as_str(),
+                    now_sha = now.as_str(),
+                );
+                true
+            }
+            Ok(false) => false,
+            Err(e) => {
+                tracing::warn!(
+                    target: "forge_review",
+                    event = "forge.merge_queue.train_ref_unread",
+                    error_code = e.code().id(),
+                    request_id = %batch.request_id,
+                    queue_id = batch.queue_id,
+                    batch_id = batch.id,
+                    train_sha = at.as_str(),
+                    now_sha = now.as_str(),
+                    "whether the train ref was moved on by the next train is not known"
+                );
+                false
+            }
         }
     }
 

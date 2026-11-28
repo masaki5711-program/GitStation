@@ -959,8 +959,10 @@ pub async fn create_batch(db: &Db, new: &NewBatch) -> Result<Option<i64>, ForgeE
         if !crate::projects::key_share_first(&mut tx, new.project, QUERY).await? {
             return Ok(None);
         }
-        let _locked: i64 =
-            sqlx::query_scalar("SELECT id FROM forge.merge_queues WHERE id = $1 FOR UPDATE")
+        // The pause under the same lock (review MEDIUM: the overlap arm
+        // below refuses a paused queue).
+        let paused: bool =
+            sqlx::query_scalar("SELECT paused FROM forge.merge_queues WHERE id = $1 FOR UPDATE")
                 .bind(new.queue)
                 .fetch_one(&mut *tx)
                 .await
@@ -1000,7 +1002,11 @@ pub async fn create_batch(db: &Db, new: &NewBatch) -> Result<Option<i64>, ForgeE
             // two), so the target was moved to exactly its train — the new
             // batch is the front, on that train. A parent that ended any
             // other way (failed, abandoned) refuses it: its entries went
-            // back in order and the worker builds again on the target.
+            // back in order and the worker builds again on the target. A
+            // queue paused meanwhile refuses it too (the next build after
+            // the pause is on the target). The auto-merge emergency stop is
+            // per entry and is the landing's (`land_locked`), not this one's.
+            (Some(_), None) if paused => false,
             (Some(parent), None) => {
                 let landed: Option<String> = sqlx::query_scalar(
                     "SELECT train_sha FROM forge.merge_queue_batches \
