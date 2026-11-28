@@ -933,7 +933,10 @@ pub struct NewBatch {
 /// queue must have no live batch (depth 1, ADR-0030); with one (plan 18
 /// S9) the parent must be the queue's deepest live batch, its train must
 /// be `new.base`, and fewer than `new.max_depth` batches may be live — the
-/// new batch is one deeper. `None`: that does not hold any more, or a
+/// new batch is one deeper. A parent that is no longer live is accepted
+/// only when it `landed` on `new.base` and the queue has no live batch
+/// (the overlap of a document landing, ADR-0037 Amendment 2026-11-29 b):
+/// the new batch is the front. `None`: that does not hold any more, or a
 /// member is no longer `queued` (dequeued meanwhile), or the project is
 /// gone — nothing written, the worker builds again.
 pub async fn create_batch(db: &Db, new: &NewBatch) -> Result<Option<i64>, ForgeError> {
@@ -991,7 +994,26 @@ pub async fn create_batch(db: &Db, new: &NewBatch) -> Result<Option<i64>, ForgeE
                     && train == new.base.as_str()
                     && live.len() < new.max_depth.min(MAX_SPECULATION)
             }
-            (None, Some(_)) | (Some(_), None) => false,
+            // Plan 18 S9 overlap (ADR-0037 Amendment 2026-11-29 b): a train
+            // built behind a document front while it landed. The front
+            // landed before this commit (the queue's row above orders the
+            // two), so the target was moved to exactly its train — the new
+            // batch is the front, on that train. A parent that ended any
+            // other way (failed, abandoned) refuses it: its entries went
+            // back in order and the worker builds again on the target.
+            (Some(parent), None) => {
+                let landed: Option<String> = sqlx::query_scalar(
+                    "SELECT train_sha FROM forge.merge_queue_batches \
+                     WHERE id = $1 AND queue_id = $2 AND state = 'landed'",
+                )
+                .bind(parent)
+                .bind(new.queue)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| query_error(QUERY, e))?;
+                landed.as_deref() == Some(new.base.as_str()) && new.max_depth > 1
+            }
+            (None, Some(_)) => false,
         };
         if !fits {
             return Ok(None);
@@ -1490,3 +1512,8 @@ mod speculation_tests;
 #[cfg(test)]
 #[path = "lock_order_tests.rs"]
 mod lock_order_tests;
+// Plan 18 S9 overlap (ADR-0037 Amendment 2026-11-29 b): a batch built on a
+// front that landed or ended meanwhile.
+#[cfg(test)]
+#[path = "overlap_tests.rs"]
+mod overlap_tests;

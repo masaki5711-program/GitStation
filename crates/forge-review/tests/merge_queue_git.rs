@@ -21,6 +21,9 @@ mod queue_wake;
 mod queue_doc_fast;
 // Plan 18 S9 (ADR-0037 (d) 4): speculative trains.
 mod queue_speculation;
+// Plan 18 S9 overlap (ADR-0037 Amendment 2026-11-29 b): a document front's
+// landing and the next train's build at once.
+mod queue_overlap;
 // Plan 18 S10 (ADR-0037 (d) 5): the landing without a process per member.
 mod queue_batched;
 

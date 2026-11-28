@@ -27,18 +27,18 @@ use crate::review::{open_mr_decided, NewMergeRequest, StoredMergeRequest};
 use crate::test_support::*;
 use crate::users::{self, NewUser};
 
-fn oid(c: char) -> ObjectId {
+pub(super) fn oid(c: char) -> ObjectId {
     ObjectId::parse(&c.to_string().repeat(40)).expect("oid")
 }
 
-struct World {
-    t: FreshDb,
-    alice: forge_core::UserId,
-    web: CreatedProject,
-    mr: StoredMergeRequest,
+pub(super) struct World {
+    pub(super) t: FreshDb,
+    pub(super) alice: forge_core::UserId,
+    pub(super) web: CreatedProject,
+    pub(super) mr: StoredMergeRequest,
 }
 
-async fn world() -> World {
+pub(super) async fn world() -> World {
     let t = FreshDb::migrated().await;
     let system = ChangeContext::new(Actor::System, RequestId::parse("req-lo").expect("id"));
     let alice = users::create(

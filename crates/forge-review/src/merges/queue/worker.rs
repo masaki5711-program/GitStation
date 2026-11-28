@@ -44,6 +44,12 @@
 //! ref points at the deepest live train (the others are its ancestors).
 //! D = 1 (the default) never builds behind a live batch: ADR-0030's queue.
 //!
+//! Plan 18 S9 overlap (ADR-0037 Amendment 2026-11-29 b): a document front
+//! never waits (its verdict is in process), so at D > 1 the step that
+//! polls — and lands — it builds the next train on its train at the same
+//! time (`MergeQueue::poll_front`); a build that commits after the front
+//! landed is the new front, one whose front ended otherwise is refused.
+//!
 //! M4 close: before a green batch that holds an auto-merge entry lands,
 //! `forge/risk`'s rules judge the merge result — the diff from the batch's
 //! base to each step of the train (the combined tree the target will
@@ -177,6 +183,23 @@ impl Default for QueueLimits {
             doc_batch_max: DEFAULT_DOC_BATCH,
             ci_batch_max: DEFAULT_CI_BATCH,
             speculation_depth: DEFAULT_SPECULATION,
+        }
+    }
+}
+
+/// What [`MergeQueue::build_train`] did: the step's report, and (a
+/// document batch built on the target) the request id its same-step
+/// verdict is logged under.
+struct Built {
+    report: TickReport,
+    same_tick: Option<RequestId>,
+}
+
+impl From<TickReport> for Built {
+    fn from(report: TickReport) -> Self {
+        Self {
+            report,
+            same_tick: None,
         }
     }
 }
@@ -462,7 +485,7 @@ impl MergeQueue {
             return self.build(claimed, None).await;
         };
         let outcome = match batch.state {
-            BatchState::Testing => self.poll(claimed, batch).await?,
+            BatchState::Testing => self.poll_front(claimed, batch, &live).await?,
             BatchState::Landing => self.recover(claimed, batch).await?,
             BatchState::Landed | BatchState::Failed | BatchState::Abandoned => "idle",
         };
@@ -548,6 +571,69 @@ impl MergeQueue {
         })
     }
 
+    /// Plan 18 S9 overlap (ADR-0037 Amendment 2026-11-29 b): the poll of
+    /// the `front` of the chain `live`. A document front (no pipeline: its
+    /// verdict is in process, so this poll lands it) with room behind the
+    /// chain (`speculation_depth` > 1, not paused) has the next train built
+    /// on the deepest live train at the same time, instead of after the
+    /// landing. That build is the speculative one ([`Self::build`] with a
+    /// parent: no entry is removed for a step on it), and `create_batch`
+    /// keeps it only if, when it commits, its parent is still the deepest
+    /// live batch (then a front that ends without landing ends it,
+    /// `predecessor_failed`) or landed on its base (it is the front); a
+    /// parent that ended any other way refuses it — its entries stay
+    /// queued, in order. A failed build is logged with its code (the next
+    /// step builds again); the poll's outcome is the step's.
+    async fn poll_front(
+        &self,
+        claimed: &Claimed,
+        front: &StoredBatch,
+        live: &[StoredBatch],
+    ) -> Result<&'static str, ForgeError> {
+        let deepest = match live.last() {
+            Some(deepest) if self.overlaps(claimed, front, live).await? => deepest,
+            _ => return self.poll(claimed, front).await,
+        };
+        // Its own spawn count: the landing's `git_spawns` stays its own.
+        let behind = forge_git::counting_spawns(self.build_train(claimed, Some(deepest)));
+        let (polled, built) = tokio::join!(self.poll(claimed, front), behind);
+        if let Err(e) = built {
+            telemetry::log_failure(
+                &e.with_context("operation", "merge_queue_overlap_build")
+                    .with_context("queue_id", claimed.queue.id)
+                    .with_context("queue_batch_id", front.id),
+                &front.request_id,
+            );
+        }
+        polled
+    }
+
+    /// Whether [`Self::poll_front`] builds behind `front` while it is
+    /// polled: depth > 1, `front` is the testing front of `live` with room
+    /// behind the chain, and its train has no pipeline (a document batch).
+    async fn overlaps(
+        &self,
+        claimed: &Claimed,
+        front: &StoredBatch,
+        live: &[StoredBatch],
+    ) -> Result<bool, ForgeError> {
+        if self.limits.speculation_depth <= 1
+            || front.state != BatchState::Testing
+            || live.first().map(|b| b.id) != Some(front.id)
+            || !builds_behind(
+                live.len(),
+                self.limits.speculation_depth,
+                true,
+                claimed.queue.paused,
+            )
+        {
+            return Ok(false);
+        }
+        let verdict =
+            db::train_pipeline(&self.merger.db, front.project_id, &front.train_sha).await?;
+        Ok(verdict == TrainPipeline::None)
+    }
+
     /// The repository of the queue's project (through an entry's merge
     /// request); `None`: the project is gone.
     async fn repo_of(&self, entry: &StoredEntry) -> Result<Option<RepoId>, ForgeError> {
@@ -596,12 +682,66 @@ impl MergeQueue {
     /// Build a batch on the target's tip (`on` is `None`: the queue has no
     /// live batch), or — plan 18 S9 — on the train of `on`, the deepest
     /// live batch (one deeper; no same-tick verdict: only the front is
-    /// decided).
+    /// decided). A document batch on the target goes on to its verdict in
+    /// this step ([`Self::build_train`], then [`Self::poll_front`]).
     async fn build(
         &self,
         claimed: &Claimed,
         on: Option<&StoredBatch>,
     ) -> Result<TickReport, ForgeError> {
+        let built = self.build_train(claimed, on).await?;
+        let Some(request_id) = built.same_tick else {
+            return Ok(built.report);
+        };
+        let queue = &claimed.queue;
+        let report = |outcome, batch_id| TickReport {
+            queue_id: queue.id,
+            outcome,
+            batch_id,
+        };
+        let Some(batch) = built.report.batch_id else {
+            return Ok(built.report);
+        };
+        // Plan 18 S7 (ADR-0037 (b) 6): no pipeline to wait for — the
+        // verdict is in process, so this tick goes on to it (the testing
+        // step: entries and target read again, the lint, the merge result,
+        // the landing). The build is reported (`batch_built`) whatever
+        // follows: a failure of this testing step is logged here with its
+        // code and the batch's request id, and the tick answers `retry` —
+        // the batch stays `testing` (or `landing`, after the swap) and the
+        // queue is looked at again within [`RETRY`], as after a failed step.
+        let Some(stored) = db::batch(&self.merger.db, batch).await? else {
+            return Ok(report("built", Some(batch)));
+        };
+        // Plan 18 S9 overlap: at depth > 1 the next train is built while
+        // this one lands.
+        match self
+            .poll_front(claimed, &stored, std::slice::from_ref(&stored))
+            .await
+        {
+            Ok(outcome) => Ok(report(outcome, Some(batch))),
+            Err(e) => {
+                telemetry::log_failure(
+                    &e.with_context("operation", "merge_queue_same_tick")
+                        .with_context("queue_id", queue.id)
+                        .with_context("queue_batch_id", batch),
+                    &request_id,
+                );
+                Ok(report("retry", Some(batch)))
+            }
+        }
+    }
+
+    /// The build of [`Self::build`] without the same-step verdict: the
+    /// batch is written (`batch_built`), and `same_tick` is its request id
+    /// when its verdict is in process and it is the front (built on the
+    /// target). [`Self::poll_front`] builds behind a landing front with
+    /// this alone (a build on a parent never goes on to a verdict).
+    async fn build_train(
+        &self,
+        claimed: &Claimed,
+        on: Option<&StoredBatch>,
+    ) -> Result<Built, ForgeError> {
         let (started, spawns_before) = (Instant::now(), forge_git::scoped_git_spawns());
         let queue = &claimed.queue;
         let report = |outcome, batch_id| TickReport {
@@ -611,10 +751,10 @@ impl MergeQueue {
         };
         let queued = db::entries(&self.merger.db, queue.id, &[EntryState::Queued]).await?;
         let Some(first) = queued.first() else {
-            return Ok(report("idle", None));
+            return Ok(report("idle", None).into());
         };
         let Some(repo) = self.repo_of(first).await? else {
-            return Ok(report("idle", None));
+            return Ok(report("idle", None).into());
         };
         let base = match on {
             // Plan 18 S9: on the deepest live train (the target's tip is the
@@ -630,7 +770,7 @@ impl MergeQueue {
                         )
                         .await?;
                     }
-                    return Ok(report("removed", None));
+                    return Ok(report("removed", None).into());
                 };
                 tip
             }
@@ -755,33 +895,9 @@ impl MergeQueue {
             }
         }
         if members.is_empty() {
-            return Ok(report(if removed { "removed" } else { "idle" }, None));
+            return Ok(report(if removed { "removed" } else { "idle" }, None).into());
         }
-        let train_ref = forge_git::hidden_refs::merge_queue_train_ref(queue.id)?;
-        let current = self.read_tip(repo, &train_ref).await?;
-        let change = match current {
-            Some(old) if old == prev => None,
-            Some(old) => Some(RefChange::Update {
-                name: train_ref.clone(), // clone: the change owns its name
-                new: prev.clone(),       // clone: as above
-                old,
-            }),
-            None => Some(RefChange::Create {
-                name: train_ref.clone(), // clone: as above
-                new: prev.clone(),       // clone: as above
-            }),
-        };
-        if let Some(change) = change {
-            self.merger
-                .git
-                .update_refs(
-                    &self.merger.storage,
-                    repo,
-                    &[change],
-                    self.merger.timeouts.update_ref,
-                )
-                .await?;
-        }
+        self.move_train_ref(repo, queue.id, &prev).await?;
         // Merge load test 2026-11-17 (doc fast path): a train with no
         // `.forge-ci.yml` gets no pipeline job — the job would find no
         // definition and write nothing, and the verdict would read
@@ -820,7 +936,7 @@ impl MergeQueue {
             max_depth: self.limits.speculation_depth,
         };
         let Some(batch) = db::create_batch(&self.merger.db, &new).await? else {
-            return Ok(report("raced", None));
+            return Ok(report("raced", None).into());
         };
         let entries: Vec<&StoredEntry> = members.iter().map(|(e, _, _)| e).collect();
         self.read_ahead(batch, repo, &base, &entries, &read_on, &request_id)
@@ -848,30 +964,63 @@ impl MergeQueue {
             build_ms = millis(started.elapsed()),
             git_spawns = forge_git::scoped_git_spawns().saturating_sub(spawns_before),
         );
-        if definition || on.is_some() {
-            return Ok(report("built", Some(batch)));
-        }
-        // Plan 18 S7 (ADR-0037 (b) 6): no pipeline to wait for — the
-        // verdict is in process, so this tick goes on to it (the testing
-        // step: entries and target read again, the lint, the merge result,
-        // the landing). The build is reported (`batch_built` above) whatever
-        // follows: a failure of this testing step is logged here with its
-        // code and the batch's request id, and the tick answers `retry` —
-        // the batch stays `testing` (or `landing`, after the swap) and the
-        // queue is looked at again within [`RETRY`], as after a failed step.
-        let Some(built) = db::batch(&self.merger.db, batch).await? else {
-            return Ok(report("built", Some(batch)));
-        };
-        match self.poll(claimed, &built).await {
-            Ok(outcome) => Ok(report(outcome, Some(batch))),
-            Err(e) => {
-                telemetry::log_failure(
-                    &e.with_context("operation", "merge_queue_same_tick")
-                        .with_context("queue_id", queue.id)
-                        .with_context("queue_batch_id", batch),
-                    &request_id,
-                );
-                Ok(report("retry", Some(batch)))
+        Ok(Built {
+            report: report("built", Some(batch)),
+            same_tick: (!definition && on.is_none()).then_some(request_id),
+        })
+    }
+
+    /// Point `refs/merge-queue/<queue>/train` at `train` (compare-and-swap
+    /// on what was read). Plan 18 S9 overlap: a landing that runs beside
+    /// this build may delete the ref between the read and the swap (its
+    /// train landed), so a refused swap reads again once; a second refusal
+    /// is the build's error.
+    async fn move_train_ref(
+        &self,
+        repo: RepoId,
+        queue: i64,
+        train: &ObjectId,
+    ) -> Result<(), ForgeError> {
+        let train_ref = forge_git::hidden_refs::merge_queue_train_ref(queue)?;
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let change = match self.read_tip(repo, &train_ref).await? {
+                Some(old) if &old == train => return Ok(()),
+                Some(old) => RefChange::Update {
+                    name: train_ref.clone(), // clone: the change owns its name
+                    new: train.clone(),      // clone: as above
+                    old,
+                },
+                None => RefChange::Create {
+                    name: train_ref.clone(), // clone: as above
+                    new: train.clone(),      // clone: as above
+                },
+            };
+            let moved = self
+                .merger
+                .git
+                .update_refs(
+                    &self.merger.storage,
+                    repo,
+                    &[change],
+                    self.merger.timeouts.update_ref,
+                )
+                .await;
+            match moved {
+                Ok(_) => return Ok(()),
+                // A refused compare-and-swap is git's exit status (a
+                // timeout or a busy repository is the build's error now).
+                Err(e) if tries < 2 && e.code() == ErrorCode::GitProcessFailed => {
+                    tracing::debug!(
+                        target: "forge_review",
+                        event = "forge.merge_queue.train_ref_retry",
+                        error_code = e.code().id(),
+                        queue_id = queue,
+                        train_sha = train.as_str(),
+                    );
+                }
+                Err(e) => return Err(e.with_context("queue_id", queue)),
             }
         }
     }
@@ -1725,8 +1874,27 @@ impl MergeQueue {
             )
             .await;
         if let Err(e) = deleted {
-            // Moved by the next train, or already gone: nothing to do; any
-            // other failure is the sweep's.
+            // Plan 18 S9 overlap: the next train (built while this one
+            // landed) moved it — it is that live batch's ref now. A ref at
+            // a train no live batch owns is still the sweep's (WARN below).
+            if let Ok(Some(now)) = self.read_tip(repo, &gone[0].name).await {
+                let owned = db::live_batches(&self.merger.db, batch.queue_id)
+                    .await
+                    .is_ok_and(|live| live.iter().any(|b| b.train_sha == now));
+                if &now != at && owned {
+                    tracing::debug!(
+                        target: "forge_review",
+                        event = "forge.merge_queue.train_ref_moved_on",
+                        request_id = %batch.request_id,
+                        queue_id = batch.queue_id,
+                        batch_id = batch.id,
+                        train_sha = at.as_str(),
+                        now_sha = now.as_str(),
+                    );
+                    return;
+                }
+            }
+            // Already gone: nothing to do; any other failure is the sweep's.
             tracing::warn!(
                 target: "forge_review",
                 event = "forge.merge_queue.train_ref_kept",

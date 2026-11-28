@@ -62,8 +62,10 @@ pub const MAX_SPECULATION: usize = 8;
 pub const DEFAULT_SPECULATION: usize = 1;
 
 /// Whether a queue with `live` live batches builds one more behind them
-/// (plan 18 S9): only while its front waits for its train's pipeline
-/// (`front_waiting`), the queue is not paused, and fewer than `depth`
+/// (plan 18 S9): only while its front is undecided (`front_waiting`: it
+/// waits for its train's pipeline, or — a document front — it is decided
+/// and landed in this step, ADR-0037 Amendment 2026-11-29 b), the queue
+/// is not paused, and fewer than `depth`
 /// (clamped to `1..=`[`MAX_SPECULATION`]) are live. Depth 1 never builds
 /// behind a live batch.
 pub fn builds_behind(live: usize, depth: usize, front_waiting: bool, paused: bool) -> bool {
