@@ -148,3 +148,51 @@ superuser は `forge_dev` で `postgres` のロールが無いため、環境変
 
 片づけ: serve と worker は記録した PID だけを止めた。`D:/APP/gs-mload2-env` と `D:/APP/gs-target-mload2` は消した。前回の DB `forge_mload` は DROP した。今回の `forge_mload2` は開発のクラスターに残している。
 結果のファイル（JSON・JSONL・serve と worker のログの gz）はリポジトリに入れていない。作業のスクラッチにだけ置いてある。
+
+## 8. 再測定: worker のレーンの後（`main` 4692756d、5fc00609 を含む、2026-11-28 夜）
+
+§7 と同じ手順で測り直した（worktree `D:/APP/GitStation-wt-mload3`、DB `forge_mload3`、TAG `ld1` / `ld2` / `lc0` / `lp3`。4 回とも同じ DB で、1 回ごとに新しいプロジェクト）。
+前回からの変更は 2 つ。prepare 専用の枠 `review.worker_prepare_slots`（既定 1）と、確かめ直しをまとめる窓 `review.mergeability_coalesce_ms`（既定 1000）。
+`forge.review.mergeability_coalesced` は debug なので、serve と worker を `RUST_LOG=info,forge_db=debug` で起動した。製品のコードと道具は変えていない。
+
+**レーンの設定**: `database.write_max_connections` は既定の 10 のまま（半分は 5）。worker の起動ログは `forge.worker.jobs job_slots=4 prepare_slots=1` で、`forge.worker.prepare_lane_off` は出ていない（レーンは on）。`lp3` だけは `write_max_connections = 14`・`worker_prepare_slots = 3` にした（`job_slots=4 prepare_slots=3`）。
+
+| 項目 | 深さ 1（`ld1`） | 深さ 2（`ld2`） | 深さ 1・窓 0（`lc0`） | 参考: 深さ 1・prepare 3 枠（`lp3`） | §7（深さ 1 / 2） |
+|---|---|---|---|---|---|
+| マージ / `verdict` / `integrity.ok` | 200/200、ok、ok | 200/200、ok、ok | 200/200、ok、ok | 200/200、ok、ok | 同じ |
+| **捌く速さ**（`drain.per_min`） | **108.3/分**（110.2 s） | **101.7/分**（117.4 s） | 91.5/分（130.5 s） | 73.3/分（162.8 s） | 74.1 / 67.5 |
+| 作成→投入 p50 / p95（s） | 48.9 / 106.9 | 48.6 / 105.9 | 64.5 / 135.6 | 61.9 / 146.4 | 105.2 / 145.0、107.7 / 183.9 |
+| **作成→prepare の開始 p50 / p95（s）** | **31.5 / 58.0** | **35.7 / 65.1** | 41.0 / 72.9 | 46.7 / 90.3 | 98.0 / 127.7、54.0 / 103.0 |
+| prepare 1 回 p50 / p95（ms） | 1390 / 1890 | 1557 / 2047 | 1786 / 2496 | 3647 / 4455 | p50 1.7 s |
+| prepare の後→投入 p50 / p95（s） | 0.7 / 88.2 | 0.7 / 71.1 | 0.9 / 115.7 | 1.8 / 91.2 | 29.6 / 148.3（深さ 2） |
+| 投入→マージ p50 / p95（s） | 14.7 / 23.4 | 17.3 / 32.1 | 17.7 / 23.3 | 64.1 / 80.7 | 29.3 / 42.3、9.5 / 16.3 |
+| MR の作成 p50 / p95（ms） | 1848 / 2395 | 2029 / 2521 | 2857 / 3342 | 3824 / 5169 | 4553 / 5783、2199 / 4361 |
+| **1 件あたり `lock_wait_ms` + `land_ms`** | **155.3 ms** | **161.5 ms** | 182.8 ms | 225.5 ms | 213.3 / 248.3（目標 ≤ 15） |
+| バッチ（すべて landed）、最大の大きさ | 16 個、31 | 14 個、32 | 17 個、30 | 8 個、32（5 個） | 11 / 41 |
+| `git_spawns`（大きさ 1 / 最大） | 8 / 98 | 8 / 101 | 8 / 95 | 8 / 101 | 8 / 101、8 / 65 |
+| **mergeability の確かめ直し**（`mergeability_checked`） | **478** | **469** | 556 | 589 | 716 / 832 |
+| **まとめた数**（`mergeability_coalesced`） | **4066** | **2732** | 0（窓 0） | 5551 | — |
+| `mergeability_deferred`（上限 50 を超えた回） | 72 | 60 | 62 | 93 | 86 / 107 |
+| 作成の 503 `FG-DOC-0009` | **0** | **0** | 0 | 47 回（29 本、すべて作れた） | 31 / 27 |
+| `FG-REVIEW-0028` / deadlock | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| 深さ 2 のバッチ（`depth = 2`） | 0 | 0 | 0 | 0 | 0 / 0（§5 M3 のまま） |
+| 消えた MR / 順の入れ替わり | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+順は §3 と同じ SQL で数えた。4 回を通して、バッチの終わりの逆転 0、エントリーの逆転 0、重なったバッチ 0。エントリーと MR は 800 件すべて `merged`。ERROR の行・panic は 0。
+
+**窓の効き目**（深さ 1、1000 ms と 0 の比較）: 確かめ直しは 556 → 478 回（−14 %）、捌く速さは 91.5 → 108.3/分、prepare の後→投入の p95 は 115.7 → 88.2 s。窓は効いている（どちらも 1 回だけの測定）。
+
+### いまの詰まり
+
+1. **mergeability の扇の上限が、古い MR を後回しにする**（最大の詰まり）。prepare の後→投入は p50 0.7 s、p95 88 s で、遅いのは最初に作った MR に集中している（深さ 1 では MR 9〜12 が 102 s）。
+   着地のたびに確かめ直す MR は `ORDER BY updated_at DESC` で 50 件まで（`review.mergeability_fanout_max`、`crates/forge-db/src/review/refresh.rs`）。それより古い MR は `unchecked` のまま残る。MR 9 は 14:44:55 に prepare を終えた。次の確かめ直しは、最後の `mergeability_deferred`（14:46:20、deferred 28）の後、開いている MR が 50 を切った 14:46:37 だった。それまでは 30 s ごとの sweep（`moved=20`）でも確かめ直されていない。
+2. **prepare は枠を増やしても速くならない**。worker の 5 枠の平均の使用は 3.9〜4.0、5 枠すべてが埋まっているのは時間の約半分。prepare の仕事の合計は 288 s。
+   `lp3`（枠 3）では、prepare 1 回が 1.39 → 3.65 s、確かめ直し 1 回が 0.7 → 1.9 s と 2 倍以上に延びた。作成も遅くなり、`FG-DOC-0009 reason=budget` が 47 回出た。仕事が並ぶほど、git の起動とディスクを取り合って 1 回ずつが遅くなる。枠は既定の 1 のままがよい。
+3. 着地の区間は 1 件あたり 155〜162 ms、約 3 回の git の起動（§5 M2 のまま、S10 の目標 ≤ 15 ms には遠い）。
+
+**次の手**（直していない）:
+- 扇の選び方を「自動マージが掛かっていて prepare の済んだ MR を、古い順に先に」にする。または、そうした MR は上限の外にする。先頭の MR が待たされなくなる。
+- そのうえで prepare の中の git の仕事を減らす（`checks_ms` p50 0.7 s）。そのあと着地の区間から git の起動を除く（S10）。
+
+片づけ: serve と worker は記録した PID だけを止めた。`D:/APP/gs-mload3-env` と `D:/APP/gs-target-mload3` は消した。前回の DB `forge_mload2` は DROP した。今回の `forge_mload3` は開発のクラスターに残している。
+結果（JSON・JSONL・設定・serve と worker のログの gz）はリポジトリに入れていない。作業のスクラッチ `mload3-results` にだけ置いてある。
