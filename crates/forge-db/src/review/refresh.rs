@@ -25,8 +25,13 @@
 //! was created, moved OR deleted is also a target: the open merge requests
 //! targeting it get a mergeability check (`mergeability::request_check_on`:
 //! `unchecked`, a new `check_seq`, the job `merge_request.mergeability`),
-//! the most recently updated first, at most the configured fan-out cap
-//! (`review.mergeability_fanout_max`); the rest are only marked `unchecked`
+//! at most the configured fan-out cap (`review.mergeability_fanout_max`):
+//! first the ones auto-merge waits on — armed and prepared, `waiting
+//! reason=mergeability_unknown` on the current head
+//! ([`AUTO_MERGE_WAITS_ON_MERGEABILITY`]), the mode acting, no stop — the
+//! oldest first (merge load test 2026-11-28 §8, ADR-0037 Amendment
+//! 2026-11-28; the log's `armed` counts them), then the most recently
+//! updated; the rest are only marked `unchecked`
 //! (their merge stays blocked, never "mergeable") and the overflow is
 //! logged once at warn (`forge.review.mergeability_deferred`). Each check
 //! is ready `review.mergeability_coalesce_ms` after the push (unless the
@@ -75,6 +80,12 @@ use crate::subscribers::{DerivedTx, HandleFuture, Ordering, SourceEvent, Subscri
 /// merge requests); beyond it `forge.review.refresh_fanout_capped` is
 /// logged at warn.
 pub const MAX_REFRESH_FANOUT: i64 = 500;
+
+/// The reason auto-merge stores when a merge request it acts on waits for
+/// its mergeability (`auto_merge_states.reason`, forge-review's
+/// `BlockReason::MergeabilityUnknown`): such a merge request is checked
+/// first by a target push (ADR-0037 Amendment 2026-11-28).
+pub const AUTO_MERGE_WAITS_ON_MERGEABILITY: &str = "mergeability_unknown";
 
 /// The subscriber's name (its row in forge.event_subscribers).
 pub const REFRESH_SUBSCRIBER: &str = "merge-request-refresh";
@@ -282,18 +293,40 @@ impl MergeRequestRefresh {
             Err(None) => {}
         }
         let cap = i64::from(self.mergeability_fanout);
-        let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM forge.merge_requests WHERE project_id = $1 AND state = 'open' \
-             AND target_branch = ANY($2) AND id <> ALL($4) \
-             ORDER BY updated_at DESC, id LIMIT $3",
+        // ADR-0037 Amendment 2026-11-28: the ones auto-merge waits on (armed
+        // and prepared: `waiting reason=mergeability_unknown` on the current
+        // head, its check not ended — a `check_failed` or decided one is
+        // not waiting on this push — the mode acts, no stop) first, the
+        // oldest first; the other
+        // slots go to the most recently updated, as before.
+        let rows: Vec<(i64, bool)> = sqlx::query_as(
+            "SELECT id, armed FROM (SELECT m.id, m.created_at, m.updated_at, \
+             (s.merge_request_id IS NOT NULL \
+              AND coalesce(a.mode, 'full') IN ('conditional', 'full') \
+              AND coalesce(g.status, 'unchecked') IN ('unchecked', 'checking') \
+              AND a.stopped_at IS NULL \
+              AND NOT EXISTS (SELECT 1 FROM forge.auto_merge_instance i \
+                              WHERE i.stopped_at IS NOT NULL)) AS armed \
+             FROM forge.merge_requests m \
+             LEFT JOIN forge.project_auto_merge a ON a.project_id = m.project_id \
+             LEFT JOIN forge.auto_merge_states s ON s.merge_request_id = m.id \
+              AND s.head_sha = m.head_sha AND s.state = 'waiting' AND s.reason = $5 \
+             LEFT JOIN forge.merge_request_mergeability g ON g.merge_request_id = m.id \
+             WHERE m.project_id = $1 AND m.state = 'open' \
+             AND m.target_branch = ANY($2) AND m.id <> ALL($4)) c \
+             ORDER BY armed DESC, CASE WHEN armed THEN created_at END, \
+             CASE WHEN armed THEN id END, updated_at DESC, id LIMIT $3",
         )
         .bind(project.get())
         .bind(targets)
         .bind(cap)
         .bind(&kept)
+        .bind(AUTO_MERGE_WAITS_ON_MERGEABILITY)
         .fetch_all(tx.conn())
         .await
         .map_err(|e| query_error("review.mergeability_targets", e))?;
+        let armed = rows.iter().filter(|(_, armed)| *armed).count();
+        let ids: Vec<i64> = rows.into_iter().map(|(id, _)| id).collect();
         if let Some((carried, settled)) = filtered {
             tracing::info!(
                 target: "forge_db",
@@ -334,6 +367,7 @@ impl MergeRequestRefresh {
                 source_seq = event.seq,
                 targets = ?targets,
                 enqueued = ids.len(),
+                armed,
                 deferred,
                 "more open merge requests target the pushed branches than one push checks; the rest are unchecked and swept"
             );

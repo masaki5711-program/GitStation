@@ -1348,3 +1348,33 @@ mergeability の確かめ直し（716 / 832 回）が使っていた。
 - 専用の枠が無いとき（`prepare_slots=0`）、worker は起動時に `forge.worker.prepare_lane_off` を info で出す。
 - 専用の枠と一般の枠は 1 つの worker の中の話。worker が 2 つあれば、並びの鍵は worker ごと（前からの限界）。
 - 効果（作成 → prepare の開始の待ち、確かめ直しの回数）は、次の負荷試験の再測定で確かめる。この追記の時点では測っていない。
+
+## 追記（2026-11-28、負荷試験の再測定 §8 の対策）— mergeability の扇は、自動マージが待っている MR を古い順に先に
+
+**背景**: 再測定（`docs/handoff/2026-11-28-merge-load-after-s10.md` §8）で、prepare の後→投入が p50 0.7 s・p95 88 s。
+着地のたびの確かめ直しは `ORDER BY updated_at DESC` で `review.mergeability_fanout_max`（50）件までなので、開いている MR が
+50 を超える間、最初に作った MR（自動マージが mergeability の答えを待っている）が後回しにされた（MR 9: prepare の終わり 14:44:55、
+次の確かめ直し 14:46:37）。
+
+**決めたこと**（利用者の常設の指示「推奨で進めて」による）:
+
+- `merge-request-refresh` の target の push の扇（forge-db `review/refresh.rs`）は、上限の中で **自動マージが掛かっていて prepare の
+  済んだ MR を先に、古い順（`created_at`, `id`）に** 選ぶ。条件: `auto_merge_states` が **今の head** で `state = 'waiting'`・
+  `reason = 'mergeability_unknown'`（`forge_db::review::AUTO_MERGE_WAITS_ON_MERGEABILITY`。forge-review の
+  `BlockReason::MergeabilityUnknown` と同じ文字列であることを forge-review の単体テストで固定）、mergeability の行が
+  `unchecked` / `checking`（行が無いときも。`check_failed`・決まった行の MR は、自動マージの行が古いまま残っていても先にしない:
+  database のレビューの MEDIUM）、プロジェクトのモードが
+  `conditional` / `full`（行が無ければ `full`）、プロジェクトとインスタンスの緊急停止が無い。
+- 残りの枠は今まで通り最近更新された順。上限は変えない（自動マージの MR を上限の外にする案は、1 回の着地のジョブ数に上限が
+  無くなるので採らなかった）。
+- 上限を超えた MR は今まで通り `unchecked` にして seq を進め、warn の `forge.review.mergeability_deferred` を 1 回出す
+  （項目 `armed` を足した: 先に選んだ数）。worker の 30 s ごとの見回り（`sweep_unchecked`）と次の着地が拾う。
+
+**テスト**: forge-db `mergeability::fanout_tests::an_armed_old_merge_request_is_checked_before_newer_ones`（上限 3 で新しい MR が
+4 件以上あっても、古い待ちの MR が選ばれる。理由の違う MR・古い head の行は先にならない。延ばした 4 件は `unchecked` で見回りが
+全部拾う。`check_failed` の MR は先にならない。モード `off` では今まで通り新しい順）、
+`armed_merge_requests_past_the_cap_go_oldest_first`（待ちの MR が上限より多いとき、更新が新しくても古い順）、
+`an_emergency_stop_arms_nothing`（プロジェクト・インスタンスの緊急停止では新しい順）。
+
+**既知の限界**: 自動マージがまだその head を評価していない MR（行が無い・別の理由のまま）は先にならない。見回りの順
+（`checked_at NULLS FIRST`）は変えていない。効果は次の負荷試験で測る（この追記の時点では測っていない）。

@@ -414,6 +414,16 @@ mod tests {
         }
     }
 
+    /// ADR-0037 Amendment 2026-11-28: a target push checks first the merge
+    /// requests auto-merge stored as waiting on this very reason.
+    #[test]
+    fn the_target_push_reads_the_mergeability_reason_auto_merge_stores() {
+        assert_eq!(
+            BlockReason::MergeabilityUnknown.as_str(),
+            forge_db::review::AUTO_MERGE_WAITS_ON_MERGEABILITY
+        );
+    }
+
     #[test]
     fn a_ready_merge_request_is_cleared_for_its_method() {
         let clearance = evaluate_merge(&ready()).expect("ready");

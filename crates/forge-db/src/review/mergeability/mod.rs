@@ -375,6 +375,8 @@ pub(super) const ANSWERING: &str = "(g.status IN ('can_be_merged', 'cannot_be_me
      ('target_missing', 'unrelated_histories', 'no_version')))";
 
 #[cfg(test)]
+mod fanout_tests;
+#[cfg(test)]
 mod paths_tests;
 #[cfg(test)]
 mod tests;
