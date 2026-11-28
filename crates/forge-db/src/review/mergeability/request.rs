@@ -138,7 +138,8 @@ pub(crate) async fn request_check_coalesced_on(
 }
 
 /// Mark open merge requests of `project` targeting one of `targets` and not
-/// in `enqueued` `unchecked` (a new seq, no job: past the fan-out cap,
+/// in `enqueued` — and with a version: one without is its prepare job's
+/// (`refresh`) — `unchecked` (a new seq, no job: past the fan-out cap,
 /// ADR-0024 §3), on `conn`, at most [`DEFER_MAX`] in id order (a stable
 /// lock order), and delete their queued checks (an older seq's: superseded,
 /// the sweep requests them); `(marked, left)` — `left` open merge requests
@@ -152,8 +153,8 @@ pub(crate) async fn defer_checks_on(
     let bumped: Vec<i64> = sqlx::query_scalar(
         "INSERT INTO forge.merge_request_mergeability (merge_request_id, project_id) \
          SELECT id, project_id FROM forge.merge_requests WHERE project_id = $1 \
-         AND state = 'open' AND target_branch = ANY($2) AND id <> ALL($3) \
-         ORDER BY id LIMIT $4 \
+         AND state = 'open' AND head_sha IS NOT NULL AND target_branch = ANY($2) \
+         AND id <> ALL($3) ORDER BY id LIMIT $4 \
          ON CONFLICT (merge_request_id) DO UPDATE SET status = 'unchecked', reason = NULL, \
          conflicts = '{}', conflicts_truncated = false, \
          check_seq = forge.merge_request_mergeability.check_seq + 1, updated_at = now() \
@@ -175,7 +176,7 @@ pub(crate) async fn defer_checks_on(
     }
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM forge.merge_requests WHERE project_id = $1 AND state = 'open' \
-         AND target_branch = ANY($2) AND id <> ALL($3)",
+         AND head_sha IS NOT NULL AND target_branch = ANY($2) AND id <> ALL($3)",
     )
     .bind(project.get())
     .bind(targets)
@@ -359,7 +360,8 @@ pub async fn settle_backstop(
 }
 
 /// The sweep (worker, every 30 s): request a check for at most `limit`
-/// open merge requests whose row is `unchecked` with no live job (past a
+/// open merge requests with a version (one without gets its first check
+/// from its prepare job) whose row is `unchecked` with no live job (past a
 /// fan-out cap, or a request whose job died), the ones waiting longest
 /// first; rows another sweep holds are skipped. The (merge request, seq)
 /// pairs requested.
@@ -378,7 +380,8 @@ pub async fn sweep_unchecked(
         let rows: Vec<(i64, i64)> = sqlx::query_as(&format!(
             "SELECT g.merge_request_id, g.project_id FROM forge.merge_request_mergeability g \
              JOIN forge.merge_requests m ON m.id = g.merge_request_id \
-             WHERE g.status = 'unchecked' AND m.state = 'open' AND NOT {LIVE_JOB} \
+             WHERE g.status = 'unchecked' AND m.state = 'open' AND m.head_sha IS NOT NULL \
+             AND NOT {LIVE_JOB} \
              ORDER BY g.checked_at NULLS FIRST, g.updated_at, g.merge_request_id \
              LIMIT $1 FOR UPDATE OF g SKIP LOCKED"
         ))

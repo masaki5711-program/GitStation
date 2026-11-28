@@ -8,7 +8,7 @@
 use forge_core::ids::{MergeRequestId, ProjectId};
 use forge_core::{MergeabilityStatus, PushRecord, PushUpdateKind, RequestId};
 
-use super::tests::{as_user, drain, oid, open_at_a, push, pushed, queued_checks, web};
+use super::tests::{as_user, drain, oid, open_at_a, open_to, push, pushed, queued_checks, web};
 use crate::review::*;
 use crate::subscribers::{self, Start};
 use crate::test_support::*;
@@ -531,5 +531,50 @@ async fn a_multi_merge_landing_fans_out_once() {
         after.iter().map(|s| s + 2).collect::<Vec<_>>(),
         "a push back to an old tip fans out"
     );
+    t.drop_now().await;
+}
+
+/// Merge load test 2026-11-29 (mload6): a merge request with no version
+/// yet (its prepare job has not run) has no head to check — a check would
+/// only store `check_failed reason=no_version` and warn. A target push
+/// neither requests nor defers it (prepare requests its first check after
+/// the version), and the sweep does not request it; it never takes a slot
+/// of the fan-out cap from a prepared one.
+#[tokio::test]
+async fn a_target_push_skips_merge_requests_with_no_version() {
+    let t = FreshDb::migrated().await;
+    let (alice, web) = web(&t).await;
+    let p = web.project_id;
+    let subscriber = MergeRequestRefresh::new(1);
+    subscribers::register(&t.db, &subscriber, Start::Head)
+        .await
+        .expect("register");
+    let older = open_at_a(&t, alice, p, "older", "main").await;
+    let prepared = open_at_a(&t, alice, p, "prepared", "main").await;
+    // Opened last (the most recently updated), no version.
+    let bare = open_to(&t, alice, p, "bare", "main").await;
+
+    push_main(&t, alice, web.repository_id, "req-push-nover").await;
+    drain(&t, &subscriber).await;
+    assert_eq!(
+        queued_ids(&t).await,
+        ids(&[&prepared]),
+        "the cap's slot goes to a prepared merge request"
+    );
+    assert_eq!(status(&t, older.id).await, MergeabilityStatus::Unchecked);
+    assert_eq!(
+        mergeability_written(&t.db, bare.id).await.expect("read"),
+        None,
+        "no version: neither requested nor deferred"
+    );
+    let swept = sweep_unchecked(
+        &t.db,
+        10,
+        &RequestId::parse("req-sweep-nover").expect("request id"),
+    )
+    .await
+    .expect("sweep");
+    let swept: Vec<i64> = swept.iter().map(|(mr, _)| mr.get()).collect();
+    assert_eq!(swept, ids(&[&older]), "the sweep skips it too");
     t.drop_now().await;
 }

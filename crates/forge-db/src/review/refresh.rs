@@ -42,6 +42,10 @@
 //! reason=target_missing`. A cut list (`refs_truncated`) names no target:
 //! the version jobs it enqueues for every open merge request compare the
 //! stored pair with the current one and request the checks that are stale.
+//! A merge request with no version yet (prepare not done) is neither
+//! requested nor deferred: it has no head to check, and its prepare job
+//! requests its first check after the version (merge load test
+//! 2026-11-29, mload6; `forge.review.mergeability_no_version`, debug).
 //! **One fan-out per landing** (merge load test 2026-11-28 §9, ADR-0037
 //! Amendment 2026-11-29): a target an applied merge moved on from later
 //! (a batch step that is not the last one; `continued_targets`) is left to
@@ -435,7 +439,7 @@ impl MergeRequestRefresh {
             "SELECT id, armed FROM (SELECT m.id, m.created_at, m.updated_at, \
              {armed} AS armed \
              FROM forge.merge_requests m \
-             WHERE m.project_id = $1 AND m.state = 'open' \
+             WHERE m.project_id = $1 AND m.state = 'open' AND m.head_sha IS NOT NULL \
              AND m.target_branch = ANY($2) AND m.id <> ALL($4)) c \
              ORDER BY armed DESC, CASE WHEN armed THEN created_at END, \
              CASE WHEN armed THEN id END, updated_at DESC, id LIMIT $3",
@@ -448,6 +452,31 @@ impl MergeRequestRefresh {
         .fetch_all(tx.conn())
         .await
         .map_err(|e| query_error("review.mergeability_targets", e))?;
+        // Merge load test 2026-11-29 (mload6): one with no version yet has
+        // no head to check (the check would only store `check_failed
+        // reason=no_version`); its prepare job requests the first check
+        // after the version. Neither requested nor deferred: say so.
+        let no_version: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM forge.merge_requests WHERE project_id = $1 \
+             AND state = 'open' AND head_sha IS NULL AND target_branch = ANY($2)",
+        )
+        .bind(project.get())
+        .bind(targets)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|e| query_error("review.mergeability_no_version", e))?;
+        if no_version > 0 {
+            tracing::debug!(
+                target: "forge_db",
+                event = "forge.review.mergeability_no_version",
+                request_id = %event.request_id,
+                project_id = project.get(),
+                source_seq = event.seq,
+                targets = ?targets,
+                skipped = no_version,
+                "open merge requests with no version yet are not checked; their prepare job requests the first check"
+            );
+        }
         let armed = rows.iter().filter(|(_, armed)| *armed).count();
         let ids: Vec<i64> = rows.into_iter().map(|(id, _)| id).collect();
         if let Some((carried, settled)) = filtered {
