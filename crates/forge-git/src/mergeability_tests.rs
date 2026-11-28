@@ -500,3 +500,87 @@ async fn merge_base_questions_time_out_and_refuse_missing_objects() {
         .expect_err("missing");
     assert_eq!(err.code(), ErrorCode::GitProcessFailed, "{err}");
 }
+
+/// Merge load test 2026-11-29 §11 (ADR-0037 Amendment 2026-11-29 c): a
+/// version's prepare asked git for the same merge base four times (the
+/// version's bases, the mergeability check, risk, the conflict scan). Two
+/// commit ids name their whole history, so the answer never changes: git
+/// is asked once per (repository, a, b) on a handle and its clones, both
+/// for `merge_base` and `merge_bases`. The other order and another pair
+/// are their own questions; a failure is never remembered; a new handle
+/// asks again.
+#[tokio::test]
+async fn a_merge_base_is_asked_of_git_once_per_pair() {
+    let f = fixture().await;
+    let h = histories(&f.path);
+    let (first, again, bases, spawns) = crate::counting_spawns(async {
+        let first = f
+            .git
+            .merge_base(&f.root, f.id, &h.target, &h.clean, T)
+            .await;
+        let again = f
+            .git
+            .clone() // clone: a clone shares what its handle knows
+            .merge_base(&f.root, f.id, &h.target, &h.clean, T)
+            .await;
+        let bases = f
+            .git
+            .merge_bases(&f.root, f.id, &h.target, &h.clean, T)
+            .await;
+        (first, again, bases, crate::scoped_git_spawns())
+    })
+    .await;
+    let first = first.expect("merge-base");
+    assert_eq!(first, Some(h.base.clone()));
+    assert_eq!(again.expect("merge-base"), first);
+    assert_eq!(
+        bases.expect("merge-base"),
+        MergeBases {
+            best: first.clone(),
+            several: false,
+        }
+    );
+    assert_eq!(spawns, 1, "one git process for the pair");
+
+    let (other_order, other_pair, spawns) = crate::counting_spawns(async {
+        let o = f
+            .git
+            .merge_base(&f.root, f.id, &h.clean, &h.target, T)
+            .await;
+        let p = f
+            .git
+            .merge_bases(&f.root, f.id, &h.target, &h.conflicting, T)
+            .await;
+        (o, p, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(other_order.expect("merge-base"), first);
+    assert_eq!(other_pair.expect("merge-base").best, first);
+    assert_eq!(spawns, 2, "their own questions");
+
+    let missing = ObjectId::parse(&"e".repeat(40)).expect("oid");
+    let spawns = crate::counting_spawns(async {
+        for _ in 0..2 {
+            let err = f
+                .git
+                .merge_base(&f.root, f.id, &h.target, &missing, T)
+                .await
+                .expect_err("missing");
+            assert_eq!(err.code(), ErrorCode::GitProcessFailed, "{err}");
+        }
+        crate::scoped_git_spawns()
+    })
+    .await;
+    assert_eq!(spawns, 2, "a failure is asked again");
+
+    let fresh = Git::new(GitConfig::new("git", f.home.path()));
+    let spawns = crate::counting_spawns(async {
+        let best = fresh
+            .merge_base(&f.root, f.id, &h.target, &h.clean, T)
+            .await;
+        assert_eq!(best.expect("merge-base"), first);
+        crate::scoped_git_spawns()
+    })
+    .await;
+    assert_eq!(spawns, 1, "a new handle asks git");
+}

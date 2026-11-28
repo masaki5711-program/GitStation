@@ -22,6 +22,7 @@
 //! and every check and answer says so (`FG-REPO-0031`). A git failure is
 //! returned (the job retries; the route answers its code).
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use forge_core::repo_config::SpecSource;
@@ -282,6 +283,90 @@ pub async fn index_commit(
         index,
         external,
     })
+}
+
+/// How many merge-base indexes [`BaseIndexes`] keeps.
+pub const BASE_INDEXES_KEPT: usize = 4;
+
+/// The specification indexes of the last few merge bases (merge load test
+/// 2026-11-29 §11, ADR-0037 Amendment 2026-11-29 c): every version's spec
+/// step indexed its merge base again, the same commit for every merge
+/// request opened on one target tip. A commit's index (with
+/// [`Tags::Read`]) never changes for the same bounds, so an index read
+/// whole is kept, at most [`BASE_INDEXES_KEPT`] of them (least recently
+/// used dropped first; an index is bounded by [`IndexLimits`]). A failure
+/// is never kept. Clones share what is kept. One instance belongs to one
+/// database (the key's `RepoId` is that database's); a repository restored
+/// or re-created in place needs a new instance (a worker restart).
+#[derive(Debug, Clone, Default)]
+pub struct BaseIndexes {
+    kept: Arc<Mutex<Vec<KeptIndex>>>,
+}
+
+#[derive(Debug)]
+struct KeptIndex {
+    repo: RepoId,
+    commit: String,
+    limits: IndexLimits,
+    index: Arc<SpecIndex>,
+}
+
+impl BaseIndexes {
+    /// The index of `commit` in `repo` ([`index_commit`] with
+    /// [`Tags::Read`]), read once while it is kept. Errors: as
+    /// [`index_commit`].
+    pub async fn index(
+        &self,
+        browse: &Browser,
+        repo: RepoId,
+        commit: &str,
+        limits: &IndexLimits,
+    ) -> Result<Arc<SpecIndex>, ForgeError> {
+        if let Some(index) = self.kept_index(repo, commit, limits) {
+            tracing::debug!(
+                target: "forge_checks",
+                event = "forge.spec_index.base_kept",
+                repo_id = repo.get(),
+                commit,
+                "the merge base's specification index was read before; not read again"
+            );
+            return Ok(index);
+        }
+        let index = Arc::new(
+            index_commit(browse, repo, commit, limits, Tags::Read)
+                .await?
+                .index,
+        );
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|k| !(k.repo == repo && k.commit == commit && k.limits == *limits));
+        if kept.len() >= BASE_INDEXES_KEPT {
+            kept.remove(0);
+        }
+        kept.push(KeptIndex {
+            repo,
+            commit: commit.to_owned(),
+            limits: *limits,
+            index: Arc::clone(&index),
+        });
+        Ok(index)
+    }
+
+    /// The kept index, now the most recently used.
+    fn kept_index(
+        &self,
+        repo: RepoId,
+        commit: &str,
+        limits: &IndexLimits,
+    ) -> Option<Arc<SpecIndex>> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = kept
+            .iter()
+            .position(|k| k.repo == repo && k.commit == commit && k.limits == *limits)?;
+        let hit = kept.remove(at);
+        let index = Arc::clone(&hit.index);
+        kept.push(hit);
+        Some(index)
+    }
 }
 
 /// The files of `whole` (one listing of the whole tree) that
