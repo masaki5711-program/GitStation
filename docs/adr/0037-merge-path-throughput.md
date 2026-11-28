@@ -1421,3 +1421,65 @@ prepare 200 本より armed の確かめ直しが先、ほかの確かめ直し�
   `subscribers.dead_letters` が知らせ、debug の `forge.review.mergeability_fanout_continued` が頼った事象の seq を出す。
   見回り（`unchecked`）と読み手の tip の比べ直しは残る。取り出しの優先度の EXISTS の重さ（確かめ直しが数千本並ぶとき）は、
   次の負荷試験で測る（database のレビューの MEDIUM、未対応）。
+
+## 追記（2026-11-29 b、計画 18 S9 の重ね）— 文書のキューで、着地の間に次のバッチを組み立てる
+
+**背景**: 負荷試験の再測定（`docs/handoff/2026-11-28-merge-load-after-s10.md` §5 M3・§10）で、`merge_queue.speculation_depth = 2`
+でも文書のキューに深さ 2 のバッチが 1 つもできなかった（バッチ n の着地の時刻にバッチ n+1 の組み立てが始まる。1 周 ≈ 組み立て
+12〜14 s + 着地 6〜7 s ≈ 23 s、上限 ≈ 85〜90/分）。
+
+**原因**（2 つ。どちらか片方を直しても重ならない）:
+
+1. worker が投機の組み立て（`speculate`）をするのは、先頭が **パイプラインを待っている**（`poll` の答えが `waiting`）ときだけ。
+   文書のバッチ（`.forge-ci.yml` が無い）は判定が手元で決まるので、`poll` はその場で着地まで進み、`waiting` を返さない。
+   キューは 1 つの worker が lease で持つので、ほかの worker が並べて組み立てることもない。
+2. `create_batch` は、親が **キューで一番深い生きたバッチ** であることを求めた。組み立て（約 13 s）は着地（約 6 s）より長いので、
+   1 を直して並べても、組み立てが書き込むときには親はもう `landed` で、拒まれる。
+
+**決めたこと**（利用者の常設の指示「推奨で進めて」による。新しい状態は足さない）:
+
+- **重ねる場所**: forge-review `merges/queue/worker.rs` の `poll_front`。先頭が `testing`、その train にパイプラインが無い
+  （`TrainPipeline::None`、文書のバッチ）、`speculation_depth` > 1、止められていない、鎖に空きがある（`builds_behind`）とき、
+  先頭の `poll`（lint・merge result の判定・着地）と、一番深い生きた train の上の組み立て（`build(Some(deepest))`、S9 の投機の
+  組み立てそのもの）を同じ step の中で `tokio::join!` で並べる。組み立てたその回の判定（`build` の同じ tick の続き）も、
+  ステップの先頭の `poll` も、この関数を通る。CI のキュー（パイプラインを待つ）は今まで通り `speculate` が組み立てる。
+  深さ 1（既定）は何も変わらない。
+- **親が着地し終わっていたら**: forge-db `create_batch` は、親がもう生きていなくても、**その親が `landed` で、その train が
+  新しいバッチの base で、キューに生きたバッチが無い** ときに限って受け入れる。新しいバッチは深さ 1（先頭）で、
+  `parent_batch_id` は残す（スキーマの CHECK `depth = 1 OR parent_batch_id IS NOT NULL` のまま）。`max_depth` が 1 なら拒む。
+  - 正しさ: `batch_landed_chain` は target をその train へ動かした **後** に `landed` を書く。親の着地と子の作成は、どちらも
+    キューの行の `FOR UPDATE` の下で鎖を読むので、順序が 1 つに決まる（S9 のレビュー対応と同じ仕組み）。着地の後に target が
+    ほかの push で動いていても、次の `poll` が `target_moved` で捨て、エントリーは順に戻る（target の上の組み立てと同じ安全さ）。
+    この分岐は **止められたキュー（`merge_queues.paused`、同じ FOR UPDATE の行で読む）を拒む**（rust のレビューの MEDIUM）。
+    target の今の tip と auto-merge の緊急停止（エントリーごと）はここでは見ない: 守りは着地の側の読み直し（`land_locked` の
+    緊急停止と tip の比べ）で、無駄な組み立てが 1 回増えるだけ。
+  - 親が `failed` / `abandoned` で終わったら拒む。親が先に終わったなら子は書かれず、その組み立てのエントリーは `queued` のまま。
+    子が先に書かれていれば、親の終わり（`end_batch_chain`）が `predecessor_failed` で子を捨て、エントリーを順に戻す。
+    **違う base の上でマージされる MR は無く、MR が消えることも、順が入れ替わることも無い。**
+  - 文書の 1 改訂の決まり・doc-lint・merge result の判定・`authorize()` は、子が先頭になってからの `poll` と着地が今まで通り行う
+    （重ねたのは組み立てだけ。組み立ての中の train の一歩は S9 と同じく、投機の train の上ではエントリーを取り除かない）。
+- **列車の ref**: 着地は、自分の train を指す ref を消す（CAS）。重ねた組み立てが、読んでから動かすまでの間に消されることが
+  あるので、組み立ての ref の動かし（`move_train_ref`）は CAS が拒まれたら 1 回だけ読み直す（2 回目はその組み立ての失敗）。
+  着地の側は、ref が自分の train の **子孫**（その上に組み立てた次の train。そのバッチの書き込みがまだでもよい）を指していたら
+  WARN `train_ref_kept` ではなく debug `forge.merge_queue.train_ref_moved_on`（`git merge-base --is-ancestor`、`timeouts.read`）。
+  子孫でない train なら WARN のまま（見回りが消す）。ref・祖先の読み取りの失敗は WARN `forge.merge_queue.train_ref_unread`
+  （`error_code` つき）を出してから WARN `train_ref_kept` へ進む（rust のレビューの MEDIUM）。読み直すのは
+  CAS の拒否（`FG-GIT-0003`）のときだけで、timeout・busy はその組み立ての失敗（git のレビューの MEDIUM）。
+- **失敗した重ねの組み立て**: 符号つきで記録（`operation=merge_queue_overlap_build`、先頭のバッチの request_id）し、step の答えは
+  先頭の `poll` の答え。次の step がまた組み立てる。組み立ての `git_spawns` は自分の数え（`counting_spawns`）で、着地の
+  `batch_landed` の `git_spawns` に混ざらない。
+
+**テスト**: forge-review `merge_queue_git::queue_overlap::a_doc_queue_builds_the_next_train_while_the_front_lands`（着地の途中に
+深さ 2・親 n・base = n の train のバッチができ、両方 landed、4 本が順に 1 本ずつ）、
+`a_front_that_does_not_land_drops_the_train_built_behind_it`（着地の途中に target を動かす: n は `target_moved`、子は
+`predecessor_failed`、古い base に着地したものは無く、動いた target の上に 4 本が順に）、
+`depth_1_builds_the_next_train_after_the_landing`。forge-db `merge_queue::overlap_tests`（親が `landed` で train = base なら深さ 1 で
+受け入れる、違う base・深さ 1・止められたキューは拒む、親が `failed` なら拒みエントリーは順に `queued`）。
+
+**既知の限界**: 効き目（1 周 ≈ 23 s → 組み立ての ≈ 14 s、上限 ≈ 135/分 の見込み）は次の負荷試験で測る。重ねている間は
+1 つの step が DB の接続を 2〜3 本同時に使う。子の組み立てが着地より早く終わったときだけ、そのバッチの記録は `depth = 2` で
+できる（その後の着地で 1 へ繰り上がる）。`merge_queue_batches.depth` だけで重なりを数えると少なく見えるので、測るときは
+`batch_built` の `depth` と `parent_batch_id` を使う。
+重ねた組み立てが拒まれた（親が着地せずに終わった、エントリーが抜けた）とき、train の ref はどのバッチのものでもない train を指したまま
+残ることがある（WARN `train_ref_kept`。次の組み立てが動かし、見回りが消す。正しさには関わらない。database・git のレビューの LOW）。
+重ねている間の DB 接続の数（着地 + merge lock + 組み立て）は `write_pool` の大きさと合わせて次の負荷試験で見る。

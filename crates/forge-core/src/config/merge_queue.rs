@@ -51,8 +51,10 @@
 //!   same time; they land in order. `1` is ADR-0030's one live batch — the
 //!   default and the way back. Raise it only where the runners test that
 //!   many trains at once (plan 18 §5 decision 2: their concurrency is not
-//!   known yet). A document queue (no CI definition) lands in the tick
-//!   that built it, so it has nothing to speculate on at any depth.
+//!   known yet). A document queue (no CI definition) decides its front in
+//!   process and lands it in the step that polls it; at D > 1 that step
+//!   builds the next train on the front's train while the front lands
+//!   (ADR-0037 Amendment 2026-11-29 b), instead of after it.
 //!
 //! The other key of the gate, `merge_queue.doc_lint_strict`, is per
 //! repository and therefore not here: it is read from the base's
