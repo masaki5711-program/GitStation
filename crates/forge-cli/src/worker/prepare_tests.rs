@@ -497,3 +497,80 @@ async fn a_dead_prepare_job_after_its_version_gets_its_checks_answered() {
     assert!(again.iter().all(|r| r.revision == 1), "{again:?}");
     w.t.drop_now().await;
 }
+
+/// The git processes one open-and-drain of a merge request started, by
+/// subcommand (the debug events `forge.git.spawn` on this thread).
+async fn spawns_of(w: &World, source: &str) -> (StoredMergeRequest, Vec<(String, usize)>) {
+    let cap = crate::worker::loop_tests::Captured::default();
+    let guard = cap.install();
+    let mr = w.open(source, "main").await;
+    w.drain().await;
+    drop(guard);
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for e in cap.events() {
+        if e["fields"]["message"] == "forge.git.spawn" {
+            let sub = e["fields"]["subcommand"].as_str().unwrap_or("?").to_owned();
+            *counts.entry(sub).or_default() += 1;
+        }
+    }
+    (mr, counts.into_iter().collect())
+}
+
+fn count(spawns: &[(String, usize)], sub: &str) -> usize {
+    spawns.iter().find(|(s, _)| s == sub).map_or(0, |(_, n)| *n)
+}
+
+/// Merge load test 2026-11-29 §11 (ADR-0037 Amendment 2026-11-29 c): the
+/// prepare of a document merge request asked git five times for one merge
+/// base (version bases, mergeability, risk, spec, conflict scan) and
+/// indexed the merge base again for every merge request on the same target
+/// tip. Now the merge base of (tip, head) is asked once (the spec step's
+/// (head, tip) is its own question), the second merge request on the same
+/// base reads only its own head's tags, and both get the same answers.
+#[tokio::test]
+async fn a_second_doc_mr_on_the_same_base_asks_git_less() {
+    let mut w = World::new().await;
+    let mut files: Vec<(String, String)> = (0..20)
+        .map(|i| (format!("d{i:03}.md"), format!("# Doc {i}\n\nbody\n")))
+        .collect();
+    files.push(("README".to_owned(), "base\n".to_owned()));
+    let all: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let base = commit_on(&w.path, None, &all);
+    w.push("main", Some(&base)).await;
+    w.drain().await;
+    let mut heads = Vec::new();
+    for (source, doc, text) in [
+        ("one", 3, "# Doc 3\n\none\n"),
+        ("two", 7, "# Doc 7\n\ntwo\n"),
+    ] {
+        let mut changed = all.clone();
+        changed[doc].1 = text;
+        let head = commit_on(&w.path, Some(&base), &changed);
+        w.push(source, Some(&head)).await;
+        heads.push(head);
+    }
+    let (one, first) = spawns_of(&w, "one").await;
+    let (two, second) = spawns_of(&w, "two").await;
+    // Before: five merge-base processes per merge request, and the base's
+    // tags read again for the second one.
+    assert!(count(&first, "merge-base") <= 2, "{first:?}");
+    assert!(count(&second, "merge-base") <= 2, "{second:?}");
+    assert!(
+        count(&second, "grep") < count(&first, "grep"),
+        "the base index is kept: {first:?} / {second:?}"
+    );
+    let (mine, theirs) = (runs(&w, &heads[0]).await, runs(&w, &heads[1]).await);
+    assert!(
+        mine.iter()
+            .any(|(name, _, _)| name == forge_core::checks::SPEC_TRACE_CHECK),
+        "{mine:?}"
+    );
+    assert_eq!(mine, theirs, "the same answers");
+    for mr in [&one, &two] {
+        assert_eq!(w.status(mr).await.status, MergeabilityStatus::CanBeMerged);
+    }
+    w.t.drop_now().await;
+}

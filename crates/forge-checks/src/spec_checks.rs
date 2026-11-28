@@ -13,7 +13,8 @@
 //!    links;
 //! 3. the head, read once for the index and the documents
 //!    ([`crate::spec_index::index_head`]), and the merge base with the
-//!    target branch's tip ([`crate::spec_index::index_commit`]; no target
+//!    target branch's tip ([`crate::spec_index::index_commit`], kept
+//!    across versions by [`crate::spec_index::BaseIndexes`]; no target
 //!    branch or no common history: nothing to compare with, every
 //!    requirement and tag at the head is new);
 //! 4. [`assess_lint`] on the head and [`assess_trace`] on
@@ -64,7 +65,7 @@ use forge_git::browse::{Browser, RefLookup};
 use crate::ci_lint::{assess_ci_lint, read_input as read_ci_input, CiLintInput};
 use crate::doc_lint::{assess_doc_lint_wiki, DocLimits, DocTree};
 use crate::doc_wiki::{read_wiki, WikiRead, WikiReadFor};
-use crate::spec_index::{index_commit, index_head, IndexLimits, Indexed, Tags};
+use crate::spec_index::{index_head, BaseIndexes, IndexLimits, Indexed};
 use crate::spec_refs::RepoConfigRead;
 
 /// One database lookup (the project, the merge request, its links).
@@ -393,6 +394,8 @@ pub struct SpecChecks {
     budget: Duration,
     limits: IndexLimits,
     doc_limits: DocLimits,
+    /// The merge bases' indexes read before (merge load test 2026-11-29).
+    bases: BaseIndexes,
 }
 
 impl std::fmt::Debug for SpecChecks {
@@ -474,6 +477,7 @@ impl SpecChecks {
             budget: EVALUATION_BUDGET,
             limits: IndexLimits::default(),
             doc_limits: DocLimits::default(),
+            bases: BaseIndexes::default(),
         }
     }
 
@@ -678,16 +682,24 @@ impl SpecChecks {
             }
             RefLookup::Missing | RefLookup::NotACommit => Compared::Nothing,
         };
-        let base = match &compared {
-            Compared::MergeBase(b) if b == &request.head => head.index.clone(), // clone: the same commit
+        // The merge base's index is kept across versions (`BaseIndexes`:
+        // the same commit for every merge request on one target tip).
+        let kept;
+        let base: &SpecIndex = match &compared {
+            Compared::MergeBase(b) if b == &request.head => &head.index,
             Compared::MergeBase(b) => {
-                index_commit(&self.browse, repo.id, b.as_str(), &self.limits, Tags::Read)
-                    .await?
-                    .index
+                kept = self
+                    .bases
+                    .index(&self.browse, repo.id, b.as_str(), &self.limits)
+                    .await?;
+                &kept
             }
-            Compared::Nothing => SpecIndex::default(),
+            Compared::Nothing => {
+                kept = Arc::default();
+                &kept
+            }
         };
-        let trace = trace_merge_request(&base, &head.index, &linked, &head.external);
+        let trace = trace_merge_request(base, &head.index, &linked, &head.external);
         // Plan 13 stage 4 part A: the documents this version revises,
         // recorded for the rule "one open revision per document" (only
         // for the merge request's current head: a job of an older version

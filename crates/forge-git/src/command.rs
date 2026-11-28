@@ -57,6 +57,9 @@ pub struct Git {
     config: Arc<GitConfig>,
     slots: Arc<Semaphore>,
     pub(crate) streams: crate::stream::StreamLimits,
+    /// The merge bases this handle and its clones asked git for
+    /// (`crate::merge_base_memo`).
+    pub(crate) merge_bases_known: Arc<crate::merge_base_memo::MergeBaseMemo>,
 }
 
 /// Captured result of a successful invocation. stderr is not exposed: it may
@@ -94,6 +97,7 @@ impl Git {
             config: Arc::new(config),
             slots,
             streams,
+            merge_bases_known: Arc::default(),
         }
     }
 

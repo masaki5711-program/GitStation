@@ -1483,3 +1483,68 @@ prepare 200 本より armed の確かめ直しが先、ほかの確かめ直し�
 重ねた組み立てが拒まれた（親が着地せずに終わった、エントリーが抜けた）とき、train の ref はどのバッチのものでもない train を指したまま
 残ることがある（WARN `train_ref_kept`。次の組み立てが動かし、見回りが消す。正しさには関わらない。database・git のレビューの LOW）。
 重ねている間の DB 接続の数（着地 + merge lock + 組み立て）は `write_pool` の大きさと合わせて次の負荷試験で見る。
+
+## 追記（2026-11-29 c、負荷試験の再測定 §11 の対策）— prepare 1 回の git の仕事を減らす（同じ merge base を 1 回だけ聞く、merge base の索引を取っておく）
+
+**背景**: §11（`docs/handoff/2026-11-28-merge-load-after-s10.md`）で、捌く速さを決めているのは worker の枠（prepare の取り出しの待ち
+p50 48〜54 s、5 枠すべてが埋まるのは 69〜77 %）だった。§8 で枠を増やすと 1 回ずつが遅くなったので、枠ではなく仕事を減らす。
+
+**測ったこと**（`forge_mload6` の `forge.jobs` と worker のログ、2 回分。実行時間 = `finished_at` −（`run_after` + `ready_to_claim_ms`））:
+
+| 種類 | 件数（MR あたり） | 枠を使った秒 | 1 回 p50 / p95 | 取り出しの待ち p50 |
+|---|---|---|---|---|
+| `merge_request.prepare` | 400（1） | **897.5（70 %）** | 1.82 / 4.87 s | 53.5 s |
+| `merge_request.mergeability` | 668（1.7） | 243.5（19 %） | 0.37 / 0.90 s | 4.7 s |
+| `merge_request.conflict_scan` | 400（1） | 97.8（8 %） | 0.14 / 0.99 s | 28.4 s |
+| `search.index_documents` | 410 | 33.0 | 0.04 s | 1.0 s |
+| `check.spec_drift` | 400（1） | 7.2 | 0.01 s | 0.6 s |
+| `ci.pipeline_create` | 562 | 4.8 | 0.01 s | 0.2 s |
+
+prepare の中（`forge.review.prepared`）: refresh 160 s・mergeability 279 s・checks 456 s（その中の risk 111 s・spec 345 s）。
+実 git のテスト（文書 20 本の MR）で数えた prepare + conflict_scan の git の起動は **32 回**: refresh 6・mergeability 7・risk 4・
+spec 10・conflict_scan 4 ほか。段ごとの時間は起動 1 回 ≈ 55〜75 ms でほぼ説明できる（Windows の起動の重さ）。
+同じ (target の tip, head) の `merge-base` を refresh・mergeability・risk・conflict_scan が別々に起動し（spec の (head, tip) と合わせて 5 回）、
+spec の段は MR ごとに merge base の索引（`.forge/repo.yml`・spec のディレクトリ・`@req` の `git grep`）を読み直していた
+（同じ target の tip で開いた MR は同じ merge base）。
+
+**選ばなかったこと**（証拠から）:
+
+- **取り出しの段（`priority_sql`）を変えない**。conflict_scan はもう一番下の段 5（`PRIORITY_AGING_SECS` を超えて待ったものは段 3）、
+  spec_drift・index_documents は段 3 で prepare（段 2）より下。prepare が待つのは段のせいではなく、種類ごとの上限（`KIND_CAPS` の prepare 3 + 専用の枠 `review.worker_prepare_slots` 1 = 同時に 4）で、
+  測ったときの 5 枠（`job_slots=4 prepare_slots=1`）の残りがほかの種類を流している。段を下げても prepare の同時の数は増えない。
+- **ジョブの重ね合わせ（dedupe）を足さない**。conflict_scan・spec_drift は MR あたり 1 件で重複は無く、mergeability の同じ
+  (MR, head, target) の重複は 12 件だけ（既存のまとめの窓が効いている）。index_documents・spec_drift は合わせて 3 % 未満。
+
+**決めたこと**（利用者の常設の指示「推奨で進めて」による。ジョブ・状態・スキーマは変えない）:
+
+1. **merge base は (リポジトリ, a, b) ごとに 1 回だけ git に聞く**（forge-git `merge_base_memo`）。2 つのコミットの id はその歴史の
+   すべてを名指すので、答えは変わらない。`Git` のハンドル（とその clone。worker のジョブはすべて `Storage` の 1 つの `Git` を
+   使う）が答えを覚える。`Git::merge_base` は `merge_bases`（`--all`）の `best` を返す（`git merge-base` は `--all` の一覧の先頭を
+   出すので答えは同じ）ので、両方が 1 回を分け合う。順は問いの一部（いくつも base があるとき git の選びが順に従うことがある）。
+   失敗（timeout・無いオブジェクト）は覚えない。4096 組を超えたら一番古い組から捨てる。同じ組を同時に聞き逃した 2 つは
+   どちらも git に聞く（答えは同じ）。`--all` の出力の上限（4 KiB）で切れたときも先頭の base が答え（今まで通り）。
+   `--all` の 2 行目以降が壊れていたら `unexpected_output` になる（前の 1 行の呼び出しには無かった失敗。git が壊れた出力を
+   出すときだけ）。覚えた答えを
+   返すときは debug `forge.git.merge_base_remembered`。`Browser::merge_base`（spec の段の (head, tip)）は変えていない。
+2. **merge base の spec の索引を最近の 4 つだけ取っておく**（forge-checks `spec_index::BaseIndexes`、`SpecChecks` が 1 つ持つ）。
+   `index_commit(…, Tags::Read)` の答えはコミットと上限（`IndexLimits`）が同じなら変わらない。キーは (リポジトリ, コミット, 上限)。
+   最近使っていないものから捨てる（索引は `IndexLimits` で大きさが決まっている）。失敗は取っておかない。取っておいた索引を
+   使うときは debug `forge.spec_index.base_kept`。head の索引・doc-lint・ci-lint・wiki・文書の改訂の記録は毎回読む（今まで通り）。
+
+**正しさ**: RepoId は使い回されない。リポジトリのディレクトリを同じパスで作り直す・バックアップから戻すと、無くなったコミットの
+merge base や索引を覚えたままのことがあるが、同じ prepare の続き（merge-tree・diff-tree・head の読み取り）が同じコミットを git で読むので、
+失敗はそこで符号つきで出る（隠れない）。**復元・作り直しの後は worker を起動し直す**（覚えたものは消える）。`BaseIndexes` は
+1 つのデータベースの `SpecChecks` のもの（RepoId はデータベースごと）。どちらも「同じ入力に同じ答え」を返すだけで、判定・チェックの結果・マージの条件は変わらない。マージが必要なチェックを
+飛ばすことは無い（prepare の段も、確かめ直しも、着地の前の読み直しも今まで通り走る）。target の tip・ref・MR の状態は
+覚えない（動くもの）。覚えるのはコミットの id から決まるものだけ。
+
+**テスト**: forge-git `mergeability::tests::a_merge_base_is_asked_of_git_once_per_pair`（同じ組は clone を通しても 1 回、
+`merge_bases` とも分け合う、逆の順・別の組は別、失敗は毎回聞く、新しいハンドルは聞く）、`merge_base_memo::tests::the_memo_starts_over_past_its_bound`。
+forge-checks `spec_checks::a_merge_base_index_is_read_once_per_commit`（`index_commit` と同じ索引、2 回目は起動 0、失敗は取っておかない、
+4 つを超えたら一番古いものを捨てる）。forge-cli `worker::prepare::tests::a_second_doc_mr_on_the_same_base_asks_git_less`
+（文書の MR 1 本目の `merge-base` 5 → 2 回、起動の合計 32 → 29。同じ base の 2 本目は 24 回・`git grep` 1 回。2 本の答えは同じ）。
+
+**既知の限界**: 効き目（MR あたり起動 −3〜−8 回、prepare p50 1.8 s の 1〜2 割の見込み）は次の負荷試験で測る。残る大きなものは
+for-each-ref（ref の読み取り、MR あたり 7〜9 回）と diff-tree で、ref は動くので覚えられない（読みを 1 回にまとめるのは段を
+またぐ変更になる）。prepare の前に target の扇が確かめ直す MR の 288 件（2 回分）は `no_version`（まだ版が無い）で WARN の
+`check_failed` になる（計 29 s）。扇の対象から版の無い MR を外せるかは別に見る。

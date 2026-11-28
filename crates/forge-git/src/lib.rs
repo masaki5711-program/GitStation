@@ -58,6 +58,7 @@ pub mod gate;
 pub mod gzip;
 pub mod hidden_refs;
 pub mod maintenance;
+mod merge_base_memo;
 pub mod merge_result;
 pub mod mergeability;
 mod metrics;

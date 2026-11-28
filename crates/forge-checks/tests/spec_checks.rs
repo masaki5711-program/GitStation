@@ -588,3 +588,78 @@ async fn the_spec_system_type_default_withholds_the_documents() {
         .expect("index");
     assert!(i.index.confidential_paths().is_empty());
 }
+
+/// Merge load test 2026-11-29 §11 (ADR-0037 Amendment 2026-11-29 c): the
+/// spec step of every version indexed its merge base again — the same
+/// commit for every merge request opened on one target tip. The index of
+/// a commit never changes, so the last few are kept: the same commit is
+/// read once (the same index as [`index_commit`]), another commit or other
+/// bounds are read,
+/// a failure is never kept, and the oldest is dropped past the bound.
+#[tokio::test]
+async fn a_merge_base_index_is_read_once_per_commit() {
+    use forge_checks::spec_index::{BaseIndexes, BASE_INDEXES_KEPT};
+    let r = repo().await;
+    let limits = IndexLimits::default();
+    let commits: Vec<String> = (0..=BASE_INDEXES_KEPT)
+        .map(|i| {
+            commit(
+                &r.path,
+                &[
+                    ("spec/a.md", SPEC_A),
+                    ("tests/t.rs", format!("// @req ZEVA-CFG-1 {i}\n").as_bytes()),
+                ],
+            )
+        })
+        .collect();
+    let bases = BaseIndexes::default();
+    let read = |c: &str| {
+        let c = c.to_owned();
+        let (bases, browser, id) = (&bases, &r.browser, r.id);
+        let limits = &limits;
+        async move {
+            forge_git::counting_spawns(async {
+                let got = bases.index(browser, id, &c, limits).await;
+                (got, forge_git::scoped_git_spawns())
+            })
+            .await
+        }
+    };
+    let (first, spawns) = read(&commits[0]).await;
+    let first = first.expect("index");
+    assert!(spawns > 0, "read from git");
+    let direct = index_commit(&r.browser, r.id, &commits[0], &limits, Tags::Read)
+        .await
+        .expect("index");
+    assert_eq!(*first, direct.index, "the index index_commit builds");
+    let (again, spawns) = read(&commits[0]).await;
+    assert_eq!(again.expect("index"), first);
+    assert_eq!(spawns, 0, "kept");
+    let other = IndexLimits {
+        max_files: 1,
+        ..IndexLimits::default()
+    };
+    let spawns = forge_git::counting_spawns(async {
+        let got = bases.index(&r.browser, r.id, &commits[0], &other).await;
+        assert!(got.is_ok(), "other bounds");
+        forge_git::scoped_git_spawns()
+    })
+    .await;
+    assert!(spawns > 0, "other bounds are another index");
+
+    let missing = "e".repeat(40);
+    for _ in 0..2 {
+        let (err, spawns) = read(&missing).await;
+        assert!(err.is_err(), "a missing commit fails");
+        assert!(spawns > 0, "a failure is read again");
+    }
+
+    for c in &commits[1..] {
+        let (got, spawns) = read(c).await;
+        assert!(got.is_ok() && spawns > 0, "another commit is read");
+    }
+    let (_, spawns) = read(&commits[0]).await;
+    assert!(spawns > 0, "the oldest was dropped past the bound");
+    let (_, spawns) = read(&commits[BASE_INDEXES_KEPT]).await;
+    assert_eq!(spawns, 0, "the newest is kept");
+}

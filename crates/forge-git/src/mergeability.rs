@@ -218,7 +218,9 @@ impl Git {
     }
 
     /// The best common ancestor of `a` and `b` (`None`: they share no
-    /// history).
+    /// history): the best of [`Self::merge_bases`] (`git merge-base`
+    /// prints the first of the list `--all` prints), so the two share one
+    /// git call per pair (`crate::merge_base_memo`).
     pub async fn merge_base(
         &self,
         storage: &StorageRoot,
@@ -227,28 +229,16 @@ impl Git {
         b: &ObjectId,
         timeout: Duration,
     ) -> Result<Option<ObjectId>, ForgeError> {
-        let repo = storage.existing(id)?;
-        let captured = self
-            .command("merge-base")
-            .revision(Revision::object_id(a.as_str())?)
-            .revision(Revision::object_id(b.as_str())?)
-            .repo(&repo)
-            .timeout(timeout)
-            .output_accepting(MERGE_BASE_OUTPUT_BYTES, &[0, 1])
-            .await
-            .map_err(|e| e.with_context("repo_id", id.get()))?;
-        match captured.exit_code {
-            Some(0) => one_id(&captured.output.stdout, "merge-base").map(Some),
-            Some(1) => Ok(None),
-            Some(_) | None => Err(unexpected("merge-base", "unexpected_output")),
-        }
+        Ok(self.merge_bases(storage, id, a, b, timeout).await?.best)
     }
 
     /// Every merge base of `a` and `b` in one call (`merge-base --all`):
     /// the best one, as [`Self::merge_base`] answers it, and whether there
     /// are others (plan 18 S4: a head with several merge bases has no
     /// single diff that describes what its merge changes, so its path set
-    /// is stored as incomplete).
+    /// is stored as incomplete). An answer is kept on this handle and its
+    /// clones (the pair's history never changes, `crate::merge_base_memo`);
+    /// a failure is not.
     pub async fn merge_bases(
         &self,
         storage: &StorageRoot,
@@ -258,6 +248,9 @@ impl Git {
         timeout: Duration,
     ) -> Result<MergeBases, ForgeError> {
         let repo = storage.existing(id)?;
+        if let Some(known) = self.merge_bases_known.get(&repo, a, b) {
+            return Ok(known);
+        }
         let captured = self
             .command("merge-base")
             .arg("--all")
@@ -268,16 +261,18 @@ impl Git {
             .output_accepting(MERGE_BASE_OUTPUT_BYTES, &[0, 1])
             .await
             .map_err(|e| e.with_context("repo_id", id.get()))?;
-        match captured.exit_code {
-            Some(0) => merge_bases_of(&captured.output.stdout, false),
-            Some(1) => Ok(MergeBases {
+        let bases = match captured.exit_code {
+            Some(0) => merge_bases_of(&captured.output.stdout, false)?,
+            Some(1) => MergeBases {
                 best: None,
                 several: false,
-            }),
+            },
             // Stopped at the cap: more bases than the cap holds.
-            None if captured.truncated => merge_bases_of(&captured.output.stdout, true),
-            Some(_) | None => Err(unexpected("merge-base", "unexpected_output")),
-        }
+            None if captured.truncated => merge_bases_of(&captured.output.stdout, true)?,
+            Some(_) | None => return Err(unexpected("merge-base", "unexpected_output")),
+        };
+        self.merge_bases_known.put(&repo, a, b, &bases);
+        Ok(bases)
     }
 
     /// Whether `ancestor` is an ancestor of (or equal to) `descendant`.
