@@ -28,7 +28,11 @@
 //! the most recently updated first, at most the configured fan-out cap
 //! (`review.mergeability_fanout_max`); the rest are only marked `unchecked`
 //! (their merge stays blocked, never "mergeable") and the overflow is
-//! logged once at warn (`forge.review.mergeability_deferred`). A deleted
+//! logged once at warn (`forge.review.mergeability_deferred`). Each check
+//! is ready `review.mergeability_coalesce_ms` after the push (unless the
+//! queued check it replaces was due sooner): landings within that window
+//! leave one check per merge request, against the newest tip (merge load
+//! test 2026-11-28 §7; `forge.review.mergeability_coalesced`, debug). A deleted
 //! target is checked too: the job finds no tip and stores `check_failed
 //! reason=target_missing`. A cut list (`refs_truncated`) names no target:
 //! the version jobs it enqueues for every open merge request compare the
@@ -59,7 +63,7 @@ use forge_core::{EventType, RequestId};
 use forge_errors::{ErrorCode, ForgeError};
 
 use super::mergeability::{
-    carry_forward_on, defer_checks_on, not_checked, request_check_on, settled_on,
+    carry_forward_on, defer_checks_on, not_checked, request_check_coalesced_on, settled_on,
 };
 use super::prepare::prepare_job;
 use super::versions::{RefreshRequest, RefreshTrigger};
@@ -76,12 +80,14 @@ pub const MAX_REFRESH_FANOUT: i64 = 500;
 pub const REFRESH_SUBSCRIBER: &str = "merge-request-refresh";
 
 /// The subscriber; it holds the mergeability fan-out cap
-/// (`review.mergeability_fanout_max`) and whether landings are filtered by
-/// path (`review.path_filter`).
+/// (`review.mergeability_fanout_max`), whether landings are filtered by
+/// path (`review.path_filter`) and the coalescing window of a target
+/// push's checks (`review.mergeability_coalesce_ms`).
 #[derive(Debug, Clone, Copy)]
 pub struct MergeRequestRefresh {
     mergeability_fanout: u32,
     path_filter: bool,
+    mergeability_coalesce: std::time::Duration,
 }
 
 impl Default for MergeRequestRefresh {
@@ -97,7 +103,21 @@ impl MergeRequestRefresh {
         Self {
             mergeability_fanout: mergeability_fanout.max(1),
             path_filter: forge_core::config::ReviewConfig::DEFAULT_PATH_FILTER,
+            // Zero unless set (`forge worker` passes the configured one).
+            mergeability_coalesce: std::time::Duration::ZERO,
         }
+    }
+
+    /// The window a target push's checks wait for the next landing in
+    /// (`review.mergeability_coalesce_ms`, merge load test 2026-11-28 §7):
+    /// each job is ready `window` after the push unless the queued job it
+    /// replaces was due sooner, so landings within it leave one check per
+    /// merge request against the newest tip. Zero (the default of
+    /// [`Self::new`]): ready at once, as before.
+    #[must_use]
+    pub fn with_mergeability_coalesce(mut self, window: std::time::Duration) -> Self {
+        self.mergeability_coalesce = window;
+        self
     }
 
     /// Whether a landing re-checks only the merge requests its paths may
@@ -290,12 +310,12 @@ impl MergeRequestRefresh {
         }
         let origin = event.request_id().unwrap_or_else(RequestId::generate);
         for id in &ids {
-            request_check_on(
+            request_check_coalesced_on(
                 tx.conn(),
                 MergeRequestId::new(*id),
                 project,
-                origin.clone(), // clone: each job keeps the origin request
-                Some(event.seq),
+                (origin.clone(), Some(event.seq)), // clone: each job keeps the origin request
+                self.mergeability_coalesce,
             )
             .await?;
         }

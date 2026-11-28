@@ -54,6 +54,20 @@ write_max_connections = 5
 read_max_connections = 5
 min_connections = 0
 
+[review]
+# `forge worker`'s job slots (merge load test 2026-11-17 F2 / 2026-11-28 §7,
+# ADR-0037). Together they are at most half of write_max_connections: with
+# the pool of 5 above that is 2 general slots and no prepare-only slot.
+# Raise write_max_connections to 10 for the defaults (4 + 1).
+# worker_job_concurrency = 4
+# Extra slots that run only `merge_request.prepare` (a new merge request's
+# version and checks), never waiting behind the mergeability checks of a
+# landing. 0 turns the lane off.
+# worker_prepare_slots = 1
+# A target push's mergeability checks wait this long (ms) for the next
+# landing: one check per merge request for the landings within it. 0: none.
+# mergeability_coalesce_ms = 1000
+
 [api]
 cursor_keys_file = "/etc/forge/secrets/cursor-keys"
 

@@ -31,6 +31,18 @@
 //! Idle (plan 18 S2): on a [`Db`] with a wake hub ([`Db::with_wake`]) a
 //! caller whose run found nothing awaits [`JobRunner::wait_for_work`]
 //! instead of sleeping its own poll period (`super::idle`).
+//!
+//! **Reserved lane** (merge load test 2026-11-28 §7, ADR-0037 Amendment
+//! 2026-11-28): [`JobRunner::reserve`] names kinds that extra runs
+//! ([`JobRunner::run_reserved_once_until`], `forge worker`'s
+//! `review.worker_prepare_slots`) claim exclusively. A reserved run is not
+//! counted against the per-kind caps of the general runs (so the general
+//! runs can never fill the lane's place), shares the ordering keys and the
+//! claim gate (one merge request's jobs still never run at once), and
+//! waits on its own wake subscription
+//! ([`JobRunner::wait_for_reserved_work`]): one notification wakes one
+//! idle run per subscription, so a reserved run never swallows the wake a
+//! general run needed, nor the reverse.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -90,13 +102,33 @@ pub struct JobRunner {
     gate: tokio::sync::Mutex<()>,
     /// The idle wait, on a [`Db`] with a wake hub (`super::idle`).
     wake: Option<Arc<JobWake>>,
+    /// The reserved lane ([`Self::reserve`]); `None`: no lane.
+    reserved: Option<Reserved>,
+}
+
+/// The kinds of the reserved lane and the lane's own idle wait.
+struct Reserved {
+    kinds: Vec<JobKind>,
+    wake: Option<Arc<JobWake>>,
+}
+
+/// Which runs a claim is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    /// Every registered kind, each under its cap.
+    General,
+    /// Only the reserved kinds, beside the caps.
+    Reserved,
 }
 
 /// The jobs of a runner that run now.
 #[derive(Debug, Default)]
 struct InFlight {
+    /// The general runs' jobs per kind (what the caps count).
     per_kind: BTreeMap<JobKind, usize>,
-    /// Their ordering keys (`super::ordering_key`).
+    /// The reserved runs' jobs (never counted against a cap).
+    reserved: usize,
+    /// The ordering keys of all of them (`super::ordering_key`).
     keys: BTreeSet<String>,
 }
 
@@ -106,16 +138,21 @@ struct Slot {
     in_flight: Arc<Mutex<InFlight>>,
     kind: JobKind,
     key: Option<String>,
+    lane: Lane,
 }
 
 impl Slot {
-    fn take(in_flight: &Arc<Mutex<InFlight>>, job: &ClaimedJob) -> Self {
+    fn take(in_flight: &Arc<Mutex<InFlight>>, job: &ClaimedJob, lane: Lane) -> Self {
         let key = ordering_key(&job.kind, &job.payload);
         {
             // A poisoned lock still holds counts that are right: every
             // change below is one statement.
             let mut held = in_flight.lock().unwrap_or_else(PoisonError::into_inner);
-            *held.per_kind.entry(job.kind.clone()).or_insert(0) += 1; // clone: the map owns its key
+            match lane {
+                // clone: the map owns its key
+                Lane::General => *held.per_kind.entry(job.kind.clone()).or_insert(0) += 1,
+                Lane::Reserved => held.reserved += 1,
+            }
             if let Some(k) = &key {
                 held.keys.insert(k.clone()); // clone: the set owns its key
             }
@@ -124,6 +161,7 @@ impl Slot {
             in_flight: Arc::clone(in_flight),
             kind: job.kind.clone(), // clone: the slot outlives the borrow
             key,
+            lane,
         }
     }
 }
@@ -134,8 +172,13 @@ impl Drop for Slot {
             .in_flight
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(n) = held.per_kind.get_mut(&self.kind) {
-            *n = n.saturating_sub(1);
+        match self.lane {
+            Lane::General => {
+                if let Some(n) = held.per_kind.get_mut(&self.kind) {
+                    *n = n.saturating_sub(1);
+                }
+            }
+            Lane::Reserved => held.reserved = held.reserved.saturating_sub(1),
         }
         if let Some(k) = &self.key {
             held.keys.remove(k);
@@ -187,8 +230,51 @@ impl JobRunner {
             in_flight: Arc::new(Mutex::new(InFlight::default())),
             gate: tokio::sync::Mutex::new(()),
             wake: JobWake::of(&db).map(Arc::new),
+            reserved: None,
             db,
         }
+    }
+
+    /// Reserve a lane for `kinds` (each must have a handler already): the
+    /// runs of [`Self::run_reserved_once_until`] claim only them, beside the
+    /// caps, sharing the ordering keys (module docs). Called again, it
+    /// replaces the lane; an empty list removes it.
+    pub fn reserve(&mut self, kinds: &[JobKind]) -> Result<(), ForgeError> {
+        if let Some(missing) = kinds.iter().find(|k| !self.handlers.contains_key(*k)) {
+            return Err(ForgeError::new(ErrorCode::Internal)
+                .with_context("operation", "jobs.reserve")
+                .with_context("reason", "unregistered_reserved_kind")
+                .with_context("kind", missing.as_str()));
+        }
+        self.reserved = (!kinds.is_empty()).then(|| Reserved {
+            kinds: kinds.to_vec(),
+            // Its own subscription: the lane's wakes are its own.
+            wake: JobWake::of(&self.db).map(Arc::new),
+        });
+        Ok(())
+    }
+
+    /// The kinds of the reserved lane (empty: none).
+    pub fn reserved_kinds(&self) -> Vec<JobKind> {
+        self.reserved
+            .as_ref()
+            .map(|r| r.kinds.clone()) // clone: the caller owns its list
+            .unwrap_or_default()
+    }
+
+    fn wake_of(&self, lane: Lane) -> Option<&Arc<JobWake>> {
+        match lane {
+            Lane::General => self.wake.as_ref(),
+            Lane::Reserved => self.reserved.as_ref().and_then(|r| r.wake.as_ref()),
+        }
+    }
+
+    /// Every wake of this runner (a run's end frees what either lane may
+    /// claim: its ordering key).
+    fn wakes(&self) -> impl Iterator<Item = &Arc<JobWake>> {
+        self.wake_of(Lane::General)
+            .into_iter()
+            .chain(self.wake_of(Lane::Reserved))
     }
 
     /// This runner waits on the wake hub of its [`Db`]: a caller whose run
@@ -210,6 +296,23 @@ impl JobRunner {
                 wake.wait(&self.db, &self.kinds(), takes_now).await
             }
             None => Ok(()),
+        }
+    }
+
+    /// [`Self::wait_for_work`] of a reserved run: a notification for a
+    /// reserved kind, the due time of its next scheduled job, or the
+    /// safety-net period, on the lane's own subscription. Returns at once
+    /// without a lane or a hub. Cancel-safe.
+    pub async fn wait_for_reserved_work(&self) -> Result<(), ForgeError> {
+        match &self.reserved {
+            Some(Reserved {
+                kinds,
+                wake: Some(wake),
+            }) => {
+                let takes_now = |kind: &str| kinds.iter().any(|k| k.as_str() == kind);
+                wake.wait(&self.db, kinds, takes_now).await
+            }
+            _ => Ok(()),
         }
     }
 
@@ -235,23 +338,27 @@ impl JobRunner {
         self.caps.insert(kind.clone(), max); // clone: the map owns its key
     }
 
-    /// The kinds a claim may take now (under their cap) and the ordering
+    /// The kinds a claim of `lane` may take now (a general one: under
+    /// their cap; a reserved one: the reserved kinds) and the ordering
     /// keys running now.
-    fn claimable(&self) -> (Vec<JobKind>, Vec<String>) {
+    fn claimable(&self, lane: Lane) -> (Vec<JobKind>, Vec<String>) {
         let held = self
             .in_flight
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let kinds = self
-            .handlers
-            .keys()
-            .filter(|kind| {
-                self.caps
-                    .get(*kind)
-                    .is_none_or(|cap| held.per_kind.get(*kind).copied().unwrap_or(0) < cap.get())
-            })
-            .cloned()
-            .collect();
+        let kinds = match lane {
+            Lane::General => self
+                .handlers
+                .keys()
+                .filter(|kind| {
+                    self.caps.get(*kind).is_none_or(|cap| {
+                        held.per_kind.get(*kind).copied().unwrap_or(0) < cap.get()
+                    })
+                })
+                .cloned()
+                .collect(),
+            Lane::Reserved => self.reserved_kinds(),
+        };
         (kinds, held.keys.iter().cloned().collect())
     }
 
@@ -261,7 +368,7 @@ impl JobRunner {
             .in_flight
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        held.per_kind.values().sum()
+        held.per_kind.values().sum::<usize>() + held.reserved
     }
 
     /// Another bound for an aborted handler to end (tests).
@@ -314,25 +421,55 @@ impl JobRunner {
         stop: impl Future<Output = ()>,
         grace: Duration,
     ) -> Result<Option<Ran>, ForgeError> {
+        self.run_in(Lane::General, stop, grace).await
+    }
+
+    /// One run of the reserved lane ([`Self::reserve`]): a job of a
+    /// reserved kind, beside the caps (none ready, or no lane: `Ok(None)`).
+    pub async fn run_reserved_once(&self) -> Result<Option<Ran>, ForgeError> {
+        self.run_reserved_once_until(std::future::pending(), Duration::ZERO)
+            .await
+    }
+
+    /// [`Self::run_reserved_once`] that stops when `stop` resolves, as
+    /// [`Self::run_once_until`].
+    pub async fn run_reserved_once_until(
+        &self,
+        stop: impl Future<Output = ()>,
+        grace: Duration,
+    ) -> Result<Option<Ran>, ForgeError> {
+        if self.reserved.is_none() {
+            return Ok(None);
+        }
+        self.run_in(Lane::Reserved, stop, grace).await
+    }
+
+    async fn run_in(
+        &self,
+        lane: Lane,
+        stop: impl Future<Output = ()>,
+        grace: Duration,
+    ) -> Result<Option<Ran>, ForgeError> {
+        let own_wake = self.wake_of(lane);
         let (job, slot, claimed_at, ready_for) = {
             // One claim at a time: a cap or an ordering key is decided and
             // taken together.
             let _gate = self.gate.lock().await;
-            if let Some(wake) = &self.wake {
+            if let Some(wake) = own_wake {
                 wake.claim_starts();
             }
-            let (kinds, busy) = self.claimable();
+            let (kinds, busy) = self.claimable(lane);
             let Some((job, ready_for)) = claim_timed(&self.db, &self.worker, &kinds, &busy).await?
             else {
-                if let Some(wake) = &self.wake {
+                if let Some(wake) = own_wake {
                     wake.found_nothing();
                 }
                 return Ok(None);
             };
-            if let Some(wake) = &self.wake {
+            if let Some(wake) = own_wake {
                 wake.claimed(&job, ready_for, &self.worker);
             }
-            let slot = Slot::take(&self.in_flight, &job);
+            let slot = Slot::take(&self.in_flight, &job, lane);
             (job, slot, tokio::time::Instant::now(), ready_for)
         };
         let request_id = job.request_id();
@@ -353,17 +490,21 @@ impl JobRunner {
             // kind's place) stays taken until its lease ends, when the
             // reaper may hand the job out again (module docs).
             let lease_end = claimed_at + job.timeout.get() + super::LEASE_SLACK;
-            let wake = self.wake.clone(); // clone: the timer outlives this run
+            // clone: the timer outlives this run
+            let wakes: Vec<Arc<JobWake>> = self.wakes().cloned().collect();
             tokio::spawn(async move {
                 tokio::time::sleep_until(lease_end).await;
                 drop(slot);
-                if let Some(wake) = wake {
+                for wake in wakes {
                     wake.place_freed();
                 }
             });
-        } else if let Some(wake) = &self.wake {
-            // Before this run's place is given back (the end of the scope).
-            wake.run_ended();
+        } else {
+            // Before this run's place is given back (the end of the scope):
+            // its ordering key frees work of either lane.
+            for wake in self.wakes() {
+                wake.run_ended();
+            }
         }
         Ok(Some(outcome))
     }

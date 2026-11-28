@@ -264,7 +264,11 @@ async fn the_main_runner_claims_every_handler_kind() {
         assert!(registered.contains(*kind), "a cap for no handler: {kind}");
         assert!(*cap >= 1, "{kind}");
     }
-    let runner = super::jobs::main_runner(&t.db, &storage).expect("runner");
+    let runner = super::jobs::main_runner(&t.db, &storage, 0).expect("runner");
+    assert!(
+        runner.reserved_kinds().is_empty(),
+        "no prepare slots: no lane"
+    );
     let kinds = runner.kinds();
     let claimed_kinds: std::collections::BTreeSet<String> =
         kinds.iter().map(|k| k.as_str().to_owned()).collect();
@@ -283,5 +287,31 @@ async fn the_main_runner_claims_every_handler_kind() {
         out.insert(job.kind.as_str().to_owned());
     }
     assert_eq!(out, registered);
+    t.drop_now().await;
+}
+
+/// Merge load test 2026-11-28 §7 (ADR-0037 Amendment 2026-11-28): with
+/// `review.worker_prepare_slots` the main runner reserves the prepare lane
+/// (only `merge_request.prepare`), and the worker starts that many lane
+/// tasks beside the general slots.
+#[tokio::test]
+async fn prepare_slots_reserve_the_prepare_lane() {
+    let t = FreshDb::migrated().await;
+    let (_root, storage) = super::provision::tests::storage();
+    let runner = super::jobs::main_runner(&t.db, &storage, 2).expect("runner");
+    let lane: Vec<String> = runner
+        .reserved_kinds()
+        .iter()
+        .map(|k| k.as_str().to_owned())
+        .collect();
+    assert_eq!(lane, [forge_db::review::PREPARE_JOB]);
+    assert_eq!(super::jobs::PREPARE_LANE, [forge_db::review::PREPARE_JOB]);
+    use super::Task::{JobLane, JobRunner};
+    assert_eq!(
+        super::job_slot_tasks(4, 2),
+        [JobRunner, JobRunner, JobRunner, JobLane, JobLane]
+    );
+    assert_eq!(super::job_slot_tasks(1, 0), []);
+    assert_eq!(super::job_slot_tasks(0, 1), [JobLane]);
     t.drop_now().await;
 }

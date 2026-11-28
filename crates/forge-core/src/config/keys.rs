@@ -242,6 +242,16 @@ pub const KEYS: &[Key] = &[
         "review.worker_job_concurrency",
         "FORGE_REVIEW_WORKER_JOB_CONCURRENCY",
     ),
+    // Merge load test 2026-11-28 §7 (ADR-0037 Amendment 2026-11-28): the
+    // worker's prepare-only slots and the target push's coalescing window.
+    number(
+        "review.worker_prepare_slots",
+        "FORGE_REVIEW_WORKER_PREPARE_SLOTS",
+    ),
+    number(
+        "review.mergeability_coalesce_ms",
+        "FORGE_REVIEW_MERGEABILITY_COALESCE_MS",
+    ),
     // Plan 18 S4 (ADR-0037 (c)): the path-aware mergeability and its cap.
     boolean("review.path_filter", "FORGE_REVIEW_PATH_FILTER"),
     number("review.paths_max", "FORGE_REVIEW_PATHS_MAX"),

@@ -82,7 +82,14 @@ impl World {
         for handler in handlers(&t.db, &storage).expect("handlers") {
             runner.register(handler).expect("register");
         }
-        let registry = registry(&ReviewConfig::default()).expect("registry");
+        // These tests read each check right after its push: no coalescing
+        // window (`review.mergeability_coalesce_ms` 0; the window has its
+        // own tests in forge-db).
+        let review = ReviewConfig {
+            mergeability_coalesce_ms: 0,
+            ..ReviewConfig::default()
+        };
+        let registry = registry(&review).expect("registry");
         for subscriber in registry.iter() {
             register(&t.db, subscriber.as_ref(), Start::Head)
                 .await

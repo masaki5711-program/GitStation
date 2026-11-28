@@ -63,6 +63,11 @@
      - `config_key=review.worker_job_concurrency`（`forge worker` が同時に動かすジョブの数）: `below_min`（0）、`above_max`（17 以上。16 まで）、
        `above_half_write_pool`（`database.write_max_connections` の半分より多い。プールを広げるか値を下げる）、`invalid`（整数でない）。
        未設定なら 4（書き込みのプールの半分が 4 より小さければその数）。`FORGE_REVIEW_WORKER_JOB_CONCURRENCY` か設定ファイルの `[review] worker_job_concurrency`
+     - `config_key=review.worker_prepare_slots`（`forge worker` が `merge_request.prepare` だけに使う枠の数。ADR-0037 追記 2026-11-28）: `above_max`（9 以上。8 まで）、
+       `above_half_write_pool`（`review.worker_job_concurrency` と合わせて `database.write_max_connections` の半分より多い。プールを広げるか、どちらかを下げる）、
+       `invalid`（整数でない）。未設定なら 1（プールの半分に余りが無ければ 0）。`FORGE_REVIEW_WORKER_PREPARE_SLOTS` か設定ファイルの `[review] worker_prepare_slots`
+     - `config_key=review.mergeability_coalesce_ms`（target の push の後、確かめ直しを取り出すまで待つ時間）: `above_max`（60001 以上。60000 まで）、
+       `invalid`（整数でない）。未設定なら 1000。0 で窓を切る。`FORGE_REVIEW_MERGEABILITY_COALESCE_MS` か設定ファイルの `[review] mergeability_coalesce_ms`
      - `config_key=review.path_filter`（計画 18 S4。着地のたびに「着地したパスと重なりうる MR」だけを確かめ直し、残りの結果を新しい先端へ持ち越す。
        Runbook `merge-request-mergeability`）: `invalid`（`true` / `false` 以外）。未設定なら `true`。**`false` は停止スイッチ**（S4 より前と同じく、
        着地のたびに target の開いた MR をすべて確かめ直す）。`FORGE_REVIEW_PATH_FILTER` か設定ファイルの `[review] path_filter`

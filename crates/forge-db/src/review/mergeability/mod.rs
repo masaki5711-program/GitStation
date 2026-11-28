@@ -82,7 +82,8 @@ pub(crate) use paths::{carry_forward_on, paths_rule, peer_interacts_sql, settled
 pub use paths::{interacts_sql, recheck_if_carried, stored_paths};
 pub use request::DEFER_MAX;
 pub(crate) use request::{
-    defer_checks_on, downgrade_on, request_check_asking_on, request_check_on,
+    defer_checks_on, downgrade_on, request_check_asking_on, request_check_coalesced_on,
+    request_check_on,
 };
 pub use request::{
     request_check, request_check_backstop, settle_backstop, sweep_missing_merge_results,
