@@ -287,13 +287,24 @@ pub const PRIORITY_AGING_SECS: i64 = 300;
 ///
 /// - 0: the train pipeline of a merge queue (`ci.pipeline_create` with
 ///   `source = merge_queue`) and `repository.provision`;
-/// - 1: `merge_request.refresh` and `merge_request.prepare` (a pushed
-///   head, F7; plan 18 S6) and the mergeability
-///   check of a merge request with a live queue entry;
-/// - 2: everything else, and any job ready for longer than
+/// - 1: the mergeability check of a merge request a merge waits on — one
+///   with a live queue entry, or one auto-merge waits on (`armed`, the
+///   target fan-out's own condition: `review::armed_sql`; merge
+///   load test 2026-11-28 §9, ADR-0037 Amendment 2026-11-29). Before the
+///   prepares, not with them: within a tier the oldest `run_after` goes
+///   first, and the queued prepares are older than a landing's checks (the
+///   armed ones waited p50 27 s behind them). Bounded, so the prepares are
+///   never starved: one queued check per merge request (a newer request
+///   replaces it), each run decides it (no longer waiting) until the next
+///   landing, and only merge requests already prepared can be armed; and a
+///   refresh or prepare ready for longer than [`PRIORITY_AGING_SECS`]
+///   joins this tier (its older `run_after` puts it before the checks);
+/// - 2: `merge_request.refresh` and `merge_request.prepare` (a pushed
+///   head, F7; plan 18 S6);
+/// - 3: everything else, and any job ready for longer than
 ///   [`PRIORITY_AGING_SECS`];
-/// - 3: the other mergeability checks (a target push's fan-out);
-/// - 4: `merge_request.conflict_scan` (advisory).
+/// - 4: the other mergeability checks (a target push's fan-out);
+/// - 5: `merge_request.conflict_scan` (advisory).
 ///
 /// The payload's id is cast only when it is digits (a malformed payload
 /// never fails the claim of every job).
@@ -301,24 +312,28 @@ pub(crate) fn priority_sql() -> String {
     use crate::pipelines::{Source, PIPELINE_CREATE_JOB};
     use crate::repositories::PROVISION_JOB;
     use crate::review::{CONFLICT_SCAN_JOB, MERGEABILITY_JOB, PREPARE_JOB, REFRESH_JOB};
+    let mr = "CASE WHEN j.payload ->> 'merge_request_id' ~ '^[0-9]{1,18}$' \
+              THEN (j.payload ->> 'merge_request_id')::bigint END";
     format!(
         "CASE \
            WHEN j.kind = '{PIPELINE_CREATE_JOB}' \
                 AND j.payload ->> 'source' = '{queue}' THEN 0 \
            WHEN j.kind = '{PROVISION_JOB}' THEN 0 \
-           WHEN j.kind IN ('{REFRESH_JOB}', '{PREPARE_JOB}') THEN 1 \
-           WHEN j.kind = '{MERGEABILITY_JOB}' AND EXISTS ( \
+           WHEN j.kind IN ('{REFRESH_JOB}', '{PREPARE_JOB}') \
+                AND j.run_after < pg_catalog.now() \
+                - pg_catalog.make_interval(secs => {PRIORITY_AGING_SECS}) THEN 1 \
+           WHEN j.kind = '{MERGEABILITY_JOB}' AND (EXISTS ( \
                 SELECT 1 FROM forge.merge_queue_entries e \
                  WHERE e.state IN ('queued', 'testing') \
-                   AND e.merge_request_id = CASE \
-                       WHEN j.payload ->> 'merge_request_id' ~ '^[0-9]{{1,18}}$' \
-                       THEN (j.payload ->> 'merge_request_id')::bigint END) THEN 1 \
+                   AND e.merge_request_id = {mr}) OR {armed}) THEN 1 \
+           WHEN j.kind IN ('{REFRESH_JOB}', '{PREPARE_JOB}') THEN 2 \
            WHEN j.run_after < pg_catalog.now() \
-                - pg_catalog.make_interval(secs => {PRIORITY_AGING_SECS}) THEN 2 \
-           WHEN j.kind = '{MERGEABILITY_JOB}' THEN 3 \
-           WHEN j.kind = '{CONFLICT_SCAN_JOB}' THEN 4 \
-           ELSE 2 END",
+                - pg_catalog.make_interval(secs => {PRIORITY_AGING_SECS}) THEN 3 \
+           WHEN j.kind = '{MERGEABILITY_JOB}' THEN 4 \
+           WHEN j.kind = '{CONFLICT_SCAN_JOB}' THEN 5 \
+           ELSE 3 END",
         queue = Source::MergeQueue.as_str(),
+        armed = crate::review::armed_sql(mr),
     )
 }
 

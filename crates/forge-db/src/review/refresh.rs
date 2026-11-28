@@ -42,6 +42,10 @@
 //! reason=target_missing`. A cut list (`refs_truncated`) names no target:
 //! the version jobs it enqueues for every open merge request compare the
 //! stored pair with the current one and request the checks that are stale.
+//! **One fan-out per landing** (merge load test 2026-11-28 §9, ADR-0037
+//! Amendment 2026-11-29): a target an applied merge moved on from later
+//! (a batch step that is not the last one; `continued_targets`) is left to
+//! that newer event; `forge.review.mergeability_fanout_continued` (debug).
 //!
 //! **Path filter** (plan 18 S4, ADR-0037 (c); `review.path_filter`): a
 //! merge's event says what the landing changed (the payload's `landed`
@@ -70,6 +74,7 @@ use forge_errors::{ErrorCode, ForgeError};
 use super::mergeability::{
     carry_forward_on, defer_checks_on, not_checked, request_check_coalesced_on, settled_on,
 };
+use super::merges::MERGE_PUSHED_KEY;
 use super::prepare::prepare_job;
 use super::versions::{RefreshRequest, RefreshTrigger};
 use crate::jobs::enqueue_on;
@@ -86,6 +91,33 @@ pub const MAX_REFRESH_FANOUT: i64 = 500;
 /// `BlockReason::MergeabilityUnknown`): such a merge request is checked
 /// first by a target push (ADR-0037 Amendment 2026-11-28).
 pub const AUTO_MERGE_WAITS_ON_MERGEABILITY: &str = "mergeability_unknown";
+
+/// The SQL condition "auto-merge waits on the mergeability of the merge
+/// request whose id is the SQL expression `mr`" — armed and prepared:
+/// `waiting reason=mergeability_unknown` on the current head of an open
+/// merge request, its check not ended (a `check_failed` or decided one is
+/// not waiting on a push), the project's mode acting, no stop. The ONE
+/// definition of `armed`: the target push's fan-out selects by it (oldest
+/// first) and the job claim raises such a recheck above the prepares
+/// (`jobs::queue::priority_sql`; ADR-0037 Amendments 2026-11-28 and
+/// 2026-11-29). `mr` is SQL the caller writes (never user input); a NULL
+/// id is never armed.
+pub(crate) fn armed_sql(mr: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM forge.merge_requests am \
+           JOIN forge.auto_merge_states s ON s.merge_request_id = am.id \
+            AND s.head_sha = am.head_sha AND s.state = 'waiting' \
+            AND s.reason = '{AUTO_MERGE_WAITS_ON_MERGEABILITY}' \
+           LEFT JOIN forge.project_auto_merge a ON a.project_id = am.project_id \
+           LEFT JOIN forge.merge_request_mergeability g ON g.merge_request_id = am.id \
+          WHERE am.id = ({mr}) AND am.state = 'open' \
+            AND coalesce(a.mode, 'full') IN ('conditional', 'full') \
+            AND coalesce(g.status, 'unchecked') IN ('unchecked', 'checking') \
+            AND a.stopped_at IS NULL \
+            AND NOT EXISTS (SELECT 1 FROM forge.auto_merge_instance i \
+                            WHERE i.stopped_at IS NOT NULL))"
+    )
+}
 
 /// The subscriber's name (its row in forge.event_subscribers).
 pub const REFRESH_SUBSCRIBER: &str = "merge-request-refresh";
@@ -217,6 +249,81 @@ pub(crate) fn pushed_branches(event: &SourceEvent) -> Result<PushedBranches, For
     Ok(Some((moved, deleted)))
 }
 
+/// The branches `event` moved to a tip that an APPLIED merge moved on from
+/// (its `expected_old`) LATER — its own `repository.pushed`
+/// (`merge_pushed:<merge_id>`) is sequenced after `event`: a step of a
+/// landing that is not the last one (a merge-queue batch writes one event
+/// per merge, a→b, b→c, …, in one transaction). Their target fan-out is
+/// left to the event of the newer tip, which checks every merge request
+/// against the live tip anyway: one fan-out per landing, not one per merge
+/// (merge load test 2026-11-28 §9 item 4, ADR-0037 Amendment 2026-11-29).
+/// The newer event is committed with that merge's `applied` state (tx2),
+/// so it always exists; the final tip has no successor and fans out. A
+/// push back to an old tip is not skipped (that tip's successor was
+/// sequenced before it); a deleted branch is never continued. Logged at
+/// debug (the skip is the ordinary case of every batch).
+async fn continued_targets(
+    event: &SourceEvent,
+    tx: &mut DerivedTx<'_>,
+    project: forge_core::ProjectId,
+) -> Result<Vec<String>, ForgeError> {
+    let mut names = Vec::new();
+    let mut tips = Vec::new();
+    let refs = event
+        .payload
+        .get("refs")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| bad_payload(event, "refs"))?;
+    for entry in refs {
+        let name = entry.get("ref").and_then(serde_json::Value::as_str);
+        let kind = entry.get("kind").and_then(serde_json::Value::as_str);
+        let new = entry.get("new").and_then(serde_json::Value::as_str);
+        match (name, kind, new) {
+            (Some(name), Some(kind), Some(new))
+                if kind != "delete" && name.starts_with("refs/heads/") =>
+            {
+                names.push(name.to_owned());
+                tips.push(new.to_owned());
+            }
+            // `pushed_branches` already refused a missing ref or kind; a
+            // listed ref without its new tip is simply never skipped.
+            _ => {}
+        }
+    }
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    // With the newer event's seq (the first one): if that event were ever
+    // quarantined, the log names the event whose fan-out was relied on.
+    let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
+        "SELECT r.name, min(e.seq) FROM unnest($2::text[], $3::text[]) AS r (name, tip) \
+         JOIN forge.merge_request_merges x ON x.project_id = $1 AND x.state = 'applied' \
+          AND x.target_branch = r.name COLLATE \"C\" AND x.expected_old = r.tip \
+         JOIN forge.events e ON e.dedup_key = '{MERGE_PUSHED_KEY}:' || x.id::text \
+          AND e.seq > $4 \
+         GROUP BY r.name"
+    ))
+    .bind(project.get())
+    .bind(&names)
+    .bind(&tips)
+    .bind(event.seq)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|e| query_error("review.mergeability_continued", e))?;
+    if !rows.is_empty() {
+        tracing::debug!(
+            target: "forge_db",
+            event = "forge.review.mergeability_fanout_continued",
+            request_id = %event.request_id,
+            project_id = project.get(),
+            source_seq = event.seq,
+            continued = ?rows,
+            "a later landing moved on from this tip; its event (seq) checks the merge requests of these targets"
+        );
+    }
+    Ok(rows.into_iter().map(|(name, _seq)| name).collect())
+}
+
 impl MergeRequestRefresh {
     async fn on_push(&self, event: &SourceEvent, tx: &mut DerivedTx<'_>) -> Result<(), ForgeError> {
         let project = event
@@ -225,20 +332,25 @@ impl MergeRequestRefresh {
         let pushed = pushed_branches(event)?;
         if let Some((moved, deleted)) = &pushed {
             let targets: Vec<String> = moved.iter().chain(deleted).cloned().collect();
-            self.on_targets(event, tx, project, &targets).await?;
+            let continued = continued_targets(event, tx, project).await?;
+            self.on_targets(event, tx, project, &targets, &continued)
+                .await?;
         }
         let moved = pushed.map(|(moved, _)| moved);
         Self::on_sources(event, tx, project, moved).await
     }
 
     /// The mergeability checks of the open merge requests targeting one of
-    /// `targets` (module docs).
+    /// `targets` (module docs). The landed paths are carried forward for
+    /// every target; the `continued` ones ([`continued_targets`]) request
+    /// and defer nothing — the newer landing's event does.
     async fn on_targets(
         &self,
         event: &SourceEvent,
         tx: &mut DerivedTx<'_>,
         project: forge_core::ProjectId,
         targets: &[String],
+        continued: &[String],
     ) -> Result<(), ForgeError> {
         if targets.is_empty() {
             return Ok(());
@@ -292,36 +404,47 @@ impl MergeRequestRefresh {
             }
             Err(None) => {}
         }
+        let requested: Vec<String> = targets
+            .iter()
+            .filter(|t| !continued.contains(t))
+            .cloned() // clone: the query binds its own list
+            .collect();
+        let targets = requested.as_slice();
+        if targets.is_empty() {
+            if let Some((carried, settled)) = filtered {
+                tracing::info!(
+                    target: "forge_db",
+                    event = "forge.review.mergeability_carried",
+                    request_id = %event.request_id,
+                    project_id = project.get(),
+                    source_seq = event.seq,
+                    paths_complete = true,
+                    carried,
+                    settled,
+                    rechecked = 0,
+                    "a landing's mergeability results were carried forward; a later landing's event checks the rest"
+                );
+            }
+            return Ok(());
+        }
         let cap = i64::from(self.mergeability_fanout);
-        // ADR-0037 Amendment 2026-11-28: the ones auto-merge waits on (armed
-        // and prepared: `waiting reason=mergeability_unknown` on the current
-        // head, its check not ended — a `check_failed` or decided one is
-        // not waiting on this push — the mode acts, no stop) first, the
-        // oldest first; the other
-        // slots go to the most recently updated, as before.
-        let rows: Vec<(i64, bool)> = sqlx::query_as(
+        // ADR-0037 Amendment 2026-11-28: the ones auto-merge waits on
+        // ([`armed_sql`]) first, the oldest first; the other slots go to
+        // the most recently updated, as before.
+        let rows: Vec<(i64, bool)> = sqlx::query_as(&format!(
             "SELECT id, armed FROM (SELECT m.id, m.created_at, m.updated_at, \
-             (s.merge_request_id IS NOT NULL \
-              AND coalesce(a.mode, 'full') IN ('conditional', 'full') \
-              AND coalesce(g.status, 'unchecked') IN ('unchecked', 'checking') \
-              AND a.stopped_at IS NULL \
-              AND NOT EXISTS (SELECT 1 FROM forge.auto_merge_instance i \
-                              WHERE i.stopped_at IS NOT NULL)) AS armed \
+             {armed} AS armed \
              FROM forge.merge_requests m \
-             LEFT JOIN forge.project_auto_merge a ON a.project_id = m.project_id \
-             LEFT JOIN forge.auto_merge_states s ON s.merge_request_id = m.id \
-              AND s.head_sha = m.head_sha AND s.state = 'waiting' AND s.reason = $5 \
-             LEFT JOIN forge.merge_request_mergeability g ON g.merge_request_id = m.id \
              WHERE m.project_id = $1 AND m.state = 'open' \
              AND m.target_branch = ANY($2) AND m.id <> ALL($4)) c \
              ORDER BY armed DESC, CASE WHEN armed THEN created_at END, \
              CASE WHEN armed THEN id END, updated_at DESC, id LIMIT $3",
-        )
+            armed = armed_sql("m.id"),
+        ))
         .bind(project.get())
         .bind(targets)
         .bind(cap)
         .bind(&kept)
-        .bind(AUTO_MERGE_WAITS_ON_MERGEABILITY)
         .fetch_all(tx.conn())
         .await
         .map_err(|e| query_error("review.mergeability_targets", e))?;

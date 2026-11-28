@@ -285,6 +285,11 @@ pub enum MergeFinished {
     MergeRequestNotOpen(MergeRequestState),
 }
 
+/// The dedup key prefix of a merge's `repository.pushed` event
+/// (`merge_pushed:<merge_id>`); the refresh subscriber finds a later
+/// landing's event by it (`review::refresh`, one fan-out per landing).
+pub(crate) const MERGE_PUSHED_KEY: &str = "merge_pushed";
+
 fn merged_key(prefix: &'static str, merge_id: i64) -> Result<DedupKey, ForgeError> {
     DedupKey::new(prefix, &[DedupPart::Id(merge_id)])
 }
@@ -585,7 +590,7 @@ async fn finish_step(tx: &mut ChangeTx, one: &ToFinish<'_>) -> Result<Finished, 
         change,
         merged_key("merge_request_merged", merge_id)?,
         pushed,
-        merged_key("merge_pushed", merge_id)?,
+        merged_key(MERGE_PUSHED_KEY, merge_id)?,
         push.repository_id.get(),
     )?;
     Ok(Finished::Record(
