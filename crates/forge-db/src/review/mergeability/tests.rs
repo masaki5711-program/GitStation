@@ -56,7 +56,7 @@ pub(super) async fn web(t: &FreshDb) -> (UserId, CreatedProject) {
     (alice.user_id, web)
 }
 
-async fn open_to(
+pub(super) async fn open_to(
     t: &FreshDb,
     who: UserId,
     p: ProjectId,
@@ -430,11 +430,11 @@ async fn a_target_push_checks_open_merge_requests_up_to_the_fanout_cap() {
     subscribers::register(&t.db, &subscriber, Start::Head)
         .await
         .expect("register");
-    let a = open_to(&t, alice, p, "a", "main").await;
-    let b = open_to(&t, alice, p, "b", "main").await;
-    let c = open_to(&t, alice, p, "c", "main").await;
-    let other = open_to(&t, alice, p, "d", "release").await;
-    let closed = open_to(&t, alice, p, "e", "main").await;
+    let a = open_at_a(&t, alice, p, "a", "main").await;
+    let b = open_at_a(&t, alice, p, "b", "main").await;
+    let c = open_at_a(&t, alice, p, "c", "main").await;
+    let other = open_at_a(&t, alice, p, "d", "release").await;
+    let closed = open_at_a(&t, alice, p, "e", "main").await;
     let _done = close_mr_decided(
         &t.db,
         &as_user(alice, "req-close"),
@@ -544,7 +544,7 @@ async fn repeated_target_pushes_keep_one_queued_check_per_merge_request() {
         .expect("register");
     let mut mrs = Vec::new();
     for name in ["a", "b", "c", "d", "e"] {
-        mrs.push(open_to(&t, alice, p, name, "main").await);
+        mrs.push(open_at_a(&t, alice, p, name, "main").await);
     }
     for round in 0..3 {
         push(
@@ -594,9 +594,9 @@ async fn a_deferred_merge_request_loses_its_queued_check() {
     subscribers::register(&t.db, &subscriber, Start::Head)
         .await
         .expect("register");
-    let x = open_to(&t, alice, p, "x", "main").await;
-    let y = open_to(&t, alice, p, "y", "main").await;
-    let z = open_to(&t, alice, p, "z", "main").await;
+    let x = open_at_a(&t, alice, p, "x", "main").await;
+    let y = open_at_a(&t, alice, p, "y", "main").await;
+    let z = open_at_a(&t, alice, p, "z", "main").await;
     let main = |request: &str| {
         (
             request.to_owned(),
@@ -834,10 +834,10 @@ async fn the_sweep_requests_unchecked_rows_without_a_live_job_oldest_first() {
     let t = FreshDb::migrated().await;
     let (alice, web) = web(&t).await;
     let p = web.project_id;
-    let first = open_to(&t, alice, p, "a", "main").await;
-    let second = open_to(&t, alice, p, "b", "main").await;
-    let live = open_to(&t, alice, p, "c", "main").await;
-    let closed = open_to(&t, alice, p, "d", "main").await;
+    let first = open_at_a(&t, alice, p, "a", "main").await;
+    let second = open_at_a(&t, alice, p, "b", "main").await;
+    let live = open_at_a(&t, alice, p, "c", "main").await;
+    let closed = open_at_a(&t, alice, p, "d", "main").await;
     let origin = || RequestId::parse("req-r").expect("id");
     for mr in [&first, &second, &live, &closed] {
         request_check(&t.db, mr.id, origin())
@@ -1178,7 +1178,7 @@ async fn landings_within_the_coalescing_window_leave_one_check() {
     subscribers::register(&t.db, &subscriber, Start::Head)
         .await
         .expect("register");
-    let mr = open_to(&t, alice, p, "a", "main").await;
+    let mr = open_at_a(&t, alice, p, "a", "main").await;
     let worker = crate::jobs::WorkerId::generate();
     let kinds = [crate::jobs::JobKind::parse(MERGEABILITY_JOB).expect("kind")];
     for round in 0..3 {
