@@ -1,5 +1,7 @@
 //! Requesting checks (see the module documentation of `mergeability`).
 
+use std::time::Duration;
+
 use forge_core::ids::{MergeRequestId, ProjectId};
 use forge_core::{ObjectId, RequestId};
 use forge_errors::ForgeError;
@@ -82,6 +84,55 @@ pub(crate) async fn request_check_asking_on(
             check_seq = seq,
             "a mergeability job for this request already existed"
         );
+    }
+    Ok(seq)
+}
+
+/// [`request_check_on`] for a target push's fan-out (merge load test
+/// 2026-11-28 §7, ADR-0037 Amendment 2026-11-28,
+/// `review.mergeability_coalesce_ms`): the new job is ready `window` from
+/// now — or when the queued job of an older request it replaces was, if
+/// that is sooner (a job in line keeps its place). The window is counted
+/// from the first landing that queued a check, not moved by each one (no
+/// starvation under a steady stream of landings): the landings within it
+/// leave at most ONE queued check of `mr`, of the newest seq, instead of a
+/// check claimed at once and run again after the next landing. A check
+/// already running is not stopped (a landing after its claim still asks
+/// for one more). `window` zero: [`request_check_on`]. The new seq.
+pub(crate) async fn request_check_coalesced_on(
+    conn: &mut PgConnection,
+    mr: MergeRequestId,
+    project: ProjectId,
+    (origin, origin_event_seq): (RequestId, Option<i64>),
+    window: Duration,
+) -> Result<i64, ForgeError> {
+    if window.is_zero() {
+        return request_check_on(conn, mr, project, origin, origin_event_seq).await;
+    }
+    let (seq, inherited) = bump_on(conn, mr, project).await?;
+    let job = job_of(mr, seq, (origin, origin_event_seq), inherited)?;
+    let done = enqueue_superseding_after_on(conn, &job, mr.get(), Some(window)).await?;
+    match done.enqueued {
+        Enqueued::Queued(_) if done.superseded > 0 => {
+            // The older request's queued check now runs for this seq.
+            tracing::debug!(
+                target: "forge_db",
+                event = "forge.review.mergeability_coalesced",
+                merge_request_id = mr.get(),
+                check_seq = seq,
+                superseded = done.superseded,
+                coalesce_ms = window.as_millis(),
+                "a queued check of an older target tip was replaced by the newest"
+            );
+        }
+        Enqueued::Queued(_) => {}
+        Enqueued::Deduped => tracing::warn!(
+            target: "forge_db",
+            event = "forge.review.mergeability_job_deduped",
+            merge_request_id = mr.get(),
+            check_seq = seq,
+            "a mergeability job for this request already existed"
+        ),
     }
     Ok(seq)
 }

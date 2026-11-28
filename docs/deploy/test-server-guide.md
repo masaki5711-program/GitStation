@@ -326,6 +326,8 @@ tls_root_cert = "<INTERNAL_CA_PEM>"
 | `review.mergeability_fanout_max` | `FORGE_REVIEW_MERGEABILITY_FANOUT_MAX` | target の 1 回の push でマージできるかを確かめ直す MR の数の上限（1〜500。超えた分は `unchecked`） | 任意 | 50 |
 | `review.check_run_retention_days` | `FORGE_REVIEW_CHECK_RUN_RETENTION_DAYS` | チェックの実行（と注釈）を `updated_at` からこの日数で消す（開いている MR の今の head は残す。30〜3650。Runbook `checks-reporting` の E） | 任意 | 180 |
 | `review.worker_job_concurrency` | `FORGE_REVIEW_WORKER_JOB_CONCURRENCY` | `forge worker` が同時に動かすジョブの数（1〜16、`database.write_max_connections` の半分まで。種類ごとの上限もある。負荷試験 2026-11-17 F2） | 任意 | 4（書き込みのプールの半分が 4 より小さければその数） |
+| `review.worker_prepare_slots` | `FORGE_REVIEW_WORKER_PREPARE_SLOTS` | `forge worker` が `merge_request.prepare` だけに使う枠の数（0〜8。`review.worker_job_concurrency` と合わせて書き込みのプールの半分まで。0 で切る。負荷試験 2026-11-28 §7、ADR-0037 追記 2026-11-28） | 任意 | 1（プールの半分に余りが無ければ 0） |
+| `review.mergeability_coalesce_ms` | `FORGE_REVIEW_MERGEABILITY_COALESCE_MS` | target の push の後、mergeability の確かめ直しを取り出すまで待つ時間（0〜60000 ms。窓の中の着地は MR ごとに 1 回の確かめにまとまる。0 で切る） | 任意 | 1000 |
 | `review.path_filter` / `paths_max` | `FORGE_REVIEW_PATH_FILTER` / `FORGE_REVIEW_PATHS_MAX` | 着地のたびに、着地したパスと重なりうる MR だけマージできるかを確かめ直し、残りは結果を持ち越す（計画 18 S4。`false` で止めると着地ごとに全件を確かめ直す）／変更パスの集合の上限（1〜20000。超えた変更は常に確かめ直す。Runbook `merge-request-mergeability`） | 任意 | true / 5000 |
 | `ci.mr_pipeline_on_target_move` | `FORGE_CI_MR_PIPELINE_ON_TARGET_MOVE` | target が進んだだけのマージ結果にも MR パイプラインを積む（計画 18 S5。既定の `false` では新しい head の最初のマージ結果だけ。`true` は S5 より前の動き。読むのは `forge worker`。Runbook `merge-blocked`） | 任意 | false |
 | `jobs.safety_poll_ms` | `FORGE_JOBS_SAFETY_POLL_MS` | 暇なジョブ実行が通知（`forge_jobs`）なしでも自分で見に行く間隔、ミリ秒（100〜60000。計画 18 S2）。1000 にすると計画 18 より前の「1 秒ごと」に戻る | 任意 | 10000 |

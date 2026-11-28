@@ -1159,3 +1159,68 @@ async fn can_be_merged_is_announced_only_where_auto_merge_acts() {
     );
     hub.stop(Duration::from_secs(10)).await.expect("stop");
 }
+
+/// Merge load test 2026-11-28 §7 (ADR-0037 Amendment 2026-11-28): with a
+/// coalescing window (`review.mergeability_coalesce_ms`) a landing's check
+/// is not claimed at once, so the next landings within the window replace
+/// it instead of running it again: three landings leave ONE job of the
+/// newest seq (one job row ever, the others replaced while queued), and
+/// when the window has passed exactly one check is claimed. Without the
+/// window the first check is claimable at once (one run per landing when
+/// a worker is idle between landings).
+#[tokio::test]
+async fn landings_within_the_coalescing_window_leave_one_check() {
+    let t = FreshDb::migrated().await;
+    let (alice, web) = web(&t).await;
+    let p = web.project_id;
+    let subscriber =
+        MergeRequestRefresh::new(50).with_mergeability_coalesce(std::time::Duration::from_secs(60));
+    subscribers::register(&t.db, &subscriber, Start::Head)
+        .await
+        .expect("register");
+    let mr = open_to(&t, alice, p, "a", "main").await;
+    let worker = crate::jobs::WorkerId::generate();
+    let kinds = [crate::jobs::JobKind::parse(MERGEABILITY_JOB).expect("kind")];
+    for round in 0..3 {
+        push(
+            &t,
+            alice,
+            &format!("req-land-{round}"),
+            &PushRecord {
+                repository_id: web.repository_id,
+                updates: vec![pushed("refs/heads/main", PushUpdateKind::FastForward)],
+            },
+        )
+        .await;
+        drain(&t, &subscriber).await;
+        assert!(
+            crate::jobs::claim(&t.db, &worker, &kinds)
+                .await
+                .expect("claim")
+                .is_none(),
+            "landing {round}: the check waits for the window"
+        );
+    }
+    let newest = mergeability_written(&t.db, mr.id)
+        .await
+        .expect("read")
+        .expect("row")
+        .check_seq;
+    assert_eq!(queued_checks(&t).await, [(mr.id.get(), newest)]);
+    assert_eq!(checks(&t).await.len(), 1, "one job row for three landings");
+    // The window passes.
+    t.exec_superuser(
+        "UPDATE forge.jobs SET run_after = now() WHERE kind = 'merge_request.mergeability'",
+    )
+    .await;
+    let job = crate::jobs::claim(&t.db, &worker, &kinds)
+        .await
+        .expect("claim")
+        .expect("the one check");
+    assert_eq!(job.payload["check_seq"].as_i64(), Some(newest));
+    assert!(crate::jobs::claim(&t.db, &worker, &kinds)
+        .await
+        .expect("claim")
+        .is_none());
+    t.drop_now().await;
+}

@@ -287,6 +287,10 @@ enum Task {
     /// One job per run (forge-db `jobs::JobRunner::run_once`), in
     /// `review.worker_job_concurrency` tasks (`run_all`).
     JobRunner,
+    /// One prepare job per run (forge-db
+    /// `jobs::JobRunner::run_reserved_once`), in
+    /// `review.worker_prepare_slots` tasks (`run_all`; none at 0).
+    JobLane,
     /// Expired leases (forge-db `jobs::JobRunner::reap_and_report`).
     JobReaper,
     /// The audit seal (forge-db `seal::seal_due`, ADR-0018 §4).
@@ -519,7 +523,10 @@ fn registry_with(
         // may interact with (`review.path_filter`; false: every one).
         .with(Arc::new(
             forge_db::review::MergeRequestRefresh::new(review.mergeability_fanout_max)
-                .with_path_filter(review.path_filter),
+                .with_path_filter(review.path_filter)
+                // Merge load test 2026-11-28 §7: one check per merge request
+                // for the landings within `review.mergeability_coalesce_ms`.
+                .with_mergeability_coalesce(review.mergeability_coalesce()),
         ))?
         .with(Arc::new(forge_db::work_items::WorkItemSync))?
         // M3 X2 (`independent`): every merge request version asks for its
@@ -617,6 +624,7 @@ impl Task {
         match self {
             Self::Sequencer => "sequencer",
             Self::JobRunner => "job_runner",
+            Self::JobLane => "job_lane",
             Self::JobReaper => "job_reaper",
             Self::AuditSeal => "audit_seal",
             Self::Subscribers => subscribers::NAME,
@@ -652,6 +660,7 @@ impl Task {
         match self {
             Self::Sequencer => SEQUENCER_PERIOD,
             Self::JobRunner => jobs::JOB_POLL_PERIOD,
+            Self::JobLane => jobs::JOB_POLL_PERIOD,
             Self::JobReaper => jobs::REAP_PERIOD,
             Self::AuditSeal => seal::SEAL_POLL_PERIOD,
             Self::Subscribers => subscribers::PERIOD,
@@ -716,6 +725,10 @@ impl Task {
             Self::JobRunner => {
                 let stop = shared.shutdown.clone(); // clone: the run waits on its own receiver
                 jobs::run_job(&shared.jobs, shared.grace, stop).await
+            }
+            Self::JobLane => {
+                let stop = shared.shutdown.clone(); // clone: the run waits on its own receiver
+                jobs::run_reserved_job(&shared.jobs, shared.grace, stop).await
             }
             Self::JobReaper => jobs::reap(&shared.jobs).await,
             Self::AuditSeal => seal::run_seal(db, &shared.seal_keys, &shared.seal_draining).await,
@@ -891,7 +904,7 @@ pub(crate) async fn run_full(
     (webhook, deploy): (WebhookLane, Option<deploy::DeployLane>),
     shutdown: watch::Receiver<bool>,
 ) -> Result<(), ForgeError> {
-    let runner = jobs::main_runner(db, storage)?;
+    let runner = jobs::main_runner(db, storage, review.worker_prepare_slots)?;
     let maintenance = match maintenance {
         Some((cfg, mirror_cfg)) => Some(MaintenanceTask {
             runner: Arc::new(maintenance::runner(db, storage, cfg)?),
@@ -908,7 +921,11 @@ pub(crate) async fn run_full(
         .transpose()?;
     run_all(
         db,
-        (runner, review.worker_job_concurrency),
+        (
+            runner,
+            review.worker_job_concurrency,
+            review.worker_prepare_slots,
+        ),
         registry_with(review, notify.as_ref(), Some(db), webhook.runner.is_some())?,
         jobs::SHUTDOWN_GRACE,
         keys,
@@ -939,7 +956,7 @@ pub(crate) async fn run_with_notify(
     let runner = JobRunner::new(db.clone(), forge_db::jobs::WorkerId::generate()); // clone: pool handles
     run_all(
         db,
-        (runner, 1),
+        (runner, 1, 0),
         registry_with(&ReviewConfig::default(), Some(&notify), None, false)?,
         Duration::from_secs(5),
         keys,
@@ -970,7 +987,7 @@ pub(crate) async fn run_with(
 ) -> Result<(), ForgeError> {
     run_all(
         db,
-        (runner, 1),
+        (runner, 1, 0),
         registry,
         grace,
         keys,
@@ -1003,8 +1020,9 @@ type Lanes = (
 
 async fn run_all(
     db: &Db,
-    // The main job runner and its number of slots (`review.worker_job_concurrency`).
-    (runner, slots): (JobRunner, u32),
+    // The main job runner, its number of slots (`review.worker_job_concurrency`)
+    // and of prepare-lane slots (`review.worker_prepare_slots`).
+    (runner, slots, prepare_slots): (JobRunner, u32, u32),
     registry: Registry,
     grace: Duration,
     keys: Arc<SealKeys>,
@@ -1018,6 +1036,11 @@ async fn run_all(
         worker_id = runner.worker_id().as_str(),
         job_kinds = runner.kinds().len(),
         job_slots = slots,
+        prepare_slots = if runner.reserved_kinds().is_empty() {
+            0
+        } else {
+            prepare_slots
+        },
         "forge.worker.jobs"
     );
     if let Some(m) = &maintenance {
@@ -1071,10 +1094,29 @@ async fn run_all(
     let mut runners: Vec<Runner> = tasks.iter().map(|task| task.runner(&shared)).collect();
     // Merge load test 2026-11-17 (F2): the main job runner in `slots`
     // tasks (one is in `tasks`); they share its caps and ordering keys.
-    for _ in 1..slots.max(1) {
-        runners.push(Task::JobRunner.runner(&shared));
+    // 2026-11-28 §7: and the prepare lane's tasks, when it is reserved.
+    let lane = !shared.jobs.reserved_kinds().is_empty();
+    if !lane {
+        // Never silent: every prepare job then waits for a general slot.
+        tracing::info!(
+            reason = "review.worker_prepare_slots is 0 (unset: no room left in half of database.write_max_connections)",
+            job_slots = slots,
+            "forge.worker.prepare_lane_off"
+        );
+    }
+    for task in job_slot_tasks(slots, if lane { prepare_slots } else { 0 }) {
+        runners.push(task.runner(&shared));
     }
     supervise(runners, MAX_BACKOFF, shutdown).await
+}
+
+/// The job tasks [`run_all`] adds to the one `JobRunner` of [`tasks`]:
+/// `slots - 1` more general runs and `prepare_slots` prepare-lane runs.
+fn job_slot_tasks(slots: u32, prepare_slots: u32) -> Vec<Task> {
+    let general = (1..slots.max(1)).map(|_| Task::JobRunner);
+    general
+        .chain((0..prepare_slots).map(|_| Task::JobLane))
+        .collect()
 }
 
 #[cfg(test)]

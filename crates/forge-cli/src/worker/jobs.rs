@@ -27,6 +27,14 @@
 //! holds at most a few write-pool connections at a time, hence the bound
 //! of half the write pool.
 //!
+//! **Prepare lane** (merge load test 2026-11-28 §7, ADR-0037 Amendment
+//! 2026-11-28): `review.worker_prepare_slots` (default 1) more tasks run
+//! only `merge_request.prepare` (forge-db `JobRunner::reserve`): beside
+//! prepare's cap in the general slots, sharing the ordering keys, woken on
+//! their own subscription ([`run_reserved_job`]). However many
+//! mergeability checks the landings fan out, a new merge request's prepare
+//! job never waits for one of them to end.
+//!
 //! Handlers are registered in [`handlers`]: `repository.provision` (step
 //! D4 MR3b, `provision`), `merge_request.refresh` (M3 R1b, `review`),
 //! `merge_request.mergeability` (M3 R2, `review`),
@@ -99,15 +107,38 @@ pub(crate) fn kind_cap(kind: &JobKind) -> NonZeroUsize {
         .unwrap_or(NonZeroUsize::MIN)
 }
 
+/// The kinds the prepare lane's slots run (`review.worker_prepare_slots`).
+pub(crate) const PREPARE_LANE: &[&str] = &[forge_db::review::PREPARE_JOB];
+
 /// The main job runner: every handler of [`handlers`], each kind under
 /// its cap ([`kind_cap`]). It claims exactly the registered kinds, each in
 /// forge-db's priority tiers (a kind not named there is the default tier).
-pub(crate) fn main_runner(db: &Db, storage: &Storage) -> Result<JobRunner, ForgeError> {
+/// With `prepare_slots` above zero it reserves the [`PREPARE_LANE`] for
+/// those slots (module docs).
+pub(crate) fn main_runner(
+    db: &Db,
+    storage: &Storage,
+    prepare_slots: u32,
+) -> Result<JobRunner, ForgeError> {
     let mut runner = JobRunner::new(db.clone(), forge_db::jobs::WorkerId::generate()); // clone: pool handles
     for handler in handlers(db, storage)? {
         // Merge load test 2026-11-17 (F2): each kind under its cap.
         runner.limit_kind(&handler.kind(), kind_cap(&handler.kind()));
         runner.register(handler)?;
+    }
+    if prepare_slots > 0 {
+        let lane = PREPARE_LANE
+            .iter()
+            .map(|k| {
+                JobKind::parse(k).ok_or_else(|| {
+                    ForgeError::new(forge_errors::ErrorCode::Internal)
+                        .with_context("operation", "worker.prepare_lane")
+                        .with_context("reason", "invalid_job_kind")
+                        .with_context("kind", *k)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        runner.reserve(&lane)?;
     }
     Ok(runner)
 }
@@ -195,6 +226,48 @@ pub(crate) async fn run_job(
             // Stopped or not: the task loop looks at the signal (and
             // reports a closed channel) before the next run.
             wait_for_work(jobs, &mut idle).await?;
+            Next::Waited
+        }
+        None => Next::AfterPeriod,
+    })
+}
+
+/// One run of a prepare-lane slot (`review.worker_prepare_slots`): a job
+/// of the reserved kinds only, as [`run_job`] (the same shutdown grace and
+/// hand-back), waiting on the lane's own subscription when idle.
+pub(crate) async fn run_reserved_job(
+    jobs: &JobRunner,
+    grace: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<Next, ForgeError> {
+    let mut idle = shutdown.clone(); // clone: the idle wait watches the signal too
+    let stop = async move {
+        // As in `run_job`: the guard is dropped inside this statement.
+        let closed = shutdown.wait_for(|stop| *stop).await.is_err();
+        if closed {
+            std::future::pending::<()>().await;
+        }
+    };
+    if jobs.reserved_kinds().is_empty() {
+        // No lane (`run_all` starts none then): never spin.
+        return Ok(Next::AfterPeriod);
+    }
+    Ok(match jobs.run_reserved_once_until(stop, grace).await? {
+        Some(
+            Ran::Succeeded(_)
+            | Ran::Retrying { .. }
+            | Ran::Dead { .. }
+            | Ran::Fenced(_)
+            | Ran::Released { .. }
+            | Ran::LeftLeased { .. }
+            | Ran::Unrecorded { .. },
+        ) => Next::Immediately,
+        None if jobs.waits_on_wake() => {
+            tokio::select! {
+                waited = jobs.wait_for_reserved_work() => waited?,
+                // The watch guard is dropped with this arm, before any await.
+                _ = idle.wait_for(|stop| *stop) => {}
+            }
             Next::Waited
         }
         None => Next::AfterPeriod,

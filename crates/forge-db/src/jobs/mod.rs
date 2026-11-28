@@ -336,6 +336,8 @@ mod claim_bench_tests;
 #[cfg(test)]
 mod doctor_tests;
 #[cfg(test)]
+mod lane_tests;
+#[cfg(test)]
 mod queue_edge_tests;
 #[cfg(test)]
 mod runner_abort_tests;

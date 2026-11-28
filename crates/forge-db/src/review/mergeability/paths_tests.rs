@@ -1134,3 +1134,144 @@ async fn a_prepare_check_waits_behind_its_backstop_job() {
     assert_eq!(backstops(&t).await, [(third.check_seq, true, true)]);
     t.drop_now().await;
 }
+
+/// The ready time of the queued mergeability jobs as (check_seq, due now).
+async fn due_now(t: &FreshDb) -> Vec<(i64, bool)> {
+    let mut rows: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT (payload ->> 'check_seq')::bigint, run_after <= now() FROM forge.jobs \
+         WHERE kind = 'merge_request.mergeability' AND state = 'queued'",
+    )
+    .fetch_all(&mut t.superuser().await)
+    .await
+    .expect("jobs");
+    rows.sort_unstable();
+    rows
+}
+
+/// Merge load test 2026-11-28 §7: a coalesced request that replaces a
+/// queued check already due keeps its place — the newest seq is ready at
+/// once, not a window later.
+#[tokio::test]
+async fn a_coalesced_check_keeps_the_place_of_a_due_one() {
+    let t = FreshDb::migrated().await;
+    let (alice, web) = web(&t).await;
+    let mr = open_at_a(&t, alice, web.project_id, "feature", "main").await;
+    let first = request_check(&t.db, mr.id, rid("req-c1"))
+        .await
+        .expect("request")
+        .expect("open");
+    assert_eq!(due_now(&t).await, [(first, true)]);
+    let mut tx = t.db.write_pool().begin().await.expect("begin");
+    let second = super::request_check_coalesced_on(
+        &mut tx,
+        mr.id,
+        web.project_id,
+        (rid("req-c2"), None),
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .expect("coalesced");
+    tx.commit().await.expect("commit");
+    assert!(second > first);
+    assert_eq!(
+        due_now(&t).await,
+        [(second, true)],
+        "its place, the newest seq"
+    );
+    // Zero window: the plain request (ready at once).
+    let mut tx = t.db.write_pool().begin().await.expect("begin");
+    let third = super::request_check_coalesced_on(
+        &mut tx,
+        mr.id,
+        web.project_id,
+        (rid("req-c3"), None),
+        std::time::Duration::ZERO,
+    )
+    .await
+    .expect("zero window");
+    tx.commit().await.expect("commit");
+    assert_eq!(due_now(&t).await, [(third, true)]);
+    t.drop_now().await;
+}
+
+/// (check_seq, seconds until ready) of the queued mergeability jobs.
+async fn due_in(t: &FreshDb) -> Vec<(i64, f64)> {
+    sqlx::query_as(
+        "SELECT (payload ->> 'check_seq')::bigint, \
+                EXTRACT(epoch FROM run_after - now())::float8 FROM forge.jobs \
+         WHERE kind = 'merge_request.mergeability' AND state = 'queued'",
+    )
+    .fetch_all(&mut t.superuser().await)
+    .await
+    .expect("jobs")
+}
+
+/// A landing's coalesced check of `mr` (`request_check_coalesced_on`).
+async fn coalesce(
+    t: &FreshDb,
+    mr: MergeRequestId,
+    project: forge_core::ids::ProjectId,
+    request: &str,
+    window: std::time::Duration,
+) -> i64 {
+    let mut tx = t.db.write_pool().begin().await.expect("begin");
+    let seq = super::request_check_coalesced_on(&mut tx, mr, project, (rid(request), None), window)
+        .await
+        .expect("coalesced");
+    tx.commit().await.expect("commit");
+    seq
+}
+
+/// Merge load test 2026-11-28 §7 with plan 18 S6: a landing's coalesced
+/// check and the prepare job's backstop meet in either order. Landing
+/// after the backstop: the landing's job replaces it at the window's time
+/// (sooner than the backstop's) and settling the backstop finds nothing.
+/// Backstop after the landing: the backstop's job inherits the window's
+/// time and settling it deletes it (the prepare job checked that seq).
+#[tokio::test]
+async fn a_coalesced_landing_and_the_prepare_backstop_meet_either_way() {
+    let t = FreshDb::migrated().await;
+    let (alice, web) = web(&t).await;
+    let mr = open_at_a(&t, alice, web.project_id, "feature", "main").await;
+    let backstop_delay = std::time::Duration::from_secs(600);
+    let window = std::time::Duration::from_secs(60);
+    // Backstop first, then the landing.
+    let backstop = request_check_backstop(&t.db, mr.id, rid("req-b1"), false, backstop_delay)
+        .await
+        .expect("request")
+        .expect("open");
+    let landed = coalesce(&t, mr.id, web.project_id, "req-l1", window).await;
+    let rows = due_in(&t).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, landed);
+    assert!(
+        rows[0].1 > 0.0 && rows[0].1 <= 60.5,
+        "the window's time: {rows:?}"
+    );
+    assert!(
+        !settle_backstop(&t.db, mr.id, backstop.check_seq, Backstop::Drop)
+            .await
+            .expect("settle"),
+        "the backstop's job was replaced"
+    );
+    assert_eq!(due_in(&t).await.len(), 1, "the landing's check stays");
+    // The landing first, then a backstop: it inherits the window's time.
+    let backstop = request_check_backstop(&t.db, mr.id, rid("req-b2"), false, backstop_delay)
+        .await
+        .expect("request")
+        .expect("open");
+    let rows = due_in(&t).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, backstop.check_seq);
+    assert!(
+        rows[0].1 <= 60.5,
+        "not pushed back to the backstop's delay: {rows:?}"
+    );
+    assert!(
+        settle_backstop(&t.db, mr.id, backstop.check_seq, Backstop::Drop)
+            .await
+            .expect("settle")
+    );
+    assert!(due_in(&t).await.is_empty());
+    t.drop_now().await;
+}

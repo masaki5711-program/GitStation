@@ -1288,3 +1288,63 @@ spec のジョブは小段が失敗したときだけ）。
    `author` が、source の先端と承認の事実を読んだときの MR と違えば、そのメンバーを `FG-REVIEW-0008 reason=source_moved` で断る。
 4. 残したもの: source ブランチが無いとき `check_head` が先端を確かめないこと（S10 の前からの挙動、authz LOW）、重複排除の
    エラーがどのメンバーかを言わないこと（db LOW）、降格・自動マージの停止・置いた読みの sha の不一致の個別の試験（authz LOW）。
+
+## 追記（2026-11-28、負荷試験の再測定 §7 の対策）— prepare の専用の枠と、mergeability の確かめ直しのまとめ: 作ったもの、決めたこと、既知の限界
+
+上の Decision の文は変えない。新しいエラーコード・マイグレーションは無い。新しい設定キーは 2 つ（`review.worker_prepare_slots`、
+`review.mergeability_coalesce_ms`）。根拠は `docs/handoff/2026-11-28-merge-load-after-s10.md` §7: 作成 → prepare の開始の待ちが
+p50 98 s、prepare そのものは p50 1.7 s。worker の枠（`job_slots=4`）のうち prepare は上限 3 に張り付き、残りは着地のたびの
+mergeability の確かめ直し（716 / 832 回）が使っていた。
+
+### 作ったもの
+
+1. **prepare の専用の枠**（forge-db `JobRunner::reserve` / `run_reserved_once_until` / `wait_for_reserved_work`、forge-cli
+   `worker::jobs::PREPARE_LANE`・`Task::JobLane`）: `review.worker_prepare_slots`（既定 1、0〜8）の数だけ、`merge_request.prepare`
+   だけを取り出す worker のタスクを、一般の枠（`review.worker_job_concurrency`）とは別に動かす。
+   - 専用の枠のジョブは、種類ごとの上限（`KIND_CAPS`。prepare は一般の枠で 3）に**数えない**。一般の枠がどれだけ埋まっても、
+     専用の枠の数だけ prepare が動ける。
+   - 並びの鍵（`ordering_key`。1 つの MR の同じ種類のジョブは同時に 1 つ）と取り出しのゲートは、一般の枠と**共有**する。
+   - 起こし（plan 18 S2）は**専用の枠だけの購読**で待つ。1 つの通知は購読ごとに 1 つの待ちを起こすので、共有すると
+     「mergeability の通知が専用の枠を起こして何も取れず、一般の枠が安全網（10 s）まで眠る」ことが起きる。別の購読にした。
+     実行の終わり（並びの鍵が空く）は両方の購読に伝える。
+   - 起動の行 `forge.worker.jobs` に `prepare_slots` を出す。
+2. **確かめ直しのまとめ**（forge-db `mergeability::request_check_coalesced_on`、`MergeRequestRefresh::with_mergeability_coalesce`）:
+   target の push の扇形の確かめ直しは、`review.mergeability_coalesce_ms`（既定 1000、0〜60000、0 で切る）だけ後に取り出せる
+   ジョブとして積む。置き換える古い依頼の待ちのジョブがそれより早く取り出せる予定なら、その時刻を引き継ぐ（列の場所は失わない。
+   `enqueue_superseding_after_on` の `LEAST`）。窓は確かめを積んだ最初の着地から数え、着地のたびに延ばさない（着地が続いても
+   確かめが来なくなることはない）。窓の中の着地は、MR ごとに**最新の seq の待ちのジョブ 1 件**になる（古い先端の待ちの
+   ジョブは消え、debug `forge.review.mergeability_coalesced`）。今までは、着地の直後に取り出されたジョブが走り、次の着地でもう
+   一度走っていた。待ちのジョブを MR ごとに 1 件にする置き換え（2026-11-17 F2）と、走り始めに古い seq を捨てる `begin_check` は
+   前からある。今回足したのは「取り出される前に次の着地を待つ」窓だけ。
+   人が頼んだ確かめ・版の後の確かめ・prepare の後ろ盾・掃除（sweep）は窓を使わない（今までどおり）。
+3. 試験: forge-db `jobs::lane_tests`（一般の枠が上限まで埋まっても専用の枠が prepare を取る・他の種類と動いている MR は
+   取らない・登録の無い種類は予約できない・2 つの購読が互いの通知を食わない）、`mergeability::tests::
+   landings_within_the_coalescing_window_leave_one_check`（3 回の着地 → ジョブの行は 1 件、最新の seq、窓の中では取り出せず、
+   窓の後に 1 件だけ取り出せる）、`a_coalesced_check_keeps_the_place_of_a_due_one`（すでに取り出せる古い依頼のジョブを置き換えると、
+   新しい seq のジョブがすぐ取り出せる）、`a_coalesced_landing_and_the_prepare_backstop_meet_either_way`（prepare の後ろ盾のジョブを
+   着地が置き換えると窓の時刻になり、後ろ盾の settle は何もしない。逆の順では後ろ盾が窓の時刻を引き継ぎ、settle で消える）、
+   forge-core の 2 つのキーの範囲と既定、forge-cli `prepare_slots_reserve_the_prepare_lane`。forge-cli の worker の mergeability の
+   試験（push の直後に結果を読む）は窓を 0 にした。
+
+### 決めたこと（利用者の常設の指示「推奨で進めて」による）
+
+- **専用の枠は足し算**。一般の枠から切り出すと、mergeability が使える枠が減るだけで合計は変わらない。足し算にして、合計
+  （一般 + 専用）を書き込みのプールの半分までに抑える（今までの `worker_job_concurrency` と同じ理由）。既定のプール 10 では
+  4 + 1 = 5。プールの半分に余りが無いとき、未設定の専用の枠は 0 になる（例: 本番の例のプール 5 では 2 + 0。ログの
+  `prepare_slots=0` で分かる）。値を設定すると、未設定の `worker_job_concurrency` の既定がそのぶん譲る（最低 1）。
+  余りより多い値は `FG-SYS-0002 reason=above_half_write_pool`。
+- **優先の段は変えない**。prepare と「列にいる MR の mergeability」は同じ段 1 のまま。段を入れ替えると、列にいる MR の着地を
+  遅らせる。枠を分けるほうが副作用が小さい。
+- **窓の既定は 1 s**。自動マージは mergeability の答えを待つので、窓はそのまま投入の遅れになる。深さ 2 の着地の間隔（平均約
+  4 s）より短く、連続した着地（バッチの終わりの連なり、ブランチの削除）をまとめられる長さにした。負荷試験で長さを測り直す。
+
+### 既知の限界
+
+- 窓は 1 つの MR の「走っている間の着地」による 2 回目の確かめを消さない（走っているジョブの結果は seq で捨てられ、新しい
+  依頼が 1 回走る）。それより減らすには、走っている確かめを打ち切る仕組みが要る。
+- 専用の枠のジョブが終わっても一般の枠の待ちは起こさない（実行の終わりは静けさの記録を更新するだけ）。並びの鍵は種類ごとなので、
+  空いた鍵の同じ種類のジョブは、終わった側の枠が自分で取り出せる（専用の枠: その種類は予約したもの。一般の枠: 上限の場所が
+  1 つ空いた）。データベースのレビューの MEDIUM はこの理由で残した。
+- 専用の枠が無いとき（`prepare_slots=0`）、worker は起動時に `forge.worker.prepare_lane_off` を info で出す。
+- 専用の枠と一般の枠は 1 つの worker の中の話。worker が 2 つあれば、並びの鍵は worker ごと（前からの限界）。
+- 効果（作成 → prepare の開始の待ち、確かめ直しの回数）は、次の負荷試験の再測定で確かめる。この追記の時点では測っていない。

@@ -1610,6 +1610,100 @@ fn review_worker_job_concurrency_is_bounded_by_half_the_write_pool() {
     }
 }
 
+/// `review.worker_prepare_slots` (merge load test 2026-11-28 §7, ADR-0037
+/// Amendment 2026-11-28): extra slots only for `merge_request.prepare`,
+/// on top of `review.worker_job_concurrency`, both within half the write
+/// pool. Default 1, cut to what is left of half the pool; a set value is
+/// 0..=8 and makes an unset concurrency's default yield to it.
+#[test]
+fn review_worker_prepare_slots_share_half_the_write_pool() {
+    const SLOTS: &str = "FORGE_REVIEW_WORKER_PREPARE_SLOTS";
+    const JOBS: &str = "FORGE_REVIEW_WORKER_JOB_CONCURRENCY";
+    const POOL: &str = "FORGE_DATABASE_WRITE_MAX_CONNECTIONS";
+    let cfg = load(None, &env(&[])).expect("defaults");
+    assert_eq!(
+        (
+            cfg.review.worker_job_concurrency,
+            cfg.review.worker_prepare_slots
+        ),
+        (4, 1),
+        "the default pool of 10: 4 + 1 = half"
+    );
+    for (pool, jobs, slots, want) in [
+        // The production example's pool of 5: no room left by default.
+        ("5", None, None, (2, 0)),
+        ("8", None, None, (4, 0)),
+        ("20", None, None, (4, 1)),
+        // A set slot count makes room in an unset concurrency.
+        ("5", None, Some("1"), (1, 1)),
+        ("10", None, Some("3"), (2, 3)),
+        ("10", Some("3"), Some("2"), (3, 2)),
+        ("10", Some("5"), None, (5, 0)),
+        ("10", None, Some("0"), (4, 0)),
+        ("40", Some("4"), Some("8"), (4, 8)),
+    ] {
+        let mut vars = vec![(POOL, pool)];
+        vars.extend(jobs.map(|v| (JOBS, v)));
+        vars.extend(slots.map(|v| (SLOTS, v)));
+        let cfg = load(None, &env(&vars)).expect(pool);
+        assert_eq!(
+            (
+                cfg.review.worker_job_concurrency,
+                cfg.review.worker_prepare_slots
+            ),
+            want,
+            "{vars:?}"
+        );
+    }
+    for (pool, jobs, slots, reason) in [
+        ("40", None, "9", "above_max"),
+        ("10", Some("4"), "2", "above_half_write_pool"),
+        ("10", None, "5", "above_half_write_pool"),
+        ("2", None, "1", "above_half_write_pool"),
+        ("10", None, "one", "invalid"),
+    ] {
+        let mut vars = vec![(POOL, pool), (SLOTS, slots)];
+        vars.extend(jobs.map(|v| (JOBS, v)));
+        let err = load(None, &env(&vars)).expect_err(slots);
+        assert_eq!(err.code(), ErrorCode::ConfigInvalid, "{vars:?}");
+        let text = err.to_string();
+        assert!(
+            text.contains("review.worker_prepare_slots") && text.contains(reason),
+            "{vars:?}: {text}"
+        );
+    }
+}
+
+/// `review.mergeability_coalesce_ms` (merge load test 2026-11-28 §7):
+/// default 1000, 0 turns the window off, at most 60000.
+#[test]
+fn review_mergeability_coalesce_ms_has_a_range_and_an_off_value() {
+    const KEY: &str = "FORGE_REVIEW_MERGEABILITY_COALESCE_MS";
+    let cfg = load(None, &env(&[])).expect("defaults");
+    assert_eq!(cfg.review.mergeability_coalesce_ms, 1000);
+    assert_eq!(
+        cfg.review.mergeability_coalesce(),
+        std::time::Duration::from_secs(1)
+    );
+    for (value, ms) in [("0", 0), ("250", 250), ("60000", 60_000)] {
+        let cfg = load(None, &env(&[(KEY, value)])).expect(value);
+        assert_eq!(cfg.review.mergeability_coalesce_ms, ms);
+    }
+    for (value, reason) in [
+        ("60001", "above_max"),
+        ("-1", "invalid"),
+        ("soon", "invalid"),
+    ] {
+        let err = load(None, &env(&[(KEY, value)])).expect_err(value);
+        assert_eq!(err.code(), ErrorCode::ConfigInvalid, "{value}");
+        let text = err.to_string();
+        assert!(
+            text.contains("review.mergeability_coalesce_ms") && text.contains(reason),
+            "{value}: {text}"
+        );
+    }
+}
+
 /// `review.path_filter` and `review.paths_max` (plan 18 S4, ADR-0037 (c)):
 /// the filter is on by default and `false` is its kill switch; the cap is
 /// 5000 by default, 1..=20000 (FG-SYS-0002 naming the key).

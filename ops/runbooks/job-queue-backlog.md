@@ -25,6 +25,9 @@
    - 起動時の `forge.worker.jobs`: `job_kinds`（登録されたハンドラーの数）と `worker_id`。その種類のハンドラーを持たない版が動いていると `queue_wait` になる
    - `task=job_runner` / `task=job_reaper` の失敗（`FG-DB-0001` なら `db-unavailable.md`）
    - 起動時の `forge.worker.jobs` の `job_slots`（同時に動かすジョブの数、`review.worker_job_concurrency`。既定 4、書き込みのプールの半分まで）。
+     同じ行の `prepare_slots` は `merge_request.prepare` だけを動かす専用の枠（`review.worker_prepare_slots`。既定 1、一般の枠と合わせてプールの半分まで。
+     ログの `task=job_lane`）。種類ごとの上限には数えないので、`merge_request.prepare` の `queue_wait` が続くのに `prepare_slots=0` なら、プールを広げて
+     枠を足す。target の push の後の mergeability は `review.mergeability_coalesce_ms`（既定 1000）だけ後に取り出される（`run_after` が少し先なのは正常）
      種類ごとにも上限がある（`merge_request.mergeability` 3、`merge_request.refresh`・`ci.pipeline_create`・`check.*` 2、`merge_request.conflict_scan` と
      その他 1）。1 つの種類が上限まで長く動いていると、その種類の待ちだけが伸びる
    - 取り出す順は優先の段の順（マージキューの列車のパイプライン・`repository.provision` → `merge_request.refresh`・列にいる MR の mergeability →
