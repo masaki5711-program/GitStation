@@ -8,7 +8,7 @@
 use forge_core::ids::{MergeRequestId, ProjectId};
 use forge_core::{MergeabilityStatus, PushRecord, PushUpdateKind, RequestId};
 
-use super::tests::{as_user, drain, open_at_a, push, pushed, queued_checks, web};
+use super::tests::{as_user, drain, oid, open_at_a, push, pushed, queued_checks, web};
 use crate::review::*;
 use crate::subscribers::{self, Start};
 use crate::test_support::*;
@@ -256,5 +256,280 @@ async fn an_emergency_stop_arms_nothing() {
     push_main(&t, alice, web.repository_id, "req-push-2").await;
     drain(&t, &subscriber).await;
     assert_eq!(queued_ids(&t).await, ids(&[&newest]), "instance stop");
+    t.drop_now().await;
+}
+
+/// A job of `kind` for `payload` (synthetic; no dedup).
+fn job(kind: &str, payload: serde_json::Value) -> crate::jobs::NewJob {
+    crate::jobs::NewJob {
+        kind: crate::jobs::JobKind::parse(kind).expect("kind"),
+        payload,
+        max_attempts: crate::jobs::MaxAttempts::DEFAULT,
+        timeout: crate::jobs::JobTimeout::new(std::time::Duration::from_secs(30)).expect("timeout"),
+        dedup_key: None,
+        origin_request_id: RequestId::parse("req-priority").expect("id"),
+        origin_event_seq: None,
+    }
+}
+
+/// Merge load test 2026-11-28 §9 (ADR-0037 Amendment 2026-11-29): the
+/// recheck of a merge request auto-merge waits on (the fan-out's `armed`
+/// condition) is claimed before the queued prepares — even 200 enqueued
+/// before it — and before every other recheck; the others keep their tier
+/// behind the prepares.
+#[tokio::test]
+async fn an_armed_recheck_is_claimed_before_queued_prepares_and_other_rechecks() {
+    let t = FreshDb::migrated().await;
+    let (alice, web) = web(&t).await;
+    let p = web.project_id;
+    let idle = open_at_a(&t, alice, p, "idle", "main").await;
+    let armed = open_at_a(&t, alice, p, "armed", "main").await;
+    let stale = open_at_a(&t, alice, p, "stale", "main").await;
+    auto_merge_state(&t, &armed, 'a', "waiting", AUTO_MERGE_WAITS_ON_MERGEABILITY).await;
+    // Waiting on another head: not armed.
+    auto_merge_state(&t, &stale, 'b', "waiting", AUTO_MERGE_WAITS_ON_MERGEABILITY).await;
+    // Only the jobs below (opening wrote some of its own).
+    t.exec_superuser("DELETE FROM forge.jobs").await;
+    for n in 0..200_i64 {
+        let _queued = crate::jobs::enqueue(
+            &t.db,
+            &job(
+                PREPARE_JOB,
+                serde_json::json!({ "merge_request_id": 100_000 + n }),
+            ),
+        )
+        .await
+        .expect("prepare");
+    }
+    let recheck = |mr: &StoredMergeRequest| {
+        job(
+            MERGEABILITY_JOB,
+            serde_json::json!({ "merge_request_id": mr.id.get(), "check_seq": 1 }),
+        )
+    };
+    for mr in [&idle, &armed, &stale] {
+        let _queued = crate::jobs::enqueue(&t.db, &recheck(mr))
+            .await
+            .expect("recheck");
+    }
+    // Starvation-safe: a prepare ready for ten minutes goes even before
+    // the armed recheck.
+    t.exec_superuser(
+        "UPDATE forge.jobs SET run_after = now() - interval '10 minutes' \
+         WHERE kind = 'merge_request.prepare' AND payload ->> 'merge_request_id' = '100199'",
+    )
+    .await;
+    let w = crate::jobs::WorkerId::generate();
+    let kinds = [
+        crate::jobs::JobKind::parse(PREPARE_JOB).expect("kind"),
+        crate::jobs::JobKind::parse(MERGEABILITY_JOB).expect("kind"),
+    ];
+    let mut order: Vec<(String, Option<i64>)> = Vec::new();
+    while let Some(claimed) = crate::jobs::claim(&t.db, &w, &kinds).await.expect("claim") {
+        order.push((
+            claimed.kind.as_str().to_owned(),
+            claimed.payload["merge_request_id"].as_i64(),
+        ));
+    }
+    assert_eq!(order.len(), 203);
+    assert_eq!(
+        order[0],
+        (PREPARE_JOB.to_owned(), Some(100_199)),
+        "the aged prepare first"
+    );
+    assert_eq!(
+        order[1],
+        (MERGEABILITY_JOB.to_owned(), Some(armed.id.get())),
+        "then the armed recheck, before the 199 fresh prepares"
+    );
+    assert!(
+        order[2..201].iter().all(|(k, _)| k == PREPARE_JOB),
+        "then the prepares"
+    );
+    assert_eq!(
+        order[201..],
+        [
+            (MERGEABILITY_JOB.to_owned(), Some(idle.id.get())),
+            (MERGEABILITY_JOB.to_owned(), Some(stale.id.get())),
+        ],
+        "the other rechecks keep their tier"
+    );
+    t.drop_now().await;
+}
+
+/// An applied merge moving `refs/heads/main` from `old` to `new`
+/// (synthetic; `mr` only names a row): inserted `queued` and moved
+/// through its states as the guard allows; its id.
+async fn applied_merge(t: &FreshDb, mr: &StoredMergeRequest, old: char, new: char) -> i64 {
+    let mut su = t.superuser().await;
+    let _replica = sqlx::query("SET session_replication_role = replica")
+        .execute(&mut su)
+        .await
+        .expect("replica");
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO forge.merge_request_merges (merge_request_id, project_id, method, state, \
+           requested_by, credential_kind, credential_id, request_id, head_sha, target_branch, \
+           delete_source_branch) \
+         VALUES ($1, $2, 'merge_commit', 'queued', 1, 'session', 1, 'req-landed', \
+           repeat('a', 40), 'refs/heads/main', false) RETURNING id",
+    )
+    .bind(mr.id.get())
+    .bind(mr.project_id.get())
+    .fetch_one(&mut su)
+    .await
+    .expect("merge");
+    for step in [
+        "UPDATE forge.merge_request_merges SET state = 'prepared', \
+         expected_old = repeat($2, 40), new_sha = repeat($3, 40) WHERE id = $1",
+        "UPDATE forge.merge_request_merges SET state = 'executing', executing_at = now() \
+         WHERE id = $1 AND $2 <> $3",
+        "UPDATE forge.merge_request_merges SET state = 'applied', finished_at = now() \
+         WHERE id = $1 AND $2 <> $3",
+    ] {
+        let _done = sqlx::query(step)
+            .bind(id)
+            .bind(old.to_string())
+            .bind(new.to_string())
+            .execute(&mut su)
+            .await
+            .expect("merge state");
+    }
+    id
+}
+
+/// Stand-in for merge `merge_id`'s own `repository.pushed` (tx2 writes it
+/// with the dedup key `merge_pushed:<merge_id>`): a marker event with that
+/// key right after the newest push, of a type this subscriber passes over
+/// (events are append-only: the push's own key cannot be changed).
+async fn is_merge_event(t: &FreshDb, merge_id: i64) {
+    t.exec_superuser(&format!(
+        "INSERT INTO forge.audit_log (actor_kind, action, outcome, resource_type, request_id, \
+           details) VALUES ('system', 'merge_request.merged', 'succeeded', 'project', \
+           'req-marker', '{{}}'); \
+         INSERT INTO forge.events (event_id, event_type, schema_version, aggregate_type, \
+           aggregate_id, project_id, actor_kind, request_id, dedup_key, payload) \
+         SELECT gen_random_uuid(), 'merge_request.updated', 1, aggregate_type, aggregate_id, \
+           project_id, 'system', 'req-marker', 'merge_pushed:{merge_id}', '{{}}' \
+         FROM forge.events WHERE id = \
+           (SELECT max(id) FROM forge.events WHERE event_type = 'repository.pushed')"
+    ))
+    .await;
+}
+
+/// The check seq of each of `mrs`.
+async fn seqs(t: &FreshDb, mrs: &[&StoredMergeRequest]) -> Vec<i64> {
+    let mut out = Vec::new();
+    for mr in mrs {
+        let row = mergeability_written(&t.db, mr.id)
+            .await
+            .expect("read")
+            .expect("row");
+        out.push(row.check_seq);
+    }
+    out
+}
+
+/// A push of `refs/heads/main` from `old` to `new`.
+async fn push_main_from(
+    t: &FreshDb,
+    alice: forge_core::ids::UserId,
+    repo: forge_core::RepoId,
+    req: &str,
+    (old, new): (char, char),
+) {
+    let mut update = pushed("refs/heads/main", PushUpdateKind::FastForward);
+    update.old = oid(old);
+    update.new = oid(new);
+    push(
+        t,
+        alice,
+        req,
+        &PushRecord {
+            repository_id: repo,
+            updates: vec![update],
+        },
+    )
+    .await;
+}
+
+/// Merge load test 2026-11-28 §9 item 4 (ADR-0037 Amendment 2026-11-29):
+/// a batch of three merges lands as three `repository.pushed` events
+/// (a→b, b→c, c→d), but the target fans out once — on the event of the
+/// batch's final tip; an event whose tip an applied merge already
+/// continues from requests nothing. A later push with no successor fans
+/// out as before.
+#[tokio::test]
+async fn a_multi_merge_landing_fans_out_once() {
+    let t = FreshDb::migrated().await;
+    let (alice, web) = web(&t).await;
+    let p = web.project_id;
+    let repo = web.repository_id;
+    let subscriber = MergeRequestRefresh::new(50);
+    subscribers::register(&t.db, &subscriber, Start::Head)
+        .await
+        .expect("register");
+    let mut landed = Vec::new();
+    for name in ["l1", "l2", "l3"] {
+        landed.push(open_at_a(&t, alice, p, name, "release").await);
+    }
+    let x = open_at_a(&t, alice, p, "x", "main").await;
+    let y = open_at_a(&t, alice, p, "y", "main").await;
+    // One push to settle the seqs everyone starts from.
+    push_main(&t, alice, repo, "req-push-start").await;
+    drain(&t, &subscriber).await;
+    let start = seqs(&t, &[&x, &y]).await;
+    // The batch: three merges committed together, then their events.
+    let steps = [('a', 'b'), ('b', 'c'), ('c', 'd')];
+    let mut merges = Vec::new();
+    for (mr, (old, new)) in landed.iter().zip(steps) {
+        merges.push(applied_merge(&t, mr, old, new).await);
+    }
+    for (i, (step, merge)) in steps.into_iter().zip(&merges).enumerate() {
+        push_main_from(&t, alice, repo, &format!("req-batch-{i}"), step).await;
+        is_merge_event(&t, *merge).await;
+    }
+    drain(&t, &subscriber).await;
+    let after = seqs(&t, &[&x, &y]).await;
+    assert_eq!(
+        after,
+        start.iter().map(|s| s + 1).collect::<Vec<_>>(),
+        "one fan-out for the landing"
+    );
+    let mut expected = vec![(x.id.get(), after[0]), (y.id.get(), after[1])];
+    expected.sort_unstable();
+    assert_eq!(
+        queued_checks(&t).await,
+        expected,
+        "one queued recheck each, of the final tip"
+    );
+    // A direct push past the batch: no applied merge continues from `e`.
+    push_main_from(&t, alice, repo, "req-push-after", ('d', 'e')).await;
+    drain(&t, &subscriber).await;
+    assert_eq!(
+        seqs(&t, &[&x, &y]).await,
+        after.iter().map(|s| s + 1).collect::<Vec<_>>(),
+        "a push without a successor fans out"
+    );
+    // A force push back to `b`: the merge that once moved on from `b`
+    // landed before this push, so the push fans out.
+    let mut back = pushed("refs/heads/main", PushUpdateKind::Force);
+    back.old = oid('e');
+    back.new = oid('b');
+    push(
+        &t,
+        alice,
+        "req-push-back",
+        &PushRecord {
+            repository_id: repo,
+            updates: vec![back],
+        },
+    )
+    .await;
+    drain(&t, &subscriber).await;
+    assert_eq!(
+        seqs(&t, &[&x, &y]).await,
+        after.iter().map(|s| s + 2).collect::<Vec<_>>(),
+        "a push back to an old tip fans out"
+    );
     t.drop_now().await;
 }

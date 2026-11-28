@@ -491,9 +491,9 @@ async fn a_left_leased_job_keeps_its_merge_request_busy_until_its_lease_ends() {
     t.drop_now().await;
 }
 
-/// Aging: a fan-out check (tier 3) and a conflict scan (tier 4) ready for
+/// Aging: a fan-out check (tier 4) and a conflict scan (tier 5) ready for
 /// more than five minutes go before a fresh default-tier job, never before
-/// the train pipeline (tier 0) or a version (tier 1).
+/// the train pipeline (tier 0) or a version (tier 2).
 #[tokio::test]
 async fn an_aged_bulk_job_passes_the_default_tier_but_not_tiers_zero_and_one() {
     let t = FreshDb::migrated().await;
@@ -566,7 +566,7 @@ async fn an_aged_bulk_job_passes_the_default_tier_but_not_tiers_zero_and_one() {
     assert_eq!(
         order,
         [train, version, aged_scan, aged_check, fresh, young_scan],
-        "aged by run_after within tier 2; under 5 minutes keeps tier 4"
+        "aged by run_after within tier 3; under 5 minutes keeps tier 5"
     );
     t.drop_now().await;
 }

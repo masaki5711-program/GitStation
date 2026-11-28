@@ -47,6 +47,7 @@ mod request;
 
 pub use credential::{CredentialFacts, CredentialState};
 pub use health::{health, MergesHealth};
+pub(crate) use job::MERGE_PUSHED_KEY;
 pub use job::{
     end_merge, executing_elapsed, fence_merge, finish_merge, finish_merges, mark_reconcile_seen,
     merge_gate_decided, record_source_deleted, set_source_outcome, stuck_merges, GateOutcome,

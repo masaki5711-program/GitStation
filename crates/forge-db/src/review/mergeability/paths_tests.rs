@@ -495,8 +495,9 @@ async fn a_new_head_between_the_landing_and_the_refresh_is_never_carried() {
 
 /// Plan 18 S4: two landings whose events are handled in one go. A merge
 /// request is carried over each landing it cannot interact with, checked
-/// again from the first one it may interact with, and never carried from
-/// a tip its result does not answer for.
+/// again (once, by the newest landing's event) from the first one it may
+/// interact with, and never carried from a tip its result does not answer
+/// for.
 #[tokio::test]
 async fn two_landings_before_one_refresh_carry_only_what_answers_each_tip() {
     let w = world(true).await;
@@ -518,12 +519,13 @@ async fn two_landings_before_one_refresh_carry_only_what_answers_each_tip() {
     w.drain().await;
     // Carried over both.
     assert_carried(&before[0], &row(t, apart.id).await, 'd', 'b');
-    // Checked again from the first landing; the second finds no decision
-    // at `c` and asks again.
+    // It may interact with the first landing; the second one moved on
+    // from `c`, so only its event asks (once, against the newest tip:
+    // ADR-0037 Amendment 2026-11-29 — it asked twice before).
     let first_after = row(t, first.id).await;
     assert_eq!(first_after.status, MergeabilityStatus::Unchecked);
     assert_eq!(first_after.checked_target_sha, Some(oid('b')));
-    assert_eq!(first_after.check_seq, before[1].check_seq + 2);
+    assert_eq!(first_after.check_seq, before[1].check_seq + 1);
     // Carried over the first (to `c`), checked again by the second.
     let second_after = row(t, second.id).await;
     assert_eq!(second_after.status, MergeabilityStatus::Unchecked);

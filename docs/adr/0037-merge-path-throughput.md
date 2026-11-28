@@ -1378,3 +1378,46 @@ mergeability の確かめ直し（716 / 832 回）が使っていた。
 
 **既知の限界**: 自動マージがまだその head を評価していない MR（行が無い・別の理由のまま）は先にならない。見回りの順
 （`checked_at NULLS FIRST`）は変えていない。効果は次の負荷試験で測る（この追記の時点では測っていない）。
+
+## 追記（2026-11-29、負荷試験の再測定 §9 の対策）— 待ちの MR の確かめ直しを prepare の前に取り出す、扇は 1 回の着地に 1 回
+
+**背景**: 再測定（`docs/handoff/2026-11-28-merge-load-after-s10.md` §9）で、扇に選ばれた自動マージ待ちの MR の確かめ直しが、取り出されるまで
+p50 27 s 待った（ほかの確かめ直しは 3.9 s）。取り出しの優先度（forge-db `jobs/queue.rs` `priority_sql`）で、確かめ直しが上の段に
+上がるのはキューのエントリーがあるときだけで、prepare（1 段）が 200 本並ぶ間は 3 段のまま後ろに回った。また、バッチの着地は
+マージ 1 件ごとに `repository.pushed` を書くので（a→b、b→c、…）、扇が着地した MR の数だけ回った（§9 の 4）。
+
+**決めたこと**（利用者の常設の指示「推奨で進めて」による）:
+
+- **段**: 0 = 列車のパイプライン・`repository.provision`、**1 = マージが待っている MR の mergeability の確かめ直し**（キューの
+  エントリーがある、または **自動マージが待っている armed**）、2 = `merge_request.refresh` / `prepare`、3 = そのほか・
+  `PRIORITY_AGING_SECS`（300 s）を過ぎたジョブ、4 = ほかの確かめ直し、5 = `conflict_scan`。
+  - 「prepare と同じ段」にはしなかった。段の中は `run_after` の古い順なので、着地の後の確かめ直しは、それより前から並んでいる
+    prepare（§9 で p50 35 s 待ち）の後ろになり、効かない。キューのエントリーの確かめ直しも同じ理由で同じ段に上げた。
+  - **armed の条件は 1 つ**: forge-db `review::armed_sql(mr)`（`refresh.rs`）。扇の選び方と取り出しの優先度の両方がこれを使う
+    （SQL を 2 か所に書かない）。条件は 2026-11-28 の追記と同じ（今の head で `waiting reason=mergeability_unknown`、確かめが
+    終わっていない、モードが動く、緊急停止なし）。
+  - **飢えない理由**: 1 段の数には上限がある。確かめ直しのキューは MR ごとに 1 本（新しい要求が古いものを置き換える）、走れば
+    答えが決まって armed でなくなる（次の着地まで）、armed になれるのは prepare 済みの MR だけ。aging の決まり（300 s で 3 段）は
+    変えていない。
+- **扇は 1 回の着地に 1 回**: `merge-request-refresh` は、push の新しい tip から **後で** 先に進んだ `applied` のマージ
+  （`expected_old` = その tip、同じプロジェクトと target、そのマージ自身の `repository.pushed`（dedup `merge_pushed:<merge_id>`）の
+  seq がこの事象より後）がある target では、確かめ直しの要求と `unchecked` への延期をしない（新しい tip の事象がする）。
+  バッチの最後の tip には後のマージが無いので、扇はそこで 1 回だけ回る。debug `forge.review.mergeability_fanout_continued`。
+  - 変更パスの持ち越し（plan 18 S4）は途中の事象でも今まで通り行う（別々の 2 回の着地で、持ち越しが消えないように）。
+  - 古い tip に戻す push（force）は飛ばさない（その tip から進んだマージは、この push より前の seq）。消した branch も飛ばさない。
+  - 探すための索引 `merge_request_merges_continued`（`project_id, target_branch, expected_old`、`state = 'applied'` のみ）を
+    migration `20270117100000` で足した。
+  - 新しい tip の事象が別の sequencer の回にまたがったとき（seq がまだ無い）は飛ばさない: 余分な扇が 1 回増えるだけで、取りこぼしは無い。
+
+**テスト**: forge-db `mergeability::fanout_tests::an_armed_recheck_is_claimed_before_queued_prepares_and_other_rechecks`（先に並んだ
+prepare 200 本より armed の確かめ直しが先、ほかの確かめ直しは prepare の後）、`a_multi_merge_landing_fans_out_once`（3 件の
+バッチで seq は 1 つだけ進む、キューは最後の tip の 1 本ずつ、後の push・古い tip へ戻す push は扇を回す）、
+`paths_tests::two_landings_before_one_refresh_carry_only_what_answers_each_tip`（2 回の着地で、持ち越しは両方、確かめ直しは 1 回に）。
+
+**既知の限界**: 効果（prepare の後→投入、`mergeability_checked`・`coalesced`）は次の負荷試験で測る（この追記の時点では測っていない）。
+- 飢えない仕組みを足した（database のレビューの MEDIUM）: `PRIORITY_AGING_SECS` を過ぎた `refresh` / `prepare` は 1 段に入る
+  （`run_after` が古いので、その段の確かめ直しより先）。着地が続いても prepare が後回しになり続けることはない。
+- 新しい tip の事象が隔離（dead letter）されたら、その着地の扇は回らない（途中の事象は飛ばしたあと）。doctor の
+  `subscribers.dead_letters` が知らせ、debug の `forge.review.mergeability_fanout_continued` が頼った事象の seq を出す。
+  見回り（`unchecked`）と読み手の tip の比べ直しは残る。取り出しの優先度の EXISTS の重さ（確かめ直しが数千本並ぶとき）は、
+  次の負荷試験で測る（database のレビューの MEDIUM、未対応）。
