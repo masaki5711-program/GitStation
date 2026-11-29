@@ -184,6 +184,12 @@ pub async fn record_merge_request_documents(
             .begin()
             .await
             .map_err(|e| query_error(QUERY, e))?;
+        // The project row first: the rows' insert takes the merge
+        // request's and then the project's `FOR KEY SHARE` through its
+        // foreign keys, the reverse of a review command's order (ADR-0030
+        // Amendment 2026-11-29). `false` (purged): the insert below fails
+        // on its foreign key, as before.
+        let _present = crate::projects::key_share_first(&mut tx, project, QUERY).await?;
         sqlx::query(
             "DELETE FROM forge.merge_request_documents d WHERE d.merge_request_id = $1 \
              AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS k(doc_id, lang) \
