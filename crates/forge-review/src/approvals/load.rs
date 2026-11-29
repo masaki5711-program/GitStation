@@ -1,10 +1,11 @@
 //! The git (and push record) reads of one approval evaluation, under one
 //! [`Budget`] (module docs of `approvals`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-use forge_core::ObjectId;
+use forge_core::{ObjectId, RepoId};
 use forge_db::review::{self, StoredMergeRequest};
 use forge_db::Db;
 use forge_errors::{ErrorCode, ForgeError};
@@ -107,16 +108,58 @@ impl ReviewGit {
         tip: &ObjectId,
         budget: &mut Budget,
     ) -> Result<GitReads, ForgeError> {
-        // Load test 2026-11-19: the merge result the mergeability check
-        // wrote for exactly (head, tip) is the trial merge's tree as a
-        // commit (`refs/merge-requests/<iid>/merge`): its paths against the
-        // tip are the paths the merge changes, without a `merge-tree`.
-        let stored = review::merge_result_of_read(db, mr.id, head, tip).await?;
-        let changed = self
-            .changed(asker, mr, (head, tip), stored.as_ref(), budget)
-            .await;
-        let range = self.range(asker, mr, head, tip, budget).await;
-        let codeowners = self.codeowners_read(asker, tip, budget).await;
+        // ADR-0037 Amendment 2026-11-30 i: git's settled answers about
+        // these very objects, kept by an earlier evaluation (the auto-merge
+        // worker decides a merge request several times on one tip, and
+        // again under the locks when it enqueues; the merge requests on
+        // one tip share its CODEOWNERS). A miss reads git as before.
+        let pair: PairKey = (asker.repo, head.clone(), tip.clone()); // clone: the key owns its ids
+        let tip_key: TipKey = (asker.repo, tip.clone()); // clone: as above
+        let (kept_pair, kept_codeowners) = {
+            let kept = self.kept();
+            (kept.pair(&pair), kept.codeowners(&tip_key))
+        };
+        let pair_kept = kept_pair.is_some();
+        let codeowners_kept = kept_codeowners.is_some();
+        let (changed, range) = match kept_pair {
+            Some(answers) => answers,
+            None => {
+                // Load test 2026-11-19: the merge result the mergeability
+                // check wrote for exactly (head, tip) is the trial merge's
+                // tree as a commit (`refs/merge-requests/<iid>/merge`): its
+                // paths against the tip are the paths the merge changes,
+                // without a `merge-tree`.
+                let stored = review::merge_result_of_read(db, mr.id, head, tip).await?;
+                let changed = self
+                    .changed(asker, mr, (head, tip), stored.as_ref(), budget)
+                    .await;
+                let range = self.range(asker, mr, head, tip, budget).await;
+                self.kept().keep_pair(pair, &changed, &range);
+                (changed, range)
+            }
+        };
+        let codeowners = match kept_codeowners {
+            Some(read) => read,
+            None => {
+                let read = self.codeowners_read(asker, tip, budget).await;
+                self.kept().keep_codeowners(tip_key, &read);
+                read
+            }
+        };
+        if pair_kept || codeowners_kept {
+            tracing::debug!(
+                target: "forge_review",
+                event = "forge.review.approval_reads_kept",
+                request_id = %asker.request_id,
+                merge_request_id = mr.id.get(),
+                repo_id = asker.repo.get(),
+                head_sha = head.as_str(),
+                tip_sha = tip.as_str(),
+                pair_kept,
+                codeowners_kept,
+                "approval reads answered from the kept answers about the same objects"
+            );
+        }
         Ok(GitReads {
             head: head.clone(), // clone: the reads name their shas
             tip: tip.clone(),   // clone: as above
@@ -309,6 +352,110 @@ impl ReviewGit {
             transient,
         }
     }
+}
+
+impl ReviewGit {
+    /// The kept answers (a poisoned lock is taken over: an entry is
+    /// inserted whole or not at all).
+    fn kept(&self) -> std::sync::MutexGuard<'_, KeptReads> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// How many (head, tip) answers [`KeptReads`] holds (ADR-0037 Amendment
+/// 2026-11-30 i); past it the oldest goes first.
+const KEPT_PAIRS: usize = 512;
+/// How many tips' CODEOWNERS answers it holds.
+const KEPT_TIPS: usize = 64;
+/// The most paths or range commits of one kept answer: a longer answer is
+/// read again each time (a bound on the memory only).
+const KEPT_ITEMS_MAX: usize = 256;
+
+/// (repository, head, target tip).
+type PairKey = (RepoId, ObjectId, ObjectId);
+/// (repository, target tip).
+type TipKey = (RepoId, ObjectId);
+
+/// ADR-0037 Amendment 2026-11-30 i: git's settled answers of
+/// [`ReviewGit::reads`], keyed by the object ids they are about — the
+/// changed paths and the range of (head, tip), the CODEOWNERS file of the
+/// tip. A commit id names its tree and its parents, so the same ids always
+/// get the same answer from git: a kept answer is never stale. Only git's
+/// own answers are kept — never a timeout, a spent budget or a failed git
+/// (the rule of `GitReads::settled`), nor `path_too_long` (its warn is each
+/// evaluation's), nor an answer longer than [`KEPT_ITEMS_MAX`].
+#[derive(Default)]
+pub(crate) struct KeptReads {
+    pairs: HashMap<PairKey, (ChangedPathsFact, RangeRead)>,
+    pair_order: VecDeque<PairKey>,
+    tips: HashMap<TipKey, CodeownersRead>,
+    tip_order: VecDeque<TipKey>,
+}
+
+impl KeptReads {
+    fn pair(&self, key: &PairKey) -> Option<(ChangedPathsFact, RangeRead)> {
+        self.pairs.get(key).cloned() // clone: the evaluation owns its facts
+    }
+
+    fn codeowners(&self, key: &TipKey) -> Option<CodeownersRead> {
+        self.tips.get(key).map(CodeownersRead::share)
+    }
+
+    fn keep_pair(&mut self, key: PairKey, changed: &ChangedPathsFact, range: &RangeRead) {
+        let changed_kept = match changed {
+            ChangedPathsFact::Known(paths) => paths.len() <= KEPT_ITEMS_MAX,
+            ChangedPathsFact::Conflict => true,
+            ChangedPathsFact::Unknown(reason) => {
+                matches!(*reason, "too_many_paths" | "non_utf8_path")
+            }
+        };
+        let range_kept = match range {
+            RangeRead::Commits(commits) => commits.len() <= KEPT_ITEMS_MAX,
+            RangeRead::Unknown(reason) => *reason == "range_too_long",
+        };
+        if changed_kept && range_kept {
+            bounded_insert(
+                (&mut self.pairs, &mut self.pair_order),
+                KEPT_PAIRS,
+                key,
+                (changed.clone(), range.clone()), // clone: the evaluation keeps its own
+            );
+        }
+    }
+
+    fn keep_codeowners(&mut self, key: TipKey, read: &CodeownersRead) {
+        if read.settled() {
+            bounded_insert(
+                (&mut self.tips, &mut self.tip_order),
+                KEPT_TIPS,
+                key,
+                read.share(),
+            );
+        }
+    }
+}
+
+/// Insert `value` at `key` unless it is there; past `cap` entries the
+/// oldest goes first.
+fn bounded_insert<K: Clone + Eq + Hash, V>(
+    (map, order): (&mut HashMap<K, V>, &mut VecDeque<K>),
+    cap: usize,
+    key: K,
+    value: V,
+) {
+    if map.contains_key(&key) {
+        return;
+    }
+    while order.len() >= cap {
+        let Some(old) = order.pop_front() else {
+            break;
+        };
+        map.remove(&old);
+    }
+    order.push_back(key.clone()); // clone: the map keeps the other
+    map.insert(key, value);
 }
 
 /// Plan 18 S10 leftover (ADR-0037 Amendment 2026-11-29 e): the git reads
@@ -610,7 +757,7 @@ impl GitReads {
 }
 
 /// The range's commits as git answered.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum RangeRead {
     Commits(Vec<ObjectId>),
     Unknown(&'static str),
@@ -870,4 +1017,89 @@ async fn resolve(
         }
     }
     Ok(Ok((file, resolved)))
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    fn id(n: u8) -> ObjectId {
+        ObjectId::parse(&format!("{n:02x}").repeat(20)).expect("oid")
+    }
+
+    fn pair(n: u8) -> PairKey {
+        (RepoId::new(1), id(n), id(200))
+    }
+
+    fn commits() -> RangeRead {
+        RangeRead::Commits(vec![id(7)])
+    }
+
+    /// ADR-0037 Amendment 2026-11-30 i: git's own answers are kept and
+    /// given back as they were; a timeout, a spent budget, a failed git or
+    /// `path_too_long` never is (asked again, git may answer otherwise).
+    #[test]
+    fn only_settled_answers_are_kept() {
+        let mut kept = KeptReads::default();
+        let known = ChangedPathsFact::Known(vec!["docs/a.md".to_owned()]);
+        kept.keep_pair(pair(1), &known, &commits());
+        let (changed, range) = kept.pair(&pair(1)).expect("kept");
+        assert_eq!(changed, known);
+        assert!(matches!(range, RangeRead::Commits(c) if c == vec![id(7)]));
+        kept.keep_pair(pair(2), &ChangedPathsFact::Conflict, &commits());
+        kept.keep_pair(
+            pair(3),
+            &ChangedPathsFact::Unknown("too_many_paths"),
+            &RangeRead::Unknown("range_too_long"),
+        );
+        assert!(kept.pair(&pair(2)).is_some(), "a conflict is git's answer");
+        assert!(kept.pair(&pair(3)).is_some(), "so are the bounds");
+        for (n, reason) in [(4, "timeout"), (5, "git_failed"), (6, "path_too_long")] {
+            kept.keep_pair(pair(n), &ChangedPathsFact::Unknown(reason), &commits());
+            assert!(kept.pair(&pair(n)).is_none(), "{reason} is not kept");
+        }
+        kept.keep_pair(pair(8), &known, &RangeRead::Unknown("timeout"));
+        assert!(kept.pair(&pair(8)).is_none(), "a range timeout is not kept");
+        let long = ChangedPathsFact::Known(vec!["a".to_owned(); KEPT_ITEMS_MAX + 1]);
+        kept.keep_pair(pair(9), &long, &commits());
+        assert!(kept.pair(&pair(9)).is_none(), "a long answer is read again");
+        let tip: TipKey = (RepoId::new(1), id(200));
+        kept.keep_codeowners(
+            tip.clone(), // clone: asked below
+            &CodeownersRead::Unread {
+                path: "CODEOWNERS",
+                parsed: Err(CodeownersError::file("read_failed")),
+                git_error: Some(ForgeError::new(ErrorCode::GitTimeout)),
+                transient: true,
+            },
+        );
+        assert!(kept.codeowners(&tip).is_none(), "a failed read is not kept");
+        kept.keep_codeowners(tip.clone(), &CodeownersRead::Absent); // clone: asked below
+        assert!(matches!(
+            kept.codeowners(&tip),
+            Some(CodeownersRead::Absent)
+        ));
+        let other_repo: TipKey = (RepoId::new(2), id(200));
+        assert!(
+            kept.codeowners(&other_repo).is_none(),
+            "keyed by repository"
+        );
+    }
+
+    /// The oldest answer goes first past the bound; the newest stay.
+    #[test]
+    fn the_kept_answers_are_bounded_oldest_first() {
+        let mut kept = KeptReads::default();
+        let known = ChangedPathsFact::Known(Vec::new());
+        for n in 0..=u8::try_from(KEPT_PAIRS / 4).expect("small") {
+            for repo in 1..=4 {
+                kept.keep_pair((RepoId::new(repo), id(n), id(200)), &known, &commits());
+            }
+        }
+        assert_eq!(kept.pairs.len(), KEPT_PAIRS);
+        assert_eq!(kept.pair_order.len(), KEPT_PAIRS);
+        assert!(kept.pair(&pair(0)).is_none(), "the oldest went first");
+        let last = u8::try_from(KEPT_PAIRS / 4).expect("small");
+        assert!(kept.pair(&pair(last)).is_some(), "the newest stays");
+    }
 }
