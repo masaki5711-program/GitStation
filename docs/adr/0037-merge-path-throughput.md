@@ -1782,3 +1782,63 @@ git の起動 3・7・5 回）。最後の prepare の終わりが最後のマ�
 - どちらも `main` に入れない。prepare は小段を順に走らせたまま、git は poll の中で起動したまま。
 - 次は git の起動の**回数**を減らす（prepare 1 回 15 回、MR あたりの他のジョブの起動も含めて）か、Linux の本番の形で測る。
   同時の数を増やす手（枠・重ね・並べ）は、この機械では効かない。
+
+## 追記（2026-11-30 h、負荷試験 §18 の次の手）— 文書の MR の周りの仕事の git の起動をまとめる（検索の索引・衝突の予測・merge result の掃除）
+
+上の Decision の文は変えない。新しいエラーコード・設定キー・マイグレーションは無い。
+**doc-lint・1 版の決まり・衝突の予測・キューの compare-and-swap・mergeability・ロックの順（project の `FOR KEY SHARE` が先）は変えていない。
+利用者に見える機能も減らしていない**（ジョブを消したのではなく、同じ答えの git の読みを 1 回にまとめた）。
+
+**なぜ**: 追記 g の結論は「この機械では機械全体の git の起動の量が限り」。そこで MR あたりの起動を仕事ごとに数えた
+（handoff §19.1。測定用の版で各ジョブを `forge_git::counting_spawns` で包み、`forge.git.spawn` を全部数えた。`a-burst` 400 本、深さ 1）。
+MR あたり 48 回のうち、prepare 15.1・serve（MR の作成・キューの組み立てと着地・列車の risk と doc-lint・自動マージ）21.5・
+mergeability の確かめ直し 5.1。周りのジョブは小さい: `merge_request.conflict_scan` 3.2、mergeability の掃除（`prune_merge_results`、
+ジョブではなく worker の 30 s ごとの sweep）約 2、`search.index_documents` 0.7、`ci.pipeline_create`（main への着地ごと、`.forge-ci.yml`
+が無い）と `check.spec_drift` は **0**（`small_file` の読みは長く生きる `cat-file --batch` が答える。ジョブの claim と DB だけ）。
+S12 が挙げた `spec_drift`・`pipeline_create` は起動の面では消しても得が無いので触らない。
+
+### 作ったもの
+
+1. **検索の索引のジョブをまとめる**（forge-db `search/documents.rs` `enqueue_push_documents`）: push（キューの着地の 1 件ごとの
+   `repository.pushed` を含む）は、同じプロジェクトの `search.index_documents` が `queued`・`attempts = 0`・`run_after <= now()` で
+   並んでいれば足さない（debug `forge.search.documents_coalesced`、答えるジョブの `job_id`）。そのジョブは始まるときに既定の
+   ブランチの先端を読むので、この push も含む: ref は event より前に動き、この文のスナップショットはさらに後なので、ここで
+   `queued` に見えるジョブの claim（と git の読み）は ref の移動の後。走っている・やり直し待ち・まだ準備のできていないジョブは数えない
+   （待ちの延びは無い）。`forge search reindex`（full）はいつも足す。
+2. **衝突の予測の片側の読みを取っておく**（forge-review `conflicts.rs` `SideCache`）: 片側の読み（target の先端との merge base、
+   そこからの変わったパスと消えたパス）は 2 つのコミットで決まる（object id が中身と親を名指す）ので、worker の `ConflictPredictor`
+   （clone で共有）が (repository, 先端, head) ごとに 512 件まで持つ（古いものから捨てる）。持つのは読み切ったものだけ（予算切れ・
+   無関係の歴史・失敗は持たない）。`with_limits` は別のキャッシュを作る（`paths_max` で答えが変わる）。毒された mutex は引き継ぐ。
+   debug `forge.review.conflict_sides_cached`（`cached`）。
+3. **merge result の掃除をまとめる**（forge-review `mergeability.rs` `prune_merge_results`、forge-db `try_lock_version_refs` /
+   `RefsLocks`、forge-git `delete_merge_result_refs`）: 閉じた・マージ済みの MR を 1 つのリポジトリで 32 件ずつ、1 つの transaction で
+   refs のロック（`lock_version_refs` と同じ鍵）を**試す**（`pg_try_advisory_xact_lock`、待たない・デッドロックしない。他の仕事が
+   持つ MR は次の sweep へ、debug `forge.review.merge_results_prune_busy` に id）。同じ接続で「まだ開いていない」を読み、
+   `refs/merge-requests/<iid>/merge` を 1 回の `for-each-ref` と 1 回の compare-and-swap の `update-ref` で消す（git の起動 2 回。
+   git が transaction を断ったら（`FG-GIT-0003`）1 件ずつの swap に戻り、1 件の失敗はその MR だけの warn）。行は 1 文の
+   `DELETE … = ANY($1)`（開いていない・生きたパイプラインが要らない、の条件は同じ）で、その前にロックを確かめ直す。
+   失敗は MR ごとに `forge.review.merge_results_prune_failed`（`error_code`・`request_id`）、次の sweep がやり直す（前と同じ）。
+4. 試験: forge-db `a_push_is_coalesced_into_a_queued_documents_job_only_before_it_runs`（3 回の push で 1 ジョブ、別のプロジェクトは別、
+   走っている・やり直し待ち・遅らせたジョブは数えない）、`tried_refs_locks_leave_out_the_ones_another_run_holds`（他が持つ鍵は待たずに
+   外す・同じ MR は 1 回）。forge-git `merge_result_refs_are_deleted_in_one_transaction`（起動 2 回、無い MR は変えない、空は 0 回）。
+   forge-review `a_side_read_on_the_same_tip_is_not_made_again`（実 git: 2 回目の走査は先端の読み 1 回だけ、答えは同じ）、
+   `the_side_cache_is_bounded_oldest_first`、`a_closed_merge_request_loses_its_merge_ref_and_unpinned_rows` に「ロックを持たれて
+   いる間は何もしない・次で消える・起動 2 回」を足した。
+
+### 結果（handoff §19、`a-burst` 400 本、A/A の後に深さ 1 と 2 の ABBA）
+
+| 指標 | `main`（6 回） | ブランチ（4 回） |
+|---|---|---|
+| MR あたりの git の起動（最初の作成→最後のマージの間、serve + worker） | 46.4〜47.9（平均 47.0） | **43.5〜45.9（平均 44.8、−2.2、−4.7 %）** |
+| worker の起動 / MR | 25.3〜26.6 | 22.0〜25.0 |
+| 最初の作成→最後のマージ（`span_s`）の平均（深さ 1 / 2） | 144.6 / 194.3 s | 174.7 / 155.9 s |
+
+- 起動の数は 4 回とも `main` の 6 回すべてより少ない（`update-ref` −23〜−35 %、`for-each-ref` −13〜−35 %、検索の索引のジョブ 265〜409 → 77〜104）。
+- `span_s` は揺れの中: A/A が 157.4 → 184.4 s、組ごとの差 B − A は深さ 1 で +93.6（b1 は prepare も 1.8 倍遅い、機械全体の遅い回）・
+  −33.4、深さ 2 で −52.0・−24.9。−5 % の起動の減りが速さに出ても、この揺れでは見分けられない。
+
+### 決めたこと
+
+- 3 つとも入れてよい（起動の減りは確か、速さは変わらない、正しさとエラーコードは全回で同じ）。捌く速さを上げる手ではない。
+- 次の本筋は周りのジョブではなく、serve の列車の段ごとの読み（`ls-tree`・`diff-tree`・`rev-list`、列車の risk と doc-lint と
+  自動マージ。キューの `git_spawns` の数えに入らない分を含めて MR あたり約 15）と prepare（15）。または Linux で測る。
