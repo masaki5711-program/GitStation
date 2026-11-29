@@ -367,11 +367,14 @@ impl ReviewGit {
 /// How many (head, tip) answers [`KeptReads`] holds (ADR-0037 Amendment
 /// 2026-11-30 i); past it the oldest goes first.
 const KEPT_PAIRS: usize = 512;
-/// How many tips' CODEOWNERS answers it holds.
-const KEPT_TIPS: usize = 64;
-/// The most paths or range commits of one kept answer: a longer answer is
-/// read again each time (a bound on the memory only).
-const KEPT_ITEMS_MAX: usize = 256;
+/// How many tips' CODEOWNERS answers it holds (each at most
+/// `codeowners::MAX_BYTES` of file: about 1 MiB in all).
+const KEPT_TIPS: usize = 16;
+/// The most paths or range commits of one kept answer, and the most bytes
+/// of its paths: a longer answer is read again each time (a bound on the
+/// memory only: 512 answers stay within about 6 MiB).
+const KEPT_ITEMS_MAX: usize = 64;
+const KEPT_PATH_BYTES_MAX: usize = 8 * 1024;
 
 /// (repository, head, target tip).
 type PairKey = (RepoId, ObjectId, ObjectId);
@@ -385,7 +388,14 @@ type TipKey = (RepoId, ObjectId);
 /// get the same answer from git: a kept answer is never stale. Only git's
 /// own answers are kept — never a timeout, a spent budget or a failed git
 /// (the rule of `GitReads::settled`), nor `path_too_long` (its warn is each
-/// evaluation's), nor an answer longer than [`KEPT_ITEMS_MAX`].
+/// evaluation's), nor an answer longer than [`KEPT_ITEMS_MAX`] or
+/// [`KEPT_PATH_BYTES_MAX`].
+///
+/// Known limits (review LOW): two evaluations that miss at the same time
+/// both read git (the second insert is a no-op); and an answer outlives
+/// its objects — after a prune or a restore that loses them a kept answer
+/// still says what git said, where a new read would fail closed (the merge
+/// itself still needs the objects, so nothing lands on it).
 #[derive(Default)]
 pub(crate) struct KeptReads {
     pairs: HashMap<PairKey, (ChangedPathsFact, RangeRead)>,
@@ -405,7 +415,10 @@ impl KeptReads {
 
     fn keep_pair(&mut self, key: PairKey, changed: &ChangedPathsFact, range: &RangeRead) {
         let changed_kept = match changed {
-            ChangedPathsFact::Known(paths) => paths.len() <= KEPT_ITEMS_MAX,
+            ChangedPathsFact::Known(paths) => {
+                paths.len() <= KEPT_ITEMS_MAX
+                    && paths.iter().map(String::len).sum::<usize>() <= KEPT_PATH_BYTES_MAX
+            }
             ChangedPathsFact::Conflict => true,
             ChangedPathsFact::Unknown(reason) => {
                 matches!(*reason, "too_many_paths" | "non_utf8_path")
@@ -1063,6 +1076,9 @@ mod kept_tests {
         let long = ChangedPathsFact::Known(vec!["a".to_owned(); KEPT_ITEMS_MAX + 1]);
         kept.keep_pair(pair(9), &long, &commits());
         assert!(kept.pair(&pair(9)).is_none(), "a long answer is read again");
+        let wide = ChangedPathsFact::Known(vec!["a".repeat(KEPT_PATH_BYTES_MAX + 1)]);
+        kept.keep_pair(pair(10), &wide, &commits());
+        assert!(kept.pair(&pair(10)).is_none(), "so is a wide one");
         let tip: TipKey = (RepoId::new(1), id(200));
         kept.keep_codeowners(
             tip.clone(), // clone: asked below

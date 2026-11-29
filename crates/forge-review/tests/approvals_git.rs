@@ -676,89 +676,64 @@ async fn codeowners_are_read_from_the_target_never_the_head() {
 /// ADR-0037 Amendment 2026-11-30 i: the approval reads of one (head,
 /// target tip) are git's answers about those objects — a second
 /// evaluation on the same ids gets them without git, the same report; a
-/// new tip (here with other CODEOWNERS) is a new key, read again, and its
-/// answer is the new tip's.
+/// new head on the same tip reads its paths and range again (the tip's
+/// CODEOWNERS is kept); a new tip (here with other CODEOWNERS) is a new
+/// key, read again, and its answer is the new tip's.
 #[tokio::test]
 async fn the_same_head_and_tip_are_read_once_and_a_new_tip_again() {
-    let w = world(
+    let mut w = world(
+        &[("README.md", "base\n"), ("CODEOWNERS", "*.txt @mara\n")],
         &[
-            (
-                "README.md",
-                "base
-",
-            ),
-            (
-                "CODEOWNERS",
-                "*.txt @mara
-",
-            ),
-        ],
-        &[
-            (
-                "README.md",
-                "base
-",
-            ),
-            (
-                "CODEOWNERS",
-                "*.txt @mara
-",
-            ),
-            (
-                "f.txt", "f
-",
-            ),
+            ("README.md", "base\n"),
+            ("CODEOWNERS", "*.txt @mara\n"),
+            ("f.txt", "f\n"),
         ],
     )
     .await;
-    let state = || async {
-        let proof = w
-            .mr_proof(&session(w.rita), Action::MergeRequestRead)
-            .await
-            .expect("proof");
-        forge_git::counting_spawns(async {
-            let state = w
-                .review
-                .approval_state(
-                    &RequestId::parse("req-state").expect("id"),
-                    &proof,
-                    ready(w.repo),
-                )
-                .await
-                .expect("state");
-            (
-                state.report.expect("report"),
-                forge_git::scoped_git_spawns(),
-            )
-        })
-        .await
-    };
     let owners = |r: &forge_review::approvals::ApprovalReport| -> Vec<String> {
         r.codeowners.iter().flat_map(|c| c.owners.clone()).collect()
     };
-    let (first, first_spawns) = state().await;
+    let (first, first_spawns) = w.state_counted().await;
     assert_eq!(owners(&first), ["@mara"]);
     assert!(
         first_spawns >= 3,
         "paths, range, CODEOWNERS: {first_spawns}"
     );
-    let (again, again_spawns) = state().await;
+    let (again, again_spawns) = w.state_counted().await;
     assert_eq!(again, first, "the same answer");
     assert_eq!(again_spawns, 0, "the same objects: no git");
-    w.advance_main(&[
-        (
-            "README.md",
-            "base
-",
-        ),
-        (
-            "CODEOWNERS",
-            "*.txt @rita
-",
-        ),
-    ])
+    // A new head on the same tip: its paths and range are read, the tip's
+    // CODEOWNERS is not.
+    let next = commit(
+        &w.path,
+        &[
+            ("README.md", "base\n"),
+            ("CODEOWNERS", "*.txt @mara\n"),
+            ("f.txt", "f\n"),
+            ("g.txt", "g\n"),
+        ],
+        Some(&w.head),
+    );
+    plumb(&w.path, &["update-ref", "refs/heads/feature", &next], None);
+    w.record_push(
+        w.dave,
+        "feature",
+        Some(&w.head.clone()),
+        &next,
+        "req-push-2",
+    )
     .await;
-    let (moved, moved_spawns) = state().await;
+    w.head = next;
+    w.checked().await;
+    let (pushed, pushed_spawns) = w.state_counted().await;
+    assert_eq!(pushed.codeowners[0].paths, 2, "f.txt and g.txt");
+    assert!(
+        (1..first_spawns).contains(&pushed_spawns),
+        "paths and range again, CODEOWNERS kept: {pushed_spawns} (first {first_spawns})"
+    );
+    w.advance_main(&[("README.md", "base\n"), ("CODEOWNERS", "*.txt @rita\n")])
+        .await;
+    let (moved, moved_spawns) = w.state_counted().await;
     assert_eq!(owners(&moved), ["@rita"], "the new tip's CODEOWNERS");
     assert!(moved_spawns >= 3, "a new tip is read: {moved_spawns}");
     w.t.drop_now().await;
@@ -2933,6 +2908,31 @@ impl World {
 
     /// `main` advances by one commit holding `files` (an update-ref, as a
     /// push would), and the mergeability job runs for the new pair.
+    /// rita's `GET …/approvals` report now, and the git processes it
+    /// started (ADR-0037 Amendment 2026-11-30 i).
+    async fn state_counted(&self) -> (forge_review::approvals::ApprovalReport, u64) {
+        let proof = self
+            .mr_proof(&session(self.rita), Action::MergeRequestRead)
+            .await
+            .expect("proof");
+        forge_git::counting_spawns(async {
+            let state = self
+                .review
+                .approval_state(
+                    &RequestId::parse("req-state").expect("id"),
+                    &proof,
+                    ready(self.repo),
+                )
+                .await
+                .expect("state");
+            (
+                state.report.expect("report"),
+                forge_git::scoped_git_spawns(),
+            )
+        })
+        .await
+    }
+
     async fn advance_main(&self, files: &[(&str, &str)]) -> String {
         let next = commit(&self.path, files, Some(&self.tip("main")));
         plumb(&self.path, &["update-ref", "refs/heads/main", &next], None);
