@@ -142,6 +142,11 @@ const READ_AHEAD_BATCHES: usize = 64;
 /// git alone, as before.
 const TRAIN_WALK_CAP: usize = 4096;
 
+/// ADR-0037 Amendment 2026-11-29 f: how long past its window a queue's
+/// last document build is remembered (its landing, even a slow one, still
+/// restarts the window).
+const WINDOW_KEPT: Duration = Duration::from_secs(300);
+
 /// What a batch's build read for its landing (plan 18 S10).
 #[derive(Debug, Default)]
 struct ReadAhead {
@@ -186,6 +191,13 @@ pub struct QueueLimits {
     /// The most live batches of one queue (plan 18 S9,
     /// `merge_queue.speculation_depth`; 1: ADR-0030's one live batch).
     pub speculation_depth: usize,
+    /// The train accumulation window of a document queue (ADR-0037
+    /// Amendment 2026-11-29 f, `merge_queue.doc_train_window_ms`): within
+    /// this long after this worker last built or landed a batch of the
+    /// queue, a document batch is not built while fewer entries are queued
+    /// than its bound (the step is `gathering`; the queue is due again when
+    /// the window ends). Zero: built at once, as before.
+    pub doc_train_window: Duration,
 }
 
 impl Default for QueueLimits {
@@ -200,6 +212,7 @@ impl Default for QueueLimits {
             doc_batch_max: DEFAULT_DOC_BATCH,
             ci_batch_max: DEFAULT_CI_BATCH,
             speculation_depth: DEFAULT_SPECULATION,
+            doc_train_window: Duration::ZERO,
         }
     }
 }
@@ -267,7 +280,9 @@ pub struct TickReport {
     pub queue_id: i64,
     /// `idle`, `paused`, `built`, `waiting`, `landed`, `bisected`,
     /// `removed`, `abandoned`, `reaped`, `raced`, `recovered`, `retry`
-    /// (a landing to recover whose merge lock another worker holds).
+    /// (a landing to recover whose merge lock another worker holds),
+    /// `gathering` (a document batch waits in its accumulation window,
+    /// [`QueueLimits::doc_train_window`]).
     pub outcome: &'static str,
     pub batch_id: Option<i64>,
 }
@@ -291,6 +306,12 @@ pub struct MergeQueue {
     /// read at the build so the landing needs no git for them. This
     /// worker's own: a landing that finds none reads them under the lock.
     ahead: Arc<Mutex<BTreeMap<i64, ReadAhead>>>,
+    /// ADR-0037 Amendment 2026-11-29 f: document queue → when this worker
+    /// last built or landed one of its batches (its accumulation window's
+    /// start; a CI queue has none).
+    /// This worker's own and a hint only: another worker's queue, or a
+    /// restart, builds at once.
+    trains_at: Arc<Mutex<HashMap<i64, Instant>>>,
     /// Tests only: stop a landing right after the target moved, as a
     /// worker that died there would (the recovery's test).
     crash_after_cas: bool,
@@ -346,6 +367,7 @@ impl MergeQueue {
             train_lint: None,
             failures: Arc::new(Mutex::new(HashMap::new())),
             ahead: Arc::new(Mutex::new(BTreeMap::new())),
+            trains_at: Arc::new(Mutex::new(HashMap::new())),
             crash_after_cas: false,
             after_fence: None,
         }
@@ -419,6 +441,48 @@ impl MergeQueue {
         map.remove(&batch).unwrap_or_default()
     }
 
+    /// ADR-0037 Amendment 2026-11-29 f: this worker built a document batch
+    /// of `queue` now (`opens`) or landed one of its batches: the queue's
+    /// accumulation window starts again. A landing only restarts a window a
+    /// document build opened (a CI queue never has one).
+    fn window_from_now(&self, queue: i64, opens: bool) {
+        let window = self.limits.doc_train_window;
+        if window.is_zero() {
+            return;
+        }
+        let mut map = match self.trains_at.lock() {
+            Ok(map) => map,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match map.get_mut(&queue) {
+            Some(at) => *at = Instant::now(),
+            None if opens => {
+                map.insert(queue, Instant::now());
+            }
+            None => {}
+        }
+        // Forget the queues long past their window (a worker serves many);
+        // a build's own landing comes well within this.
+        let keep = window.saturating_add(WINDOW_KEPT);
+        map.retain(|_, at| at.elapsed() < keep);
+    }
+
+    /// What is left of `queue`'s accumulation window (`None`: no window —
+    /// it is off, it ended, or this worker built or landed nothing of the
+    /// queue lately).
+    fn window_left(&self, queue: i64) -> Option<Duration> {
+        let window = self.limits.doc_train_window;
+        if window.is_zero() {
+            return None;
+        }
+        let map = match self.trains_at.lock() {
+            Ok(map) => map,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let left = window.checked_sub(map.get(&queue)?.elapsed())?;
+        (!left.is_zero()).then_some(left)
+    }
+
     /// Tests only: every landing stops right after its compare-and-swap
     /// (`FG-SYS-0001 reason=test_crash_after_cas`), leaving the batch
     /// `landing` with its attempts `executing` for the recovery.
@@ -467,6 +531,10 @@ impl MergeQueue {
             Ok(report) if report.outcome == "waiting" => self.limits.poll,
             Ok(report) if matches!(report.outcome, "paused" | "idle") => self.limits.idle,
             Ok(report) if report.outcome == "retry" => self.limits.poll.min(RETRY),
+            // Due again when the window ends (an enqueue wakes it before).
+            Ok(report) if report.outcome == "gathering" => {
+                self.window_left(claimed.queue.id).unwrap_or(Duration::ZERO)
+            }
             Ok(_) => Duration::ZERO,
             Err(_) => self.limits.poll.min(RETRY),
         };
@@ -582,8 +650,8 @@ impl MergeQueue {
         }
         let built = self.build(claimed, Some(deepest)).await?;
         Ok(match (built.outcome, dropped) {
-            ("idle", Some((o, id))) => Some(report(o, Some(id))),
-            ("idle", None) => None,
+            ("idle" | "gathering", Some((o, id))) => Some(report(o, Some(id))),
+            ("idle" | "gathering", None) => None,
             _ => Some(built),
         })
     }
@@ -770,6 +838,32 @@ impl MergeQueue {
         let Some(first) = queued.first() else {
             return Ok(report("idle", None).into());
         };
+        // ADR-0037 Amendment 2026-11-29 f: right after this worker built or
+        // landed a document batch of the queue (only those open a window),
+        // the next one waits for more entries — fewer landings, fewer stale
+        // mergeability answers behind them — unless a whole document batch
+        // is already queued. Asked before any git or write: the entries stay
+        // queued, in order, and the step costs one read of them.
+        let doc_bound = batch_bound(
+            queue.batch_limit,
+            true,
+            self.limits.doc_batch_max,
+            self.limits.ci_batch_max,
+        );
+        if queued.len() < doc_bound {
+            if let Some(left) = self.window_left(queue.id) {
+                tracing::debug!(
+                    target: "forge_review",
+                    event = "forge.merge_queue.train_gathering",
+                    queue_id = queue.id,
+                    queued = queued.len(),
+                    batch_bound = doc_bound,
+                    window_left_ms = millis(left),
+                    depth = on.map_or(1, |b| b.depth + 1),
+                );
+                return Ok(report("gathering", None).into());
+            }
+        }
         let Some(repo) = self.repo_of(first).await? else {
             return Ok(report("idle", None).into());
         };
@@ -962,6 +1056,9 @@ impl MergeQueue {
         let Some(batch) = db::create_batch(&self.merger.db, &new).await? else {
             return Ok(report("raced", None).into());
         };
+        if !definition {
+            self.window_from_now(queue.id, true);
+        }
         let stepped: Vec<(&StoredEntry, &ObjectId)> =
             members.iter().map(|(e, commit, _)| (e, commit)).collect();
         Box::pin(self.read_ahead(batch, repo, (&base, &prev), &stepped, &read_on, &request_id))
@@ -2266,6 +2363,9 @@ impl MergeQueue {
             .land_locked(&mut lock, claimed, batch, testing, repo, run, clock)
             .await;
         lock.release().await;
+        if matches!(landed, Ok("landed")) {
+            self.window_from_now(claimed.queue.id, false);
+        }
         landed
     }
 

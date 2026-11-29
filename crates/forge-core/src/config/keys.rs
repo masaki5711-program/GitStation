@@ -293,6 +293,12 @@ pub const KEYS: &[Key] = &[
         "merge_queue.speculation_depth",
         "FORGE_MERGE_QUEUE_SPECULATION_DEPTH",
     ),
+    // ADR-0037 Amendment 2026-11-29 f: a document queue's train
+    // accumulation window (0: off).
+    number(
+        "merge_queue.doc_train_window_ms",
+        "FORGE_MERGE_QUEUE_DOC_TRAIN_WINDOW_MS",
+    ),
     // M3 I1c: the feed's seal-sink comparison (ADR-0018 §5; false only in M3).
     boolean(
         "feed.require_sink_compare",

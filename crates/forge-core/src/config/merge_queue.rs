@@ -56,6 +56,17 @@
 //!   builds the next train on the front's train while the front lands
 //!   (ADR-0037 Amendment 2026-11-29 b), instead of after it.
 //!
+//! ADR-0037 Amendment 2026-11-29 f — the train accumulation window:
+//!
+//! * `merge_queue.doc_train_window_ms` (default 2000; 0 ..= 30000): within
+//!   this long after the worker last built or landed a batch of a document
+//!   queue, the next document batch is not built while fewer entries are
+//!   queued than its bound (`doc_batch_max`). Fewer, larger trains land, so
+//!   fewer mergeability answers go stale behind each landing. A queue with
+//!   a whole batch queued, a first batch and a CI queue build at once; an
+//!   entry waits at most this long more. `0` turns the window off: a batch
+//!   is built as soon as one entry is queued, as before.
+//!
 //! The other key of the gate, `merge_queue.doc_lint_strict`, is per
 //! repository and therefore not here: it is read from the base's
 //! `.forge/repo.yml` (`forge_core::repo_config`).
@@ -76,6 +87,7 @@ const DOC_BATCH_KEY: &str = "merge_queue.doc_batch_max";
 const CI_BATCH_KEY: &str = "merge_queue.ci_batch_max";
 const DOC_INDEX_KEY: &str = "merge_queue.doc_index_bytes";
 const SPECULATION_KEY: &str = "merge_queue.speculation_depth";
+const TRAIN_WINDOW_KEY: &str = "merge_queue.doc_train_window_ms";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MergeQueueConfig {
@@ -95,6 +107,9 @@ pub struct MergeQueueConfig {
     pub doc_index_bytes: u32,
     /// `merge_queue.speculation_depth` (plan 18 S9).
     pub speculation_depth: u32,
+    /// `merge_queue.doc_train_window_ms` (ADR-0037 Amendment 2026-11-29 f;
+    /// `0`: off).
+    pub doc_train_window_ms: u32,
 }
 
 impl Default for MergeQueueConfig {
@@ -108,6 +123,7 @@ impl Default for MergeQueueConfig {
             ci_batch_max: Self::DEFAULT_CI_BATCH_MAX,
             doc_index_bytes: Self::DEFAULT_DOC_INDEX_BYTES,
             speculation_depth: Self::DEFAULT_SPECULATION_DEPTH,
+            doc_train_window_ms: Self::DEFAULT_DOC_TRAIN_WINDOW_MS,
         }
     }
 }
@@ -138,6 +154,14 @@ impl MergeQueueConfig {
     pub const DEFAULT_SPECULATION_DEPTH: u32 = 1;
     pub const MIN_SPECULATION_DEPTH: u32 = 1;
     pub const MAX_SPECULATION_DEPTH: u32 = 8;
+    /// ADR-0037 Amendment 2026-11-29 f (the merge load A/B, handoff §17).
+    pub const DEFAULT_DOC_TRAIN_WINDOW_MS: u32 = 2_000;
+    pub const MAX_DOC_TRAIN_WINDOW_MS: u32 = 30_000;
+
+    /// The train accumulation window of a document queue (zero: off).
+    pub fn doc_train_window(&self) -> Duration {
+        Duration::from_millis(u64::from(self.doc_train_window_ms))
+    }
 
     /// The train lint's budget; `None`: the gate is off.
     pub fn train_lint_budget(&self) -> Option<Duration> {
@@ -225,6 +249,12 @@ impl MergeQueueConfig {
                 Self::DEFAULT_SPECULATION_DEPTH,
                 Self::MIN_SPECULATION_DEPTH,
                 Self::MAX_SPECULATION_DEPTH,
+            )?,
+            doc_train_window_ms: ranged(
+                TRAIN_WINDOW_KEY,
+                Self::DEFAULT_DOC_TRAIN_WINDOW_MS,
+                0,
+                Self::MAX_DOC_TRAIN_WINDOW_MS,
             )?,
         })
     }

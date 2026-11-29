@@ -2346,6 +2346,46 @@ fn merge_queue_and_auto_merge_waits_have_defaults_and_ranges() {
     assert_eq!(err.code(), ErrorCode::ConfigInvalid);
 }
 
+/// ADR-0037 Amendment 2026-11-29 f: a document queue's train
+/// accumulation window (2000 ms; 0 turns it off; at most 30000).
+#[test]
+fn merge_queue_doc_train_window_has_a_default_an_off_and_a_range() {
+    use super::MergeQueueConfig;
+    let cfg = load(None, &env(&[])).expect("defaults");
+    assert_eq!(cfg.merge_queue.doc_train_window_ms, 2_000);
+    assert_eq!(
+        cfg.merge_queue.doc_train_window(),
+        std::time::Duration::from_secs(2)
+    );
+    let off = load(
+        None,
+        &env(&[("FORGE_MERGE_QUEUE_DOC_TRAIN_WINDOW_MS", "0")]),
+    )
+    .expect("off");
+    assert!(off.merge_queue.doc_train_window().is_zero());
+    let from_file = file(
+        "[merge_queue]
+doc_train_window_ms = 30000
+",
+    );
+    let cfg = load(Some(from_file.path()), &env(&[])).expect("file");
+    assert_eq!(
+        cfg.merge_queue.doc_train_window_ms,
+        MergeQueueConfig::MAX_DOC_TRAIN_WINDOW_MS
+    );
+    let err = load(
+        None,
+        &env(&[("FORGE_MERGE_QUEUE_DOC_TRAIN_WINDOW_MS", "30001")]),
+    )
+    .expect_err("too long");
+    assert_eq!(err.code(), ErrorCode::ConfigInvalid);
+    let text = err.to_string();
+    assert!(
+        text.contains("merge_queue.doc_train_window_ms") && text.contains("above_max"),
+        "{text}"
+    );
+}
+
 /// Plan 18 S7 (ADR-0037 (b)): the batch bounds of a document queue (32)
 /// and a CI queue (4), 1..=64 each (the schema's CHECK), and the train
 /// lint's document index (64 MiB; 0 turns it off; 1 MiB..=1 GiB).

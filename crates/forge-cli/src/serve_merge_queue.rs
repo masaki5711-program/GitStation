@@ -79,6 +79,7 @@ fn limits_of(base: QueueLimits, cfg: &MergeQueueConfig) -> QueueLimits {
         doc_batch_max: usize::try_from(cfg.doc_batch_max).unwrap_or(base.doc_batch_max),
         ci_batch_max: usize::try_from(cfg.ci_batch_max).unwrap_or(base.ci_batch_max),
         speculation_depth: usize::try_from(cfg.speculation_depth).unwrap_or(base.speculation_depth),
+        doc_train_window: cfg.doc_train_window(),
         ..base
     }
 }
@@ -102,6 +103,7 @@ pub(crate) fn spawn(queue: MergeQueue, cfg: &MergeQueueConfig) -> QueueTasks {
         doc_batch_max = limits.doc_batch_max,
         ci_batch_max = limits.ci_batch_max,
         speculation_depth = limits.speculation_depth,
+        doc_train_window_ms = limits.doc_train_window.as_millis(),
         safety_poll_ms = limits.idle.as_millis(),
         waiting_safety_poll_ms = limits.poll.as_millis(),
         "forge.serve.merge_queue_started"
@@ -256,13 +258,29 @@ mod tests {
                 poll: base.poll,
                 doc_batch_max: base.doc_batch_max,
                 ci_batch_max: base.ci_batch_max,
+                doc_train_window: base.doc_train_window,
                 ..limits
             },
             base,
             "the lease, the test timeout and the lint budget stay"
         );
-        // The defaults of the keys are the defaults of the limits.
-        assert_eq!(limits_of(base, &MergeQueueConfig::default()), base);
+        // ADR-0037 Amendment 2026-11-29 f: the window is the key's (the
+        // limits' own default, for the tests, is off).
+        assert_eq!(limits.doc_train_window, Duration::from_secs(2));
+        let off = MergeQueueConfig {
+            doc_train_window_ms: 0,
+            ..MergeQueueConfig::default()
+        };
+        assert_eq!(limits_of(base, &off).doc_train_window, Duration::ZERO);
+        // The defaults of the keys are the defaults of the limits (but the
+        // window).
+        assert_eq!(
+            QueueLimits {
+                doc_train_window: base.doc_train_window,
+                ..limits_of(base, &MergeQueueConfig::default())
+            },
+            base
+        );
         // The longest waiting period is still shorter than a lease is long
         // only by chance: nothing depends on it (a waiting queue holds no
         // lease), but a tick must end before its lease does.
