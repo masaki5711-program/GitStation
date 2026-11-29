@@ -285,8 +285,12 @@ async fn a_kept_whole_listing_answers_listings_under_directories_like_git() {
     ];
     let mut from_git = Vec::new();
     for (dirs, max) in &asks {
-        // A fresh browser each time: nothing kept, git answers.
-        let b = f.browser(BrowseLimits::default());
+        // A fresh browser each time: nothing kept, git answers (no
+        // long-lived process: `ls-tree` itself).
+        let b = f.browser(BrowseLimits {
+            batch_per_repo: 0,
+            ..BrowseLimits::default()
+        });
         from_git.push(b.blobs_under(f.id, &c, dirs, *max).await.expect("git"));
     }
     let b = f.browser(BrowseLimits::default());
@@ -308,4 +312,194 @@ async fn a_kept_whole_listing_answers_listings_under_directories_like_git() {
     // spec/deep/b.md, spec.md, specx/c.md (no symlink).
     assert_eq!(whole.blobs.len(), 6, "{whole:?}");
     assert!(!whole.truncated);
+}
+
+/// `git ls-tree -r -z --long --full-tree <commit>` as git prints it.
+fn ls_tree(repo: &std::path::Path, commit: &str) -> Vec<u8> {
+    let out = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(repo)
+        .args(["ls-tree", "-r", "-z", "--long", "--full-tree", commit])
+        .output()
+        .expect("git");
+    assert!(out.status.success());
+    out.stdout
+}
+
+/// No long-lived process: every read is git's own (the comparison).
+fn without_batch() -> BrowseLimits {
+    BrowseLimits {
+        batch_per_repo: 0,
+        ..BrowseLimits::default()
+    }
+}
+
+/// ADR-0037 Amendment 2026-11-30 j: the whole tree walked through the
+/// long-lived process is byte for byte `ls-tree -r -z --long
+/// --full-tree`: nested trees depth first in the stored order, an
+/// executable, a symbolic link, a submodule (`-`), a binary file, names
+/// git orders as directories (`spec` before `spec.md`, `specx`). It is
+/// kept like the listing of `ls-tree`, so the listings of the same commit
+/// start no git. A tree with more trees than the walk reads is listed by
+/// git.
+#[tokio::test]
+async fn a_whole_tree_walked_through_the_long_lived_process_is_the_ls_tree_listing() {
+    let f = fixture().await;
+    let p = &f.path;
+    let x = blob(p, b"x\n");
+    let run = blob(p, b"#!/bin/sh\n");
+    let inner = tree(p);
+    let deep = mktree(p, &[("100644", "blob", &x, "b.md")]);
+    let spec = mktree(
+        p,
+        &[
+            ("100644", "blob", &x, "a.md"),
+            ("040000", "tree", &deep, "deep"),
+            ("120000", "blob", &x, "link.md"),
+        ],
+    );
+    let root = mktree(
+        p,
+        &[
+            ("040000", "tree", &inner, "inner"),
+            ("100755", "blob", &run, "run.sh"),
+            ("040000", "tree", &spec, "spec"),
+            ("100644", "blob", &x, "spec.md"),
+            ("040000", "tree", &deep, "specx"),
+        ],
+    );
+    let c = commit(p, &root, None);
+    let b = f.browser(BrowseLimits::default());
+    let dir = f.storage.existing(f.id).expect("dir");
+    let walked = b
+        .fast_full_tree(f.id, &dir, &c, Deadline::new(Duration::from_secs(20)))
+        .await
+        .expect("walked");
+    assert_eq!(
+        String::from_utf8_lossy(&walked),
+        String::from_utf8_lossy(&ls_tree(p, &c))
+    );
+    // The listings answered from it are git's.
+    let git = f.browser(without_batch());
+    let dirs = [path("spec"), path("inner/spec")];
+    let (listed, spawned) = crate::counting_spawns(async {
+        let whole = b.blobs_in_tree(f.id, &c, 100).await.expect("whole");
+        let under = b.blobs_under(f.id, &c, &dirs, 100).await.expect("under");
+        ((whole, under), crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(spawned, 0, "kept from the walk, no git");
+    assert_eq!(
+        listed.0,
+        git.blobs_in_tree(f.id, &c, 100).await.expect("git")
+    );
+    assert_eq!(
+        listed.1,
+        git.blobs_under(f.id, &c, &dirs, 100).await.expect("git")
+    );
+    let mut t = mktree(p, &[("100644", "blob", &x, "leaf")]);
+    for _ in 0..140 {
+        t = mktree(p, &[("040000", "tree", &t, "d")]);
+    }
+    let tall = commit(p, &t, None);
+    let fresh = f.browser(BrowseLimits::default());
+    assert!(fresh
+        .fast_full_tree(f.id, &dir, &tall, Deadline::new(Duration::from_secs(20)))
+        .await
+        .is_none());
+    let (deepest, spawned) = crate::counting_spawns(async {
+        let l = fresh.blobs_in_tree(f.id, &tall, 10).await.expect("git");
+        (l, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(spawned, 1, "ls-tree");
+    assert_eq!(deepest.blobs.len(), 1);
+    assert!(deepest.blobs[0].path.ends_with("/d/leaf"));
+}
+
+/// ADR-0037 Amendment 2026-11-30 j: listed blobs are read through the
+/// long-lived process (no `cat-file --batch` started) with the answer of
+/// git; a blob whose listed size is not its size is read by `cat-file
+/// --batch` as before (the same answer as without the process).
+#[tokio::test]
+async fn listed_blobs_are_read_through_the_long_lived_process() {
+    let f = fixture().await;
+    let c = commit(&f.path, &tree(&f.path), None);
+    let b = f.browser(BrowseLimits::default());
+    let git = f.browser(without_batch());
+    let listed = git.blobs_in_tree(f.id, &c, 100).await.expect("list");
+    let want = git.read_blobs(f.id, &listed.blobs).await.expect("git");
+    // The first read starts the long-lived process (once).
+    let _ = b
+        .read_blobs(f.id, listed.blobs.get(..1).expect("one"))
+        .await
+        .expect("warm");
+    let (got, spawned) = crate::counting_spawns(async {
+        let got = b.read_blobs(f.id, &listed.blobs).await.expect("read");
+        (got, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(got, want);
+    assert_eq!(spawned, 0, "no cat-file --batch");
+    let mut off = listed.blobs.clone();
+    off[0].size += 1;
+    let (fell_back, spawned) = crate::counting_spawns(async {
+        let got = b.read_blobs(f.id, &off).await.expect("read");
+        (got, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(spawned, 1, "one cat-file --batch");
+    assert_eq!(fell_back, git.read_blobs(f.id, &off).await.expect("git"));
+}
+
+/// ADR-0037 Amendment 2026-11-30 j: the `.forge-ci.yml` probe of a merge
+/// result answered through the long-lived process is the answer of
+/// `ls-tree` (a file, a directory, absent) for a tree id and a commit id.
+#[tokio::test]
+async fn a_root_entry_kept_is_the_ls_tree_answer() {
+    let f = fixture().await;
+    let p = &f.path;
+    let x = blob(p, b"stages: []\n");
+    let with = mktree(
+        p,
+        &[
+            ("100644", "blob", &x, ".forge-ci.yml"),
+            ("100644", "blob", &x, "a"),
+        ],
+    );
+    let sub = mktree(p, &[("100644", "blob", &x, "x")]);
+    let dir = mktree(p, &[("040000", "tree", &sub, ".forge-ci.yml")]);
+    let without = mktree(
+        p,
+        &[
+            ("100644", "blob", &x, ".forge-ci.ym"),
+            ("040000", "tree", &sub, "s"),
+        ],
+    );
+    let b = f.browser(BrowseLimits::default());
+    let t = Duration::from_secs(20);
+    for (tree, found) in [(&with, true), (&dir, true), (&without, false)] {
+        let commit_id = commit(p, tree, None);
+        for id in [tree.as_str(), commit_id.as_str()] {
+            let kept = b
+                .root_entry_kept(f.id, id, ".forge-ci.yml", t)
+                .await
+                .expect("answered");
+            assert_eq!(kept.is_some(), found, "{id}");
+            let oid = forge_core::ObjectId::parse(id).expect("oid");
+            let git = f
+                .git
+                .root_entry(&f.storage, f.id, None, &oid, ".forge-ci.yml", t)
+                .await
+                .expect("git");
+            assert_eq!(git.is_some(), found, "{id}");
+        }
+    }
+    // Not one path component, or no process: not answered (ask git).
+    assert!(b.root_entry_kept(f.id, &with, "a/b", t).await.is_none());
+    let none = f.browser(without_batch());
+    assert!(none
+        .root_entry_kept(f.id, &with, ".forge-ci.yml", t)
+        .await
+        .is_none());
 }

@@ -264,8 +264,13 @@ async fn refresh_locked(
         .sync_locked_known(lock, repo, request_id, Some(&snapshot))
         .await?;
     // The sync may have written the hidden refs: the snapshot no longer
-    // answers for them (a later step reads git).
-    snapshot.forget(&crate::version_refs::merge_request_refs(stored.iid)?);
+    // answers for them (a later step reads git) — except the merge ref,
+    // which the sync never writes (ADR-0037 Amendment 2026-11-30 j: the
+    // mergeability step's compare-and-swap starts from it).
+    snapshot.forget_but(
+        &crate::version_refs::merge_request_refs(stored.iid)?,
+        &forge_git::hidden_refs::merge_request_merge_ref(stored.iid)?,
+    );
     let backstop = match mode {
         Mode::Job => None,
         Mode::Prepare { ask } => Some(ask),

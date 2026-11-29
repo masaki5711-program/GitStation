@@ -178,6 +178,16 @@ impl Browser {
         let deadline = Deadline::new(self.limits.timeout);
         let dir = self.storage.existing(repo)?;
         let _slot = self.claim(repo, deadline).await?;
+        // ADR-0037 Amendment 2026-11-30 j: the whole tree as `ls-tree`
+        // prints it, from the tree objects the long-lived process reads
+        // (no git started); kept like `ls-tree`'s own, and a listing under
+        // `dirs` is taken from it. Anything it cannot answer: `ls-tree`.
+        if let Some(out) = self.fast_full_tree(repo, &dir, commit, deadline).await {
+            let parsed = parse_tree(&out, usize::MAX);
+            log_skipped(repo, &parsed);
+            self.store_full_tree(repo, commit, std::sync::Arc::new((out, false)));
+            return blob_listing(parsed, false, dirs, max);
+        }
         let mut cmd = self
             .git
             .command("ls-tree")
@@ -258,6 +268,15 @@ impl Browser {
             let (chunk, after) = rest.split_at(take);
             rest = after;
             let _slot = self.claim(repo, deadline).await?;
+            // ADR-0037 Amendment 2026-11-30 j: the long-lived process
+            // first (no git started); anything it cannot answer as listed
+            // is read by the one-shot `cat-file --batch` below.
+            let listed: Vec<(&str, u64)> =
+                chunk.iter().map(|(r, size)| (r.as_str(), *size)).collect();
+            if let Some(found) = self.fast_blobs(repo, &dir, &listed, deadline).await {
+                out.extend(found);
+                continue;
+            }
             let stdin: String = chunk
                 .iter()
                 .map(|(r, _)| format!("{}\n", r.as_str()))

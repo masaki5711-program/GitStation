@@ -238,6 +238,26 @@ impl CatFilePool {
         }
     }
 
+    /// The contents of `blobs` (full ids, each with the size the caller
+    /// listed it at) in two exchanges on one process (ADR-0037 Amendment
+    /// 2026-11-30 j): `None` when any of them is not a blob of exactly its
+    /// listed size (the exchange was complete, nothing was read; the
+    /// caller reads them its own way).
+    pub(crate) async fn blobs(
+        &self,
+        dir: &Path,
+        blobs: &[(&str, u64)],
+        timeout: Duration,
+    ) -> Result<Option<Vec<Vec<u8>>>, BatchError> {
+        let mut lease = self.lease(dir, timeout).await?;
+        let proc = lease.proc()?;
+        let answered = tokio::time::timeout(timeout, proc.blobs(blobs)).await;
+        match lease.finish(answered, timeout) {
+            Ok(v) => Ok(v),
+            Err(e) => Err(self.after_failure(&mut lease, e).await),
+        }
+    }
+
     /// A process that failed on its first exchange and exited with git's
     /// usage status (129): this git has no `--batch-command`. The pool
     /// turns itself off, says so once (FG-GIT-0032 `reason=unsupported`)
@@ -664,6 +684,54 @@ impl BatchProc {
             }
         }
         Err(protocol("answer_changed"))
+    }
+}
+
+impl BatchProc {
+    /// See [`CatFilePool::blobs`]: `info` for all, then `contents` for all
+    /// (written and read together, like [`BatchProc::info`]).
+    async fn blobs(&mut self, blobs: &[(&str, u64)]) -> io::Result<Option<Vec<Vec<u8>>>> {
+        let oids: Vec<&str> = blobs.iter().map(|(oid, _)| *oid).collect();
+        let found = self.info(&oids).await?;
+        if found.len() != blobs.len() {
+            return Err(protocol("no_answer"));
+        }
+        let listed = found.iter().zip(blobs).all(|(info, (_, size))| {
+            matches!(info, Info::Found { kind, size: s } if kind == "blob" && s == size)
+        });
+        if !listed {
+            return Ok(None);
+        }
+        let mut input = Vec::with_capacity(blobs.len() * 76 + 6);
+        for oid in &oids {
+            command_line(&mut input, "contents", oid)?;
+        }
+        input.extend_from_slice(b"flush\n");
+        let Self { stdin, stdout, .. } = self;
+        let write = async {
+            stdin.write_all(&input).await?;
+            stdin.flush().await
+        };
+        let read = async {
+            let mut out = Vec::with_capacity(blobs.len());
+            for (oid, size) in blobs {
+                // The same object asked twice in a row: another type or
+                // size is not git's answer for an immutable object.
+                match read_contents(stdout, oid, *size).await? {
+                    Contents::Found { kind, data }
+                        if kind == "blob" && data.len() as u64 == *size =>
+                    {
+                        out.push(data);
+                    }
+                    Contents::Found { .. } | Contents::Missing | Contents::TooLarge { .. } => {
+                        return Err(protocol("answer_changed"));
+                    }
+                }
+            }
+            Ok(out)
+        };
+        let ((), out) = tokio::try_join!(write, read)?;
+        Ok(Some(out))
     }
 }
 

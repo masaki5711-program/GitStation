@@ -131,6 +131,10 @@ pub struct Mergeability {
     /// is enqueued (it would write nothing). A person's ask is never
     /// looked at: its job runs and says `no_definition` itself.
     ci_definition_probe: bool,
+    /// ADR-0037 Amendment 2026-11-30 j: the probe asks this browser's
+    /// long-lived `cat-file` process first (no git started); `None`, or
+    /// an answer it cannot give: `ls-tree`.
+    probe_browser: Option<forge_git::browse::Browser>,
 }
 
 impl std::fmt::Debug for Mergeability {
@@ -241,7 +245,17 @@ impl Mergeability {
             paths_max: None,
             pipeline_on_target_move: false,
             ci_definition_probe: false,
+            probe_browser: None,
         }
+    }
+
+    /// ADR-0037 Amendment 2026-11-30 j: the `.forge-ci.yml` probe reads
+    /// the merged tree through `browser`'s long-lived `cat-file` process
+    /// when it can (the same answer as `ls-tree`, which it falls back to).
+    #[must_use]
+    pub fn with_probe_browser(mut self, browser: forge_git::browse::Browser) -> Self {
+        self.probe_browser = Some(browser);
+        self
     }
 
     /// Plan 18 S6: look for the merged tree's `.forge-ci.yml` before the
@@ -584,11 +598,17 @@ pub async fn check_asked_known(
         Recorded::Stored { flip } => ("checked", flip),
     };
     let (merge_result, merge_ref) = if outcome == "checked" {
+        // ADR-0037 Amendment 2026-11-30 j: the merge ref as the prepare
+        // job's snapshot saw it (the swap is planned on it; git checks it).
+        let seen = match forge_git::hidden_refs::merge_request_merge_ref(subject.iid) {
+            Ok(name) => known.and_then(|k| k.object(&name)),
+            Err(_) => None,
+        };
         checker
             .merge_result(
                 db,
                 (target.repository, mr, subject.iid, seq),
-                (&result, tree.as_ref()),
+                (&result, tree.as_ref(), seen),
                 checker.pipeline_policy(pipeline_asked),
                 request_id,
             )
@@ -688,13 +708,20 @@ impl Mergeability {
         &self,
         db: &Db,
         subject: (RepoId, forge_core::MergeRequestId, i64, i64),
-        (result, tree): (&CheckResult, Option<&ObjectId>),
+        (result, tree, seen): (&CheckResult, Option<&ObjectId>, Option<Option<ObjectId>>),
         pipeline: MergeRequestPipeline,
         request_id: &RequestId,
     ) -> Result<(Option<ObjectId>, Option<MergeRefChange>), ForgeError> {
         let mut lock = review::lock_version_refs(db, subject.1).await?;
         let out = self
-            .merge_result_locked(db, &mut lock, subject, (result, tree), pipeline, request_id)
+            .merge_result_locked(
+                db,
+                &mut lock,
+                subject,
+                (result, tree, seen),
+                pipeline,
+                request_id,
+            )
             .await;
         lock.release().await;
         out
@@ -706,7 +733,7 @@ impl Mergeability {
         db: &Db,
         lock: &mut RefsLock,
         (repo, mr, iid, seq): (RepoId, forge_core::MergeRequestId, i64, i64),
-        (result, tree): (&CheckResult, Option<&ObjectId>),
+        (result, tree, seen): (&CheckResult, Option<&ObjectId>, Option<Option<ObjectId>>),
         pipeline: MergeRequestPipeline,
         request_id: &RequestId,
     ) -> Result<(Option<ObjectId>, Option<MergeRefChange>), ForgeError> {
@@ -723,7 +750,7 @@ impl Mergeability {
             lock.alive().await?;
             let change = self
                 .git
-                .set_merge_result_ref(&self.storage, repo, iid, None, left(lock))
+                .set_merge_result_ref_seen(&self.storage, repo, (iid, seen), None, left(lock))
                 .await?;
             if let MergeRefChange::Deleted { from } = &change {
                 tracing::info!(
@@ -798,7 +825,13 @@ impl Mergeability {
         lock.alive().await?;
         let change = self
             .git
-            .set_merge_result_ref(&self.storage, repo, iid, Some(&recorded.result), left(lock))
+            .set_merge_result_ref_seen(
+                &self.storage,
+                repo,
+                (iid, seen),
+                Some(&recorded.result),
+                left(lock),
+            )
             .await?;
         if recorded.created || recorded.pipeline_enqueued || change != MergeRefChange::Unchanged {
             tracing::info!(
@@ -836,13 +869,24 @@ impl Mergeability {
         if !self.ci_definition_probe || pipeline == MergeRequestPipeline::Requested {
             return pipeline;
         }
-        match self
-            .git
-            .root_entry(&self.storage, repo, None, tree, CI_DEFINITION, left(lock))
-            .await
-        {
-            Ok(None) => MergeRequestPipeline::NoDefinition,
-            Ok(Some(_)) => pipeline,
+        let kept = match &self.probe_browser {
+            Some(b) => {
+                b.root_entry_kept(repo, tree.as_str(), CI_DEFINITION, left(lock))
+                    .await
+            }
+            None => None,
+        };
+        let found = match kept {
+            Some(entry) => Ok(entry.is_some()),
+            None => self
+                .git
+                .root_entry(&self.storage, repo, None, tree, CI_DEFINITION, left(lock))
+                .await
+                .map(|entry| entry.is_some()),
+        };
+        match found {
+            Ok(false) => MergeRequestPipeline::NoDefinition,
+            Ok(true) => pipeline,
             Err(e) => {
                 tracing::warn!(
                     target: "forge_review",

@@ -375,3 +375,94 @@ async fn codeowners_file_is_read_from_the_commit() {
         CodeownersFile::NotAFile { path: "CODEOWNERS" }
     );
 }
+
+/// ADR-0037 Amendment 2026-11-30 j: after one `--raw` read of a pair, the
+/// same pair's entries, changed paths and deleted paths are answered
+/// without git, the same as a fresh handle's git answers (a rename is a
+/// deletion and an addition; the path cap cuts the same). The other order
+/// is another question; a clone of the handle shares what it keeps.
+#[tokio::test]
+async fn a_kept_raw_diff_answers_the_same_pair_without_git() {
+    let f = fixture().await;
+    let base = f.commit(
+        &[
+            ("src/a.rs", b"one\n"),
+            ("docs/x.md", b"x\n"),
+            ("keep", b"k\n"),
+        ],
+        None,
+    );
+    let head = f.commit(
+        &[
+            ("src/b.rs", b"one\n"),
+            ("docs/x.md", b"y\n"),
+            ("keep", b"k\n"),
+        ],
+        Some(&base),
+    );
+    let home = tempfile::tempdir().expect("home");
+    let fresh = || Git::new(GitConfig::new("git", home.path()));
+    let want = (
+        fresh()
+            .changed_path_entries(&f.root, f.id, &base, &head, 100, T)
+            .await
+            .expect("git"),
+        fresh()
+            .changed_paths(&f.root, f.id, &base, &head, 100, T)
+            .await
+            .expect("git"),
+        fresh()
+            .deleted_paths(&f.root, f.id, &base, &head, 100, T)
+            .await
+            .expect("git"),
+        fresh()
+            .changed_paths(&f.root, f.id, &base, &head, 2, T)
+            .await
+            .expect("git"),
+    );
+    assert_eq!(want.2, ChangedPaths::Complete(vec!["src/a.rs".to_owned()]));
+    assert_eq!(want.3, ChangedPaths::TooMany);
+    let clone = f.git.clone(); // clone: shares the kept diffs
+    let (got, spawned) = crate::counting_spawns(async {
+        let entries = f
+            .git
+            .changed_path_entries(&f.root, f.id, &base, &head, 100, T)
+            .await
+            .expect("first");
+        let again = clone
+            .changed_path_entries(&f.root, f.id, &base, &head, 100, T)
+            .await
+            .expect("kept");
+        assert_eq!(entries, again);
+        let got = (
+            again,
+            clone
+                .changed_paths(&f.root, f.id, &base, &head, 100, T)
+                .await
+                .expect("kept"),
+            clone
+                .deleted_paths(&f.root, f.id, &base, &head, 100, T)
+                .await
+                .expect("kept"),
+            clone
+                .changed_paths(&f.root, f.id, &base, &head, 2, T)
+                .await
+                .expect("kept"),
+        );
+        (got, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(spawned, 1, "one diff-tree for all four");
+    assert_eq!(got, want);
+    let (back, spawned) = crate::counting_spawns(async {
+        let back = f
+            .git
+            .deleted_paths(&f.root, f.id, &head, &base, 100, T)
+            .await
+            .expect("git");
+        (back, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(spawned, 1, "the other order asks git");
+    assert_eq!(back, ChangedPaths::Complete(vec!["src/b.rs".to_owned()]));
+}

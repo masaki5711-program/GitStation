@@ -75,8 +75,15 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) async fn new() -> Self {
+        Self::with_paths(None).await
+    }
+
+    /// [`World::new`] whose mergeability checks store changed-path sets of
+    /// at most `max` paths (`review.paths_max`, as `forge worker` runs).
+    pub(crate) async fn with_paths(max: Option<usize>) -> Self {
         let t = FreshDb::migrated().await;
-        let (dir, storage) = storage();
+        let (dir, mut storage) = storage();
+        storage.merge_paths_max = max;
         let web = project(&t, "alice").await;
         let mut runner = JobRunner::new(t.db.clone(), WorkerId::generate()); // clone: pool handles
         for handler in handlers(&t.db, &storage).expect("handlers") {

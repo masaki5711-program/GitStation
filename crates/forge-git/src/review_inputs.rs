@@ -143,6 +143,21 @@ fn parse_raw(raw: &[u8]) -> Result<(bool, bool), ForgeError> {
     ))
 }
 
+/// The paths of a complete `--name-only -z` output, at most `max_paths`.
+fn paths_of(stdout: &[u8], max_paths: usize) -> ChangedPaths {
+    let mut paths = Vec::new();
+    for record in records(stdout) {
+        if paths.len() >= max_paths {
+            return ChangedPaths::TooMany;
+        }
+        match std::str::from_utf8(record) {
+            Ok(p) => paths.push(p.to_owned()),
+            Err(_) => return ChangedPaths::NonUtf8,
+        }
+    }
+    ChangedPaths::Complete(paths)
+}
+
 impl Git {
     fn repo_dir(storage: &StorageRoot, id: RepoId) -> Result<std::path::PathBuf, ForgeError> {
         storage.existing(id)
@@ -197,6 +212,23 @@ impl Git {
         let repo = Self::repo_dir(storage, id)?;
         // 4 KiB per path at most, plus the NUL.
         let cap = max_paths.saturating_mul(4097).max(4096);
+        // ADR-0037 Amendment 2026-11-30 j: the names of a kept complete
+        // `--raw` output of the same diff are git's `--name-only` answer
+        // (the same records in the same order; cut at the same cap).
+        let kept = self
+            .diffs_known
+            .get(&repo, base, head)
+            .and_then(|raw| match filter {
+                None => crate::diff_memo::names_of(&raw, false),
+                Some("--diff-filter=D") => crate::diff_memo::names_of(&raw, true),
+                Some(_) => None,
+            });
+        if let Some(names) = kept {
+            if names.len() > cap.min(self.config().max_output_bytes) {
+                return Ok(ChangedPaths::TooMany);
+            }
+            return Ok(paths_of(&names, max_paths));
+        }
         let mut command = self
             .command("diff-tree")
             .arg("--no-renames")
@@ -217,17 +249,7 @@ impl Git {
         if truncated {
             return Ok(ChangedPaths::TooMany);
         }
-        let mut paths = Vec::new();
-        for record in records(&output.stdout) {
-            if paths.len() >= max_paths {
-                return Ok(ChangedPaths::TooMany);
-            }
-            match std::str::from_utf8(record) {
-                Ok(p) => paths.push(p.to_owned()),
-                Err(_) => return Ok(ChangedPaths::NonUtf8),
-            }
-        }
-        Ok(ChangedPaths::Complete(paths))
+        Ok(paths_of(&output.stdout, max_paths))
     }
 
     /// The entries changed between `base` and `head` — commits or trees —
@@ -247,25 +269,41 @@ impl Git {
         timeout: Duration,
     ) -> Result<Result<Vec<ChangedPath>, Incomplete>, ForgeError> {
         let repo = Self::repo_dir(storage, id)?;
-        let (output, truncated) = self
-            .command("diff-tree")
-            .arg("--no-renames")
-            .arg("-r")
-            .arg("-z")
-            .arg("--raw")
-            .revision(Revision::object_id(base.as_str())?)
-            .revision(Revision::object_id(head.as_str())?)
-            .repo(&repo)
-            .timeout(timeout)
-            .output_truncated(entry_listing_cap(max_paths))
-            .await
-            .map_err(|e| e.with_context("repo_id", id.get()))?;
-        if truncated {
-            // Longer than the bound: incomplete, never a shorter list.
-            return Ok(Err(Incomplete::TooLarge));
-        }
+        let cap = entry_listing_cap(max_paths).min(self.config().max_output_bytes);
+        // ADR-0037 Amendment 2026-11-30 j: a complete output of the same
+        // diff is git's answer again (`crate::diff_memo`).
+        let kept = self.diffs_known.get(&repo, base, head);
+        let output: std::sync::Arc<[u8]> = match kept {
+            Some(raw) => {
+                if raw.len() > cap {
+                    return Ok(Err(Incomplete::TooLarge));
+                }
+                raw
+            }
+            None => {
+                let (output, truncated) = self
+                    .command("diff-tree")
+                    .arg("--no-renames")
+                    .arg("-r")
+                    .arg("-z")
+                    .arg("--raw")
+                    .revision(Revision::object_id(base.as_str())?)
+                    .revision(Revision::object_id(head.as_str())?)
+                    .repo(&repo)
+                    .timeout(timeout)
+                    .output_truncated(cap)
+                    .await
+                    .map_err(|e| e.with_context("repo_id", id.get()))?;
+                if truncated {
+                    // Longer than the bound: incomplete, never a shorter list.
+                    return Ok(Err(Incomplete::TooLarge));
+                }
+                self.diffs_known.put(&repo, base, head, &output.stdout);
+                std::sync::Arc::from(output.stdout)
+            }
+        };
         let mut entries = Vec::new();
-        let mut fields = records(&output.stdout);
+        let mut fields = records(&output);
         while let Some(raw) = fields.next() {
             let Some(path) = fields.next() else {
                 return Err(unexpected("diff-tree", "raw_entry_without_path"));

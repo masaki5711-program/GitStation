@@ -149,6 +149,13 @@ pub(crate) fn checker(storage: &Storage) -> Mergeability {
         .with_paths(storage.merge_paths_max)
         .with_pipeline_on_target_move(storage.mr_pipeline_on_target_move)
         .with_ci_definition_probe(true)
+        // ADR-0037 Amendment 2026-11-30 j: the probe through a long-lived
+        // `cat-file` process.
+        .with_probe_browser(forge_git::browse::Browser::new(
+            storage.git.clone(),  // clone: the browser owns its handles
+            storage.root.clone(), // clone: as git
+            forge_git::browse::BrowseLimits::default(),
+        ))
 }
 
 impl JobHandler for MergeabilityHandler {

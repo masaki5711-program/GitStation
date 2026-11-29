@@ -47,6 +47,19 @@ const MAX_CACHED_LOG_BYTES: usize = 1024 * 1024;
 /// A whole-tree listing larger than this is not cached.
 const MAX_CACHED_FULL_TREE_BYTES: usize = 1024 * 1024;
 
+/// The most trees [`Browser::fast_full_tree`] reads for one listing (a
+/// larger tree is listed by `ls-tree`; ADR-0037 Amendment 2026-11-30 j).
+const MAX_WALK_TREES: usize = 128;
+
+/// The most output [`Browser::fast_full_tree`] builds (what is kept of a
+/// whole-tree listing at most; more is listed by `ls-tree`).
+const MAX_WALKED_BYTES: usize = MAX_CACHED_FULL_TREE_BYTES;
+
+/// The most blobs, and bytes, [`Browser::fast_blobs`] reads in one call
+/// (more are read by one `cat-file --batch`).
+const MAX_FAST_BLOBS: usize = 512;
+const MAX_FAST_BLOB_BYTES: u64 = 1024 * 1024;
+
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// One entry of a tree object, as stored.
@@ -586,6 +599,139 @@ impl Browser {
             }));
         }
         None
+    }
+
+    /// The contents of `blobs` (full ids with their listed sizes) through
+    /// the long-lived process, in order (ADR-0037 Amendment 2026-11-30 j).
+    /// `None`: fall back (no process, a failed exchange — logged once —,
+    /// one of them not a blob of its listed size, the deadline).
+    pub(super) async fn fast_blobs(
+        &self,
+        repo: RepoId,
+        dir: &Path,
+        blobs: &[(&str, u64)],
+        deadline: Deadline,
+    ) -> Option<Vec<Vec<u8>>> {
+        let pool = self.batch.as_ref()?;
+        let total: u64 = blobs.iter().map(|(_, size)| *size).sum();
+        if blobs.is_empty() || blobs.len() > MAX_FAST_BLOBS || total > MAX_FAST_BLOB_BYTES {
+            return None;
+        }
+        let budget = deadline.left().ok()?.min(self.limits.batch_timeout);
+        match pool.blobs(dir, blobs, budget).await {
+            Ok(v) => v.filter(|v| v.len() == blobs.len()),
+            Err(e) => {
+                self.batch_failed(repo, "blobs", e);
+                None
+            }
+        }
+    }
+
+    /// `ls-tree -r -z --long --full-tree <commit>` as git prints it, built
+    /// from the tree objects read through the long-lived process
+    /// (ADR-0037 Amendment 2026-11-30 j): the stored entries depth first in
+    /// the trees' order (git's own walk), the canonical modes, the type
+    /// from the mode, the blob sizes from one `info` (`%7s`), `-` for a
+    /// submodule; trees themselves are not printed (no `-t`). `None`: fall
+    /// back to `ls-tree` — no process, more than [`MAX_WALK_TREES`] trees
+    /// or [`MAX_WALKED_BYTES`] of output, a tree it cannot parse, a blob
+    /// `info` does not find as a blob (git would print `BAD`), the
+    /// deadline.
+    pub(super) async fn fast_full_tree(
+        &self,
+        repo: RepoId,
+        dir: &Path,
+        commit: &str,
+        deadline: Deadline,
+    ) -> Option<Vec<u8>> {
+        self.batch.as_ref()?;
+        let root = self.fast_root_tree(repo, dir, commit, deadline).await?;
+        // (mode, path, id) of every printed entry, in git's order.
+        let mut printed: Vec<(u32, Vec<u8>, String)> = Vec::new();
+        let mut bytes = 0usize;
+        let mut trees = 1usize;
+        // Depth first: a tree's entries are printed where it stands.
+        let mut stack: Vec<(Vec<u8>, Arc<Vec<RawEntry>>, usize)> = Vec::new();
+        let raw = self.fast_raw_tree(repo, dir, &root, deadline).await?;
+        stack.push((Vec::new(), raw, 0));
+        while let Some(top) = stack.last_mut() {
+            let Some(e) = top.1.get(top.2) else {
+                stack.pop();
+                continue;
+            };
+            let (mode, kind, oid) = (e.mode, e.kind(), e.oid.clone()); // clone: read after the borrow
+            let mut path = top.0.clone(); // clone: each entry's own path
+            if !path.is_empty() {
+                path.push(b'/');
+            }
+            path.extend_from_slice(&e.name);
+            top.2 += 1;
+            if kind == EntryKind::Tree {
+                trees += 1;
+                if trees > MAX_WALK_TREES {
+                    return None;
+                }
+                let sub = self.fast_raw_tree(repo, dir, &oid, deadline).await?;
+                stack.push((path, sub, 0));
+                continue;
+            }
+            // `<mode> <type> <id> <size>` TAB `<path>` NUL, the size padded to 7.
+            bytes = bytes.saturating_add(path.len() + oid.len() + 24);
+            if bytes > MAX_WALKED_BYTES {
+                return None;
+            }
+            printed.push((mode, path, oid));
+        }
+        let blobs: Vec<&str> = printed
+            .iter()
+            .filter(|(mode, _, _)| !matches!(*mode, 0o160_000))
+            .map(|(_, _, oid)| oid.as_str())
+            .collect();
+        let mut sizes = if blobs.is_empty() {
+            Vec::new()
+        } else {
+            self.batch_info(repo, dir, &blobs, deadline).await?
+        }
+        .into_iter();
+        let mut out = Vec::with_capacity(bytes);
+        for (mode, path, oid) in &printed {
+            let (kind, size) = if *mode == 0o160_000 {
+                ("commit", "-".to_owned())
+            } else {
+                match sizes.next()? {
+                    Info::Found { kind, size } if kind == "blob" => ("blob", size.to_string()),
+                    Info::Found { .. } | Info::Missing => return None,
+                }
+            };
+            out.extend_from_slice(format!("{mode:06o} {kind} {oid} {size:>7}\t").as_bytes());
+            out.extend_from_slice(path);
+            out.push(0);
+        }
+        Some(out)
+    }
+
+    /// The root entry `name` (one path component) of `tree` (a tree or a
+    /// commit id), read through the long-lived process only (ADR-0037
+    /// Amendment 2026-11-30 j: the merge result's `.forge-ci.yml` probe).
+    /// `Some(None)`: there is none. `None`: it cannot answer (no process,
+    /// a failed exchange, the repository's slots busy, `timeout`) — the
+    /// caller asks git (`ls-tree`).
+    pub async fn root_entry_kept(
+        &self,
+        repo: RepoId,
+        tree: &str,
+        name: &str,
+        timeout: std::time::Duration,
+    ) -> Option<Option<TreeEntry>> {
+        self.batch.as_ref()?;
+        let path = RepoPath::parse(name).ok()?;
+        if path.is_root() || path.as_str().contains('/') {
+            return None;
+        }
+        let dir = self.storage.existing(repo).ok()?;
+        let deadline = Deadline::new(timeout.min(self.limits.timeout));
+        let _slot = self.claim(repo, deadline).await.ok()?;
+        self.fast_entry_at(repo, &dir, tree, &path, deadline).await
     }
 
     /// The whole blob `oid` of `size` bytes (`None`: fall back).
