@@ -437,6 +437,36 @@ pub async fn record_scan(
     const ACTION: &str = "merge_request.conflict_scanned";
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
+        // The project row first (`FOR KEY SHARE`), before the scan row and
+        // before the pair inserts take the merge requests' `FOR KEY SHARE`
+        // through their foreign keys: a review command (the auto-merge's
+        // enqueue, a reopen, a retarget) locks the project `FOR UPDATE`,
+        // then the merge request, then the scan row. A pair insert's
+        // foreign keys lock both merge requests before the project, so
+        // without this the record held a merge request the command wanted
+        // while waiting for the command's project (merge load test
+        // 2026-11-29: `review.conflict_pair_create reason=deadlock`).
+        let project: Option<i64> = tx
+            .step(|c| async move {
+                sqlx::query_scalar("SELECT project_id FROM forge.merge_requests WHERE id = $1")
+                    .bind(mr.get())
+                    .fetch_optional(c)
+                    .await
+                    .map_err(|e| query_error("review.conflict_scan_project", e))
+            })
+            .await?;
+        let Some(project) = project.map(ProjectId::new) else {
+            return Ok(Settle::Discard(ScanRecorded::Superseded));
+        };
+        let found = tx
+            .step(|c| async move {
+                crate::projects::key_share_first(c, project, "review.conflict_scan_project").await
+            })
+            .await?;
+        if !found {
+            // Purged meanwhile: nothing to write.
+            return Ok(Settle::Discard(ScanRecorded::Superseded));
+        }
         let row: Option<LockedRow> = tx
             .step(|c| async move {
                 sqlx::query_as(
@@ -451,9 +481,14 @@ pub async fn record_scan(
                 .map_err(|e| query_error("review.conflict_scan_lock", e))
             })
             .await?;
-        let Some((latest, project, iid, state, head, target)) = row else {
+        let Some((latest, row_project, iid, state, head, target)) = row else {
             return Ok(Settle::Discard(ScanRecorded::Superseded));
         };
+        if row_project != project.get() {
+            // A merge request never changes project; were it to, the lock
+            // above is not this row's project's: write nothing.
+            return Ok(Settle::Discard(ScanRecorded::Superseded));
+        }
         let scanned_head = result.head.as_ref().map(ObjectId::as_str);
         if latest == seq && state != MergeRequestState::Open.as_str() {
             // Closed or merged mid-run: never left `scanning` (review LOW);
@@ -478,7 +513,6 @@ pub async fn record_scan(
         {
             return Ok(Settle::Discard(ScanRecorded::Superseded));
         }
-        let project = ProjectId::new(project);
         let mut audits = Vec::new();
         let mut events = Vec::new();
         let mut predicted = Vec::new();

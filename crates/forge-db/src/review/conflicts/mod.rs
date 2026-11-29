@@ -16,7 +16,10 @@
 //!   longer the latest is `Superseded`; otherwise it sets `scanning`.
 //!   [`scan_peers`] lists the other open merge requests on the target
 //!   (drafts included), most recently updated first, capped by the caller.
-//!   [`record_scan`] writes the result under the row lock again, only while
+//!   [`record_scan`] locks the project row `FOR KEY SHARE` first (the
+//!   review commands' order: project, merge request, scan row; ADR-0030
+//!   Amendment 2026-11-29), then
+//!   writes the result under the row lock again, only while
 //!   the seq is the latest, the merge request open and its head and target
 //!   the ones scanned; each pair row is locked in (low, high) order, and a
 //!   pair that ENTERS `conflict` writes `merge_request.conflict_predicted`
@@ -384,5 +387,7 @@ const LIVE_JOB: &str = "EXISTS (SELECT 1 FROM forge.jobs j \
      AND j.dedup_key = 'mr_conflict_scan:' || s.merge_request_id || ':' || s.scan_seq \
      AND j.state IN ('queued', 'running'))";
 
+#[cfg(test)]
+mod lock_order_tests;
 #[cfg(test)]
 mod tests;
