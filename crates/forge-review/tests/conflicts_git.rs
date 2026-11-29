@@ -817,3 +817,50 @@ async fn a_directory_rename_against_a_file_added_in_it_is_predicted() {
     );
     w.t.drop_now().await;
 }
+
+/// ADR-0037 Amendment 2026-11-30 h: one predictor (the worker's) keeps the
+/// side reads it made. The first scan reads its own side and its peer's;
+/// the second, on the same tip, finds both kept (its own side was the first
+/// scan's peer) and starts only the tip's read — with the answer a fresh
+/// predictor finds.
+#[tokio::test]
+async fn a_side_read_on_the_same_tip_is_not_made_again() {
+    let w = world().await;
+    let base = w.base_commit.clone();
+    let (one, seq1) = w
+        .mr("one", &base, &[("a.txt", with_line(1, "one"))], false)
+        .await;
+    let (two, seq2) = w
+        .mr("two", &base, &[("c.txt", "new\n".to_owned())], false)
+        .await;
+    let shared = w.predictor(ScanLimits::default());
+    let run = |mr: &StoredMergeRequest, seq: Option<i64>| {
+        let request = ConflictScanRequest {
+            merge_request: mr.id,
+            scan_seq: seq.expect("the version job requested a scan"),
+        };
+        let id = RequestId::parse(&format!("req-scan-shared-{}", mr.iid)).expect("id");
+        let (db, predictor) = (w.t.db.clone(), shared.clone()); // clone: the scan owns its handles
+        async move {
+            forge_git::counting_spawns(async move {
+                let report = scan(&db, &predictor, request, &id).await;
+                (report, forge_git::scoped_git_spawns())
+            })
+            .await
+        }
+    };
+    let (first, first_spawns) = run(&one, seq1).await;
+    let first = first.expect("scan one");
+    assert_eq!(first.status, Some(ScanStatus::Scanned));
+    let (second, second_spawns) = run(&two, seq2).await;
+    let second = second.expect("scan two");
+    assert_eq!(second.status, Some(ScanStatus::Scanned));
+    assert_eq!(second.pairs_tried, 0, "disjoint paths: {second:?}");
+    assert!(
+        first_spawns > 1,
+        "the first scan read both sides: {first_spawns}"
+    );
+    assert_eq!(second_spawns, 1, "only the target tip was read again");
+    assert_eq!(w.pair(&two, &one).await.0, "no_overlap");
+    w.t.drop_now().await;
+}

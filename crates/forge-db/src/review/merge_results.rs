@@ -615,25 +615,39 @@ pub async fn merge_results_to_prune(
         .collect())
 }
 
-/// Remove the merge result rows of `mr` no live pipeline needs, while `mr`
-/// is not open (a reopened one keeps them: its next check reuses them);
-/// the count removed. The caller holds the merge request's refs lock and
-/// removed the merge ref first.
-pub async fn prune_merge_results(db: &Db, mr: MergeRequestId) -> Result<u64, ForgeError> {
+/// Remove the merge result rows of `mrs` no live pipeline needs, each only
+/// while its merge request is not open (a reopened one keeps them: its
+/// next check reuses them), in ONE statement (ADR-0037 Amendment
+/// 2026-11-30 h: the prune's batch); the rows removed per merge request
+/// (one with none is absent). The caller holds the merge requests' refs
+/// locks and removed their merge refs first.
+pub async fn prune_merge_results(
+    db: &Db,
+    mrs: &[MergeRequestId],
+) -> Result<std::collections::BTreeMap<MergeRequestId, u64>, ForgeError> {
     const QUERY: &str = "review.merge_results_prune";
-    db.within(QUERY, async {
-        sqlx::query(&format!(
-            "DELETE FROM forge.merge_result_refs r USING forge.merge_requests m \
-             WHERE r.merge_request_id = $1 AND m.id = r.merge_request_id \
-             AND m.state <> 'open' AND NOT {PINNED}"
-        ))
-        .bind(mr.get())
-        .execute(db.write_pool())
-        .await
-        .map(|done| done.rows_affected())
-        .map_err(|e| query_error(QUERY, e))
-    })
-    .await
+    let mut removed = std::collections::BTreeMap::new();
+    if mrs.is_empty() {
+        return Ok(removed);
+    }
+    let ids: Vec<i64> = mrs.iter().map(|m| m.get()).collect();
+    let rows: Vec<i64> = db
+        .within(QUERY, async {
+            sqlx::query_scalar(&format!(
+                "DELETE FROM forge.merge_result_refs r USING forge.merge_requests m \
+                 WHERE r.merge_request_id = ANY($1::bigint[]) AND m.id = r.merge_request_id \
+                 AND m.state <> 'open' AND NOT {PINNED} RETURNING r.merge_request_id"
+            ))
+            .bind(&ids)
+            .fetch_all(db.write_pool())
+            .await
+            .map_err(|e| query_error(QUERY, e))
+        })
+        .await?;
+    for mr in rows {
+        *removed.entry(MergeRequestId::new(mr)).or_insert(0) += 1;
+    }
+    Ok(removed)
 }
 
 /// Whether `mr` is open now (`None`: gone) — read under the refs lock

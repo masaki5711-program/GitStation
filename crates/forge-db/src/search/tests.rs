@@ -623,6 +623,80 @@ async fn a_branch_push_enqueues_the_documents_job_and_a_tag_push_does_not() {
     t.drop_now().await;
 }
 
+/// ADR-0037 Amendment h: a push while a documents job of the project is
+/// queued and has never run adds none (that job reads the tip when it
+/// starts); a running job, or one waiting for its retry, does not count.
+#[tokio::test]
+async fn a_push_is_coalesced_into_a_queued_documents_job_only_before_it_runs() {
+    let t = FreshDb::migrated().await;
+    register(&t).await;
+    let (_, p) = project(&t, "alice", "docs", "Docs").await;
+    let (_, other) = project(&t, "bob", "other", "Other").await;
+    drain(&t).await;
+    let push = r#"{"refs": [{"ref": "refs/heads/main"}]}"#;
+    for _ in 0..3 {
+        raw_event(&t, "repository.pushed", p.project_id, push).await;
+    }
+    drain(&t).await;
+    assert_eq!(
+        document_jobs(&t).await.len(),
+        1,
+        "three pushes, one queued job"
+    );
+    // Another project's queued job does not cover this one.
+    raw_event(&t, "repository.pushed", other.project_id, push).await;
+    drain(&t).await;
+    assert_eq!(document_jobs(&t).await.len(), 2, "one job per project");
+    // The job started (it may have read the tip before the next push).
+    t.exec_superuser(&format!(
+        "UPDATE forge.jobs SET state = 'running', attempts = 1, worker_id = 'w-probe', \
+         lease_until = now() + interval '1 minute' \
+         WHERE kind = 'search.index_documents' AND payload ->> 'project_id' = '{}'",
+        p.project_id.get()
+    ))
+    .await;
+    raw_event(&t, "repository.pushed", p.project_id, push).await;
+    drain(&t).await;
+    assert_eq!(
+        document_jobs(&t).await.len(),
+        3,
+        "a running job does not cover it"
+    );
+    // The job added for that push is done; the first one is back in line
+    // for a retry: a new push is not held behind the backoff.
+    t.exec_superuser(&format!(
+        "UPDATE forge.jobs SET state = 'succeeded', finished_at = now() \
+         WHERE kind = 'search.index_documents' AND state = 'queued' \
+         AND payload ->> 'project_id' = '{p}'; \
+         UPDATE forge.jobs SET state = 'queued', lease_until = NULL, worker_id = NULL, \
+         run_after = now() + interval '1 minute' \
+         WHERE kind = 'search.index_documents' AND state = 'running' \
+         AND payload ->> 'project_id' = '{p}'",
+        p = p.project_id.get()
+    ))
+    .await;
+    raw_event(&t, "repository.pushed", p.project_id, push).await;
+    drain(&t).await;
+    let jobs = document_jobs(&t).await;
+    assert_eq!(jobs.len(), 4, "a retrying job does not cover it: {jobs:?}");
+    // A job that is not ready yet (a later `run_after`) does not either.
+    t.exec_superuser(&format!(
+        "UPDATE forge.jobs SET run_after = now() + interval '1 minute' \
+         WHERE kind = 'search.index_documents' AND state = 'queued' AND attempts = 0 \
+         AND payload ->> 'project_id' = '{}'",
+        p.project_id.get()
+    ))
+    .await;
+    raw_event(&t, "repository.pushed", p.project_id, push).await;
+    drain(&t).await;
+    assert_eq!(
+        document_jobs(&t).await.len(),
+        5,
+        "a delayed job does not cover it"
+    );
+    t.drop_now().await;
+}
+
 #[tokio::test]
 async fn a_push_without_refs_is_an_invalid_payload() {
     let t = FreshDb::migrated().await;

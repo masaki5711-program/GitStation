@@ -38,7 +38,8 @@
 //! the scan is `incomplete pair_failed`, and the first error is returned
 //! after the store (logged by the worker with its own code; retried).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use forge_core::ids::MergeRequestId;
@@ -95,6 +96,51 @@ pub struct ConflictPredictor {
     /// whose paths may interact (`review.path_filter`; `false`, the
     /// default here: every open one on the target).
     path_filter: bool,
+    /// ADR-0037 Amendment 2026-11-30 h: the side reads already made
+    /// (shared by the clones: one per worker). A read depends on
+    /// `limits.paths_max` too (more paths: unknown), so
+    /// [`Self::with_limits`] starts a cache of its own.
+    sides: Arc<Mutex<SideCache>>,
+}
+
+/// How many side reads [`SideCache`] keeps.
+const SIDE_CACHE_ENTRIES: usize = 512;
+
+/// One side read: the merge base and the changed (and deleted) paths.
+type SidePaths = (ObjectId, Paths, Paths);
+
+/// The side reads of recent scans, by (repository, target tip, head)
+/// (ADR-0037 Amendment 2026-11-30 h). A merge base and the paths changed
+/// since it are fixed by the two commits (object ids name their content
+/// and their parents), so a read made for one scan answers the next scan
+/// on the same tip — the scanned merge request of one is a peer of the
+/// next. Only complete reads are kept (never a budget, an unrelated history
+/// or a failure); the oldest entry goes first past
+/// [`SIDE_CACHE_ENTRIES`].
+#[derive(Default)]
+struct SideCache {
+    reads: HashMap<(RepoId, ObjectId, ObjectId), SidePaths>,
+    order: VecDeque<(RepoId, ObjectId, ObjectId)>,
+}
+
+impl SideCache {
+    fn get(&self, key: &(RepoId, ObjectId, ObjectId)) -> Option<SidePaths> {
+        self.reads.get(key).cloned() // clone: the scan owns its sets
+    }
+
+    fn put(&mut self, key: (RepoId, ObjectId, ObjectId), read: SidePaths) {
+        if self.reads.contains_key(&key) {
+            return;
+        }
+        while self.order.len() >= SIDE_CACHE_ENTRIES {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            self.reads.remove(&old);
+        }
+        self.order.push_back(key.clone()); // clone: the map keeps the other
+        self.reads.insert(key, read);
+    }
 }
 
 impl std::fmt::Debug for ConflictPredictor {
@@ -275,6 +321,8 @@ pub(crate) fn verdict(
 struct Computed {
     result: ScanResult,
     git_error: Option<ForgeError>,
+    /// Side reads answered by [`SideCache`] (no git).
+    cached: u32,
 }
 
 impl ConflictPredictor {
@@ -284,6 +332,7 @@ impl ConflictPredictor {
             storage,
             limits: ScanLimits::default(),
             path_filter: false,
+            sides: Arc::new(Mutex::new(SideCache::default())),
         }
     }
 
@@ -299,6 +348,7 @@ impl ConflictPredictor {
     #[must_use]
     pub fn with_limits(mut self, limits: ScanLimits) -> Self {
         self.limits = limits;
+        self.sides = Arc::new(Mutex::new(SideCache::default()));
         self
     }
 
@@ -311,6 +361,55 @@ impl ConflictPredictor {
 
     /// The merge base of `head` with `tip` and the paths changed since.
     async fn changed(
+        &self,
+        repo: RepoId,
+        tip: &ObjectId,
+        head: &ObjectId,
+        deadline: Instant,
+        cached: &mut u32,
+    ) -> Result<SideRead, ForgeError> {
+        let key = (repo, tip.clone(), head.clone()); // clone: the cache owns its key
+        if let Some((base, paths, deleted)) = self.cached_side(&key) {
+            *cached = cached.saturating_add(1);
+            return Ok(SideRead::Paths {
+                base,
+                paths,
+                deleted,
+            });
+        }
+        let read = self.read_side(repo, tip, head, deadline).await?;
+        if let SideRead::Paths {
+            base,
+            paths,
+            deleted,
+        } = &read
+        {
+            self.keep_side(key, (base.clone(), paths.clone(), deleted.clone()));
+            // clone: the cache keeps its own
+        }
+        Ok(read)
+    }
+
+    /// A kept side read. A poisoned lock is taken over: the map and its
+    /// order change together under it, and no panic can leave a wrong read
+    /// in it (a read is put whole or not at all).
+    fn cached_side(&self, key: &(RepoId, ObjectId, ObjectId)) -> Option<SidePaths> {
+        self.sides
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+    }
+
+    /// Keep a complete side read.
+    fn keep_side(&self, key: (RepoId, ObjectId, ObjectId), read: SidePaths) {
+        self.sides
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(key, read);
+    }
+
+    /// [`Self::changed`] from git.
+    async fn read_side(
         &self,
         repo: RepoId,
         tip: &ObjectId,
@@ -443,7 +542,9 @@ impl ConflictPredictor {
         let done = |result| Computed {
             result,
             git_error: None,
+            cached: 0,
         };
+        let mut cached = 0u32;
         let Some(head) = head else {
             return done(failed("no_version", None, None));
         };
@@ -457,28 +558,31 @@ impl ConflictPredictor {
                 return Computed {
                     result: failed(git_reason(&e).as_str(), Some(head), None),
                     git_error: Some(e),
+                    cached: 0,
                 }
             }
         };
-        let (own_base, own, own_deleted) = match self.changed(repo, &tip, head, deadline).await {
-            Ok(SideRead::Paths {
-                base,
-                paths,
-                deleted,
-            }) => (base, paths, deleted),
-            Ok(SideRead::Unrelated) => {
-                return done(failed("unrelated_histories", Some(head), Some(&tip)))
-            }
-            Ok(SideRead::Budget) => {
-                return done(failed("budget_exhausted", Some(head), Some(&tip)))
-            }
-            Err(e) => {
-                return Computed {
-                    result: failed(git_reason(&e).as_str(), Some(head), Some(&tip)),
-                    git_error: Some(e),
+        let (own_base, own, own_deleted) =
+            match self.changed(repo, &tip, head, deadline, &mut cached).await {
+                Ok(SideRead::Paths {
+                    base,
+                    paths,
+                    deleted,
+                }) => (base, paths, deleted),
+                Ok(SideRead::Unrelated) => {
+                    return done(failed("unrelated_histories", Some(head), Some(&tip)))
                 }
-            }
-        };
+                Ok(SideRead::Budget) => {
+                    return done(failed("budget_exhausted", Some(head), Some(&tip)))
+                }
+                Err(e) => {
+                    return Computed {
+                        result: failed(git_reason(&e).as_str(), Some(head), Some(&tip)),
+                        git_error: Some(e),
+                        cached: 0,
+                    }
+                }
+            };
         let mut pairs = Vec::new();
         let mut candidates = Vec::new();
         // A failure on a pair is stored on the pair (review MEDIUM: not the
@@ -487,7 +591,10 @@ impl ConflictPredictor {
         let mut budget_out = false;
         let mut skipped = 0usize;
         for peer in peers {
-            match self.changed(repo, &tip, &peer.head, deadline).await {
+            match self
+                .changed(repo, &tip, &peer.head, deadline, &mut cached)
+                .await
+            {
                 Ok(SideRead::Budget) => {
                     budget_out = true;
                     skipped += 1;
@@ -606,7 +713,7 @@ impl ConflictPredictor {
         } else {
             None
         };
-        done(ScanResult {
+        let finished = done(ScanResult {
             status: if reason.is_some() {
                 ScanStatus::Incomplete
             } else {
@@ -620,7 +727,8 @@ impl ConflictPredictor {
             pairs_tried: i32_of(tried),
             pairs_skipped: i32_of(skipped),
             pairs,
-        })
+        });
+        Computed { cached, ..finished }
     }
 }
 
@@ -723,6 +831,7 @@ pub async fn scan(
     let Computed {
         mut result,
         git_error,
+        cached,
     } = predictor
         .compute(
             target.repository,
@@ -733,6 +842,17 @@ pub async fn scan(
             request_id,
         )
         .await;
+    if cached > 0 {
+        tracing::debug!(
+            target: "forge_review",
+            event = "forge.review.conflict_sides_cached",
+            request_id = %request_id,
+            merge_request_id = mr.get(),
+            scan_seq = seq,
+            cached,
+            "side reads of the conflict scan answered without git"
+        );
+    }
     if !found.invalid.is_empty() && result.status == ScanStatus::Scanned {
         result.status = ScanStatus::Incomplete;
         result.reason = Some("peer_invalid");
