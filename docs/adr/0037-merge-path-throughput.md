@@ -1842,3 +1842,62 @@ S12 が挙げた `spec_drift`・`pipeline_create` は起動の面では消して
 - 3 つとも入れてよい（起動の減りは確か、速さは変わらない、正しさとエラーコードは全回で同じ）。捌く速さを上げる手ではない。
 - 次の本筋は周りのジョブではなく、serve の列車の段ごとの読み（`ls-tree`・`diff-tree`・`rev-list`、列車の risk と doc-lint と
   自動マージ。キューの `git_spawns` の数えに入らない分を含めて MR あたり約 15）と prepare（15）。または Linux で測る。
+
+## 追記（2026-11-30 i、負荷試験 §19 の次の手）— 同じ head と target の先端の承認の読みを、object id をキーに取っておく
+
+上の Decision の文は変えない。新しいエラーコード・設定キー・マイグレーションは無い。
+**キューの compare-and-swap・1 版の決まり・列車の doc-lint・衝突の断り・ロックの順（project の `FOR KEY SHARE` が先）・
+承認と CODEOWNERS の判定（閉じた側に倒れる決まり）は変えていない**（同じ答えの git の読みを 2 回目から省くだけ）。
+
+**なぜ**（handoff §20.1）: §19 は serve の MR あたり 21.5 回の起動のうち約 14 回を「列車の段ごとの読み（列車の risk・doc-lint・
+自動マージ）」と読み、prepare の結果を使い回すことを次の手にした。起動に呼び手の名札を付けて数えた（測定用の版、コミットしない）
+ところ、列車の段（組み立て・risk・lint・着地）は **MR あたり 3.9 回**（merge-tree 1・commit-tree 1・risk の diff-tree 1、残りは列車ごと）
+で、14 回は**自動マージの判定の承認の読み**だった: `AutoMerger::scan` は 1 つの MR を何度も判定し（check の完了ごと）、判定のたびに
+`status_of` → `git_facts` → `ReviewGit::reads`（変わったパスの `diff-tree`（merge result が無ければ `merge-tree` も）・範囲の `rev-list`・
+target の先端の CODEOWNERS の `ls-tree`）を読み、`Verdict::Enqueue` ならロックの下で `enqueue_auto` がもう 1 回同じものを読む。
+どれも同じ (head, 先端) の、同じ答えの読み。prepare（worker）の結果ではなく、serve の中の繰り返しだった。
+
+### 作ったもの
+
+1. forge-review `approvals/load.rs` `KeptReads`（`ReviewGit` の中、clone で共有）: `ReviewGit::reads` の git の答えを、それが
+   名指す object id をキーに持つ。(repository, head, 先端) → 変わったパスと範囲、(repository, 先端) → CODEOWNERS の読み。
+   commit の id は木と親を名指すので、同じ id には git はいつも同じ答えを返す: **持った答えが古くなることは無い**
+   （`GIT_NO_REPLACE_OBJECTS=1` で replace ref も効かない）。持たないもの: 期限切れ・予算切れ・git の失敗（`GitReads::settled` と同じ決まり）、
+   `path_too_long`（その warn は判定ごとのもの）、64 件より多いパス・範囲、8 KiB より長いパスの和。無ければ（miss）今まで通り git を読む。
+   上限は 512 組・16 の先端、古いものから捨てる（毎回の DB の半分 `facts_from`（押した人・CODEOWNERS の名前の解決・selector）は
+   毎回読む: 持つのは git の答えだけで、利用者や権限の情報は持たない）。毒された mutex は引き継ぐ。debug `forge.review.approval_reads_kept`
+   （`pair_kept`、`codeowners_kept`）。
+2. 共有の範囲: `forge serve` の 1 つの `Review`（ルートと自動マージの worker が同じ `review_git` を持つ）。マージのジョブ
+   （`execute.rs`）とキューの read-ahead・着地の判定（`worker.rs`）は今まで通り呼ぶたびに新しい `ReviewGit` を作る
+   （持った答えを使わない。キューの読みは追記 e でまとめてあり、MR あたり 0.2 回）。
+3. 試験: forge-review `approvals::load::kept_tests`（git の答えだけを持つ・期限切れ / git の失敗 / `path_too_long` / 長い答えは持たない・
+   repository がキーに入る・古いものから捨てる）、`tests/approvals_git` `the_same_head_and_tip_are_read_once_and_a_new_tip_again`
+   （実 git: 同じ (head, 先端) の 2 回目は起動 0 で同じ答え、同じ先端の新しい head はパスと範囲だけ読み直す（CODEOWNERS は持ったもの）、
+   CODEOWNERS を変えた新しい先端は読み直してその先端の owner を答える）。
+
+### 結果（handoff §20、`a-burst` 400 本、A/A の後に深さ 1 と 2 の ABBA）
+
+| 指標 | `main`（6 回） | ブランチ（4 回） |
+|---|---|---|
+| MR あたりの git の起動（最初の作成→最後のマージ、serve + worker） | 44.2〜45.3（平均 44.5） | **33.9〜35.3（平均 34.8、−9.8、−22 %）** |
+| serve の起動 / MR | 21.0〜21.8（平均 21.3） | **12.2〜12.5（平均 12.3）** |
+| `span_s` の平均 | 156.2 s | 138.9 s |
+
+- 起動の数は 4 回とも `main` の 6 回すべてより少ない（serve の `ls-tree` 6.2 → 2.3、`diff-tree` 5.1 → 2.4、`rev-list` 4.3 → 1.6 / MR）。
+  worker は変えていない（A 22.8〜24.2、B 21.8〜22.9 / MR）。
+- `span_s` は揺れの中: A/A が 132.5 → 218.9 s。組ごとの差 B − A は深さ 1 で −3.5・−7.3 s、深さ 2 で −38.4・+19.1 s。
+  `main` の 1 回（m2、307.7 s、`FG-DOC-0009` の作り直し 429 回・作成の断り 6 本）は機械の遅い回として数えず、同じ版で測り直した（m2r 131.0 s）。
+
+### 決めたこと
+
+- 入れてよい（起動の減りは確か、速さは揺れの中で悪くならない、正しさとエラーコードは全回で同じ）。
+- 別の案（prepare の答えを DB に持つ）は採らなかった: 繰り返しは serve のプロセスの中で、同じ (head, 先端) をすぐ後に読み直すもの。
+  DB に置くとマイグレーションと書き込みが増え、得るものはプロセスの中のキャッシュと同じ。
+- 次の本筋は prepare（worker、15 / MR）と MR の作成（serve の HTTP、4.25 / MR: `ls-tree` 2・`cat-file` 1・`merge-base` 1）。
+  列車の段は 3.9 / MR で、組み立ての `merge-tree` と `commit-tree`（2 / MR）は列車を作る仕事そのもの。
+
+### 既知の限界
+
+- 2 つの判定が同時に miss すると、両方が git を読む（2 回目の格納は何もしない）。
+- 持った答えは object より長く生きる: prune や復元で object が無くなった後も、持った答えは git が前に言ったことを答える
+  （新しく読めば閉じた側に倒れる）。マージ自身は object を要るので、それで何かが着地することは無い。
