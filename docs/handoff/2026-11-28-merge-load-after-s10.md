@@ -507,3 +507,45 @@ Docker Desktop が測定の前に何度か `timed out dialing Hyper-V socket` �
 - 交互になる元を探すなら、回の間を 0・2・6 分にした A/A を交互に取る（今回は 6 分空けた 1 回が 115/分、すぐ後の回が 75/分）。
 
 片づけ: serve・worker・サンプラーは記録した PID だけを止めた。`D:/APP/gs-target-regr`・`D:/APP/gs-target-regr-main`・`D:/APP/gs-ab-env`・worktree `D:/APP/GitStation-wt-regr-main` は消した。今回の DB（`forge_ab_*`、`forge_rg_probe`）と §13 の `forge_ab_p3ed` は DROP した。結果はリポジトリに入れていない（作業のスクラッチ `ab-results` だけ）。
+
+## 15. A/B: prepare の ref の読みを 1 回にまとめた後（ブランチ `perf/git-prepare-ref-reads` 9cf9b3f2、2026-11-29）
+
+**変えたこと**（ADR-0037 追記 2026-11-29 d）: prepare の初めに source・target・`refs/merge-requests/<iid>` を `for-each-ref` 1 回で読み、
+後の段（refresh・mergeability・risk・spec）に渡す。書いた ref（版の ref・merge ref）は今まで通り git を読み直す。
+あわせて、同じコミットの木の一覧（`ls-tree -r`）を取っておき、`.forge/doctypes` などの一覧はそこから選ぶ。merge base は逆の順でも 1 つなら答える。
+
+**prepare 1 回の git の起動**（実 git のテスト、負荷試験と同じ形の文書の MR 1 本目）: **27 → 18 回**。
+`for-each-ref` 7 → 2、`ls-tree` 7 → 4、`merge-base` 2 → 1。負荷試験の中（ブランチの worker の `*_git_spawns`、task-local の下限）は 1 回あたり **15.0**（refresh 3.0・mergeability 6.9・checks 5.1）。
+
+**条件**: §13・§14 と同じ（`a-burst`、文書 200 本、深さ 1、レーン on、窓 1000 ms、`RUST_LOG=info,forge_db=debug`、1 回ごとに新しい DB と保存先、回の間 10 s）。
+`A` = `main` 25dd15af、`B` = 9cf9b3f2。release のバイナリは worktree ごとに別の `CARGO_TARGET_DIR` で作り、md5 と固有の文字列（`read_ref_snapshot`: A 0・B 2）で版を確かめた。
+§14 の教えの通り、まず A/A を 1 組、続けて ABBA と BAAB（版ごとに 4 回、1 回目と 2 回目を同じ数）。全 10 回で 200/200 マージ、`verdict`・`integrity` は ok、エラーコード 0。
+
+| 回（順） | rfa1 | rfa2 | rfm1 | rfb1 | rfb2 | rfm2 | rfb3 | rfm3 | rfm4 | rfb4 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 版 | A | A | A | B | B | A | B | A | A | B |
+| 捌く速さ（`drain.per_min`、/分） | 122.5 | 95.7 | 129.7 | 104.8 | 141.3 | 109.9 | 69.6 | 119.3 | 84.1 | 121.1 |
+| prepare 1 回 p50（ms） | 1302 | 1738 | 1219 | 1072 | 906 | 1422 | 1919 | 1373 | 2070 | 936 |
+| 最後の prepare の終わり（s） | 79 | 114 | 78 | 77 | 81 | 85 | 133 | 81 | 123 | 65 |
+| 投入→マージ p50（s） | 29.8 | 39.4 | 28.7 | 49.4 | 36.8 | 33.9 | 75.1 | 31.2 | 47.9 | 40.3 |
+| 最初の作成→最後のマージ（s） | 108 | 141 | 109 | 124 | 122 | 122 | 194 | 111 | 164 | 107 |
+
+| 版 | 捌く速さ 平均（/分） | prepare 1 回 p50 平均（ms） |
+|---|---|---|
+| A（rfm1〜4） | **110.8** | 1521 |
+| B（rfb1〜4） | **109.2** | 1208 |
+| 組ごとの差 B − A（rfm1/rfb1、rfb2/rfm2、rfb3/rfm3、rfm4/rfb4） | −24.9・+31.4・−49.7・+37.0、平均 **−1.6** | −147・−516・+546・−1134、平均 **−313（−21 %）** |
+| A/A の差（rfa2 − rfa1） | −26.8 | +436 |
+
+- **prepare 1 回は速くなった**（4 組のうち 3 組で −10〜−55 %。速くならなかった 1 組は rfb3 で、その回は全体が遅い回だった）。
+- **捌く速さは変わらない**（平均の差 −1.6/分。A/A の差 −26.8/分のほうが大きい）。この機械の揺れ（±30/分）の中で、効き目は見えない。
+- 投入→マージ p50 は 4 組のうち 3 組で B が長い（+3〜+44 s）。prepare が早く終わったぶん、MR は早くキューに入り、キューで待つ。
+  深さ 1 では、prepare の後ろの**キュー（組み立て + 着地）が次の詰まり**になったと読める（確かめてはいない）。
+  `drain.per_min` は最後の作成から数えるので、作成が遅い回（rfb2 の最後の作成 37 s）は高く出る。最初の作成→最後のマージでも差は見えない（A 109〜164 s、B 107〜194 s）。
+
+**次の手**:
+- 深さ 1 のキューの区間（`build_ms`・`land_ms`・1 周）を A/B の回で比べて、詰まりがキューに移ったかを確かめる。移っていれば、prepare をさらに削っても速くならない。深さ 2 の A/B も同じ手順で取る。
+- prepare に残る起動（MR あたり ≈ 15）は mergeability の merge-tree・commit-tree・`.forge-ci.yml`・merge ref の読みと書きと、checks の diff-tree・head の一覧・`git grep`。conflict_scan と確かめ直しのジョブの `for-each-ref` は今回の外。
+
+片づけ: serve と worker は記録した PID だけを止めた（`refs-ab-run.sh` の中）。`D:/APP/gs-target-refs`・`D:/APP/gs-target-refs-abmain`・`D:/APP/gs-ab-env-refs`・
+detached の worktree `D:/APP/GitStation-wt-abmain-refs` は消した。今回の DB（`forge_ab_rf*` 10 個）は DROP した。結果はリポジトリに入れていない（作業のスクラッチ `ab-results` の `main-rf*.log`・`a-burst-rf*.json(l)` だけ）。

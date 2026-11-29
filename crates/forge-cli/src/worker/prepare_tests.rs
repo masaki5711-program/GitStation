@@ -459,6 +459,16 @@ async fn a_dead_prepare_job_after_its_version_gets_its_checks_answered() {
     .await
     .expect("version");
     assert_eq!(report.outcome, "added");
+    // ADR-0037 Amendment 2026-11-29 d: the snapshot handed to the later
+    // steps answers the branches only — the sync wrote the hidden refs.
+    let snapshot = report.snapshot.as_ref().expect("a snapshot");
+    let hidden =
+        forge_core::RefName::parse(&format!("refs/merge-requests/{}", mr.iid)).expect("ref");
+    let hidden_head = forge_git::hidden_refs::merge_request_head_ref(mr.iid).expect("ref");
+    assert_eq!(snapshot.below(&hidden), None);
+    assert_eq!(snapshot.tip(&hidden_head), None);
+    let main_ref = forge_core::RefName::parse("refs/heads/main").expect("ref");
+    assert_eq!(snapshot.object(&main_ref), Some(Some(oid(&base))));
     w.t.exec_superuser(
         "UPDATE forge.jobs SET state = 'dead', finished_at = now(), \
          last_error_code = 'FG-DB-0007' WHERE kind = 'merge_request.prepare'",
@@ -572,5 +582,245 @@ async fn a_second_doc_mr_on_the_same_base_asks_git_less() {
     for mr in [&one, &two] {
         assert_eq!(w.status(mr).await.status, MergeabilityStatus::CanBeMerged);
     }
+    w.t.drop_now().await;
+}
+
+/// The git processes of the prepare job's steps by (step, subcommand):
+/// the spawn events inside a `forge.review.prepare_step` span.
+fn spawns_by_step(events: &[serde_json::Value]) -> Vec<((String, String), usize)> {
+    let mut counts: std::collections::BTreeMap<(String, String), usize> = Default::default();
+    for e in events {
+        if e["fields"]["message"] != "forge.git.spawn" {
+            continue;
+        }
+        let Some(step) = e["spans"].as_array().and_then(|spans| {
+            spans
+                .iter()
+                .find(|s| s["name"] == "forge.review.prepare_step")
+                .and_then(|s| s["step"].as_str())
+        }) else {
+            continue;
+        };
+        let sub = e["fields"]["subcommand"].as_str().unwrap_or("?").to_owned();
+        *counts.entry((step.to_owned(), sub)).or_default() += 1;
+    }
+    counts.into_iter().collect()
+}
+
+/// A commit of `files` (nested paths) on `parent` in the bare `repo`,
+/// built through a temporary index (test setup only; synthetic content).
+fn nested_commit(
+    repo: &std::path::Path,
+    parent: Option<&str>,
+    files: &[(String, String)],
+) -> String {
+    use std::io::Write as _;
+    let index = tempfile::tempdir().expect("index dir");
+    let index_file = index.path().join("index");
+    let git = |args: &[&str], input: Option<&[u8]>| -> String {
+        let mut child = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(repo)
+            .args(args)
+            .env("GIT_INDEX_FILE", &index_file)
+            .env("GIT_AUTHOR_NAME", "forge-test")
+            .env("GIT_AUTHOR_EMAIL", "forge-test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "forge-test")
+            .env("GIT_COMMITTER_EMAIL", "forge-test@example.invalid")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("git");
+        let mut stdin = child.stdin.take().expect("stdin");
+        if let Some(input) = input {
+            stdin.write_all(input).expect("write");
+        }
+        drop(stdin);
+        let out = child.wait_with_output().expect("wait");
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout)
+            .expect("utf8")
+            .trim()
+            .to_owned()
+    };
+    for (path, content) in files {
+        let blob = git(&["hash-object", "-w", "--stdin"], Some(content.as_bytes()));
+        let info = format!("100644,{blob},{path}");
+        git(&["update-index", "--add", "--cacheinfo", &info], None);
+    }
+    let tree = git(&["write-tree"], None);
+    let mut args = vec!["commit-tree", tree.as_str(), "-m", "synthetic"];
+    if let Some(p) = parent {
+        args.extend(["-p", p]);
+    }
+    git(&args, None)
+}
+
+fn of_sub(by_step: &[((String, String), usize)], sub: &str) -> usize {
+    by_step
+        .iter()
+        .filter(|((_, s), _)| s == sub)
+        .map(|(_, n)| *n)
+        .sum()
+}
+
+/// Merge load test 2026-11-29 §12/§15 (ADR-0037 Amendment 2026-11-29 d):
+/// a document merge request's prepare asked `for-each-ref` once per ref it
+/// needed, in every step. Now the refs the job reads before it writes are
+/// read once per job and handed to the steps; a step reads a ref again
+/// only after this job moved it. The per-step counts are in the job's
+/// log line (`*_git_spawns`) and match the spawn events of its spans.
+#[tokio::test]
+async fn a_doc_mr_prepare_reads_its_refs_once() {
+    let mut w = World::new().await;
+    // The load test's document repository (ops/loadtest/docs-fixture.mjs,
+    // synthetic): one doctype and typed procedure documents.
+    let doc = |i: usize, body: &str| {
+        format!(
+            "---\ndoctype: lt.procedure\nid: LT-{i:04}\ntitle: synthetic {i}\n\
+             owner: qa-team\nclassification: internal\n---\n\n## 目的\n\n{body}\n\n\
+             ## 手順\n\n::: step S-1 role=worker\nstep 1\n:::\n\n## 記録\n\nrecord\n"
+        )
+    };
+    let mut files: Vec<(String, String)> = (0..20)
+        .map(|i| (format!("docs/procedures/LT-{i:04}.md"), doc(i, "base")))
+        .collect();
+    files.push((
+        ".forge/doctypes/lt.procedure.yml".to_owned(),
+        "name: lt.procedure\nversion: 1\nid_pattern: '^LT-\\d{4}$'\nsections:\n  \
+         - { title: 目的 }\n  - { title: 手順, blocks: [step] }\n  - { title: 記録 }\n\
+         blocks:\n  step:\n    id_pattern: '^S-\\d{1,2}$'\n    attrs:\n      \
+         role: { type: text, required: true }\n"
+            .to_owned(),
+    ));
+    files.push(("README".to_owned(), "base\n".to_owned()));
+    let base = nested_commit(&w.path, None, &files);
+    w.push("main", Some(&base)).await;
+    w.drain().await;
+    files[3].1 = doc(3, "changed");
+    let head = nested_commit(&w.path, Some(&base), &files);
+    w.push("one", Some(&head)).await;
+    let cap = crate::worker::loop_tests::Captured::default();
+    let guard = cap.install();
+    let mr = w.open("one", "main").await;
+    w.drain().await;
+    drop(guard);
+    let events = cap.events();
+    let by_step = spawns_by_step(&events);
+    let prepared: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|e| e["fields"]["event"] == "forge.review.prepared")
+        .collect();
+    assert_eq!(prepared.len(), 1, "{prepared:?}");
+    let line = &prepared[0]["fields"];
+    let total: usize = by_step.iter().map(|(_, n)| *n).sum();
+    let logged: u64 = ["refresh", "mergeability", "checks"]
+        .iter()
+        .map(|s| line[format!("{s}_git_spawns")].as_u64().expect("logged"))
+        .sum();
+    assert_eq!(logged, u64::try_from(total).expect("count"), "{by_step:?}");
+    let of = |step: &str, sub: &str| {
+        by_step
+            .iter()
+            .find(|((st, su), _)| st == step && su == sub)
+            .map_or(0, |(_, n)| *n)
+    };
+    // Before (main 25dd15af, this fixture): 27 processes — `for-each-ref`
+    // 7 (refresh 3, mergeability 2, checks 2), `ls-tree` 7, `merge-base` 2.
+    // Now one ref read in refresh, and the merge ref's read under its lock
+    // before that ref is written; no ref read in the checks.
+    assert_eq!(of("refresh", "for-each-ref"), 1, "{by_step:?}");
+    assert_eq!(of("mergeability", "for-each-ref"), 1, "{by_step:?}");
+    assert_eq!(of("checks", "for-each-ref"), 0, "{by_step:?}");
+    assert_eq!(of_sub(&by_step, "merge-base"), 1, "{by_step:?}");
+    assert!(of_sub(&by_step, "ls-tree") <= 4, "{by_step:?}");
+    assert!(total <= 18, "27 before: {by_step:?}");
+    assert_eq!(w.status(&mr).await.status, MergeabilityStatus::CanBeMerged);
+    assert!(!runs(&w, &head).await.is_empty());
+    w.t.drop_now().await;
+}
+
+/// ADR-0037 Amendment 2026-11-29 d: the snapshot is only a first plan's
+/// start. A hidden ref changed after it was read (here: written by a sync
+/// in between) makes the transaction's compare-and-swap fail; the sync
+/// then plans again from git — never from the snapshot — and ends with the
+/// refs the committed versions want.
+#[tokio::test]
+async fn a_stale_snapshot_of_the_hidden_refs_is_caught_by_the_compare_and_swap() {
+    let mut w = World::new().await;
+    let base = main(&mut w).await;
+    let head = branch(
+        &mut w,
+        &base,
+        "feature",
+        &[(
+            "notes.md", "# Notes
+",
+        )],
+    )
+    .await;
+    let mr = w.open("feature", "main").await;
+    w.drain().await;
+    let refs = forge_review::VersionRefs::new(
+        w.storage.git.clone(),  // clone: the refs own their handles
+        w.storage.root.clone(), // clone: as git
+    );
+    let hidden = format!("refs/merge-requests/{}", mr.iid);
+    let listed = || {
+        let out = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&w.path)
+            .args(["for-each-ref", "--format=%(objectname) %(refname)", &hidden])
+            .output()
+            .expect("git");
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    let wanted = listed();
+    assert!(wanted.contains(&head), "{wanted}");
+    // The version refs gone (the merge ref is not the sync's), then read
+    // into a snapshot ...
+    for line in wanted.lines().filter(|l| !l.ends_with("/merge")) {
+        let name = line.split(' ').nth(1).expect("name");
+        let ok = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&w.path)
+            .args(["update-ref", "-d", name])
+            .status()
+            .expect("git");
+        assert!(ok.success());
+    }
+    let rid = forge_core::RequestId::parse("req-stale").expect("id");
+    let mut lock = forge_db::review::lock_version_refs(&w.t.db, mr.id)
+        .await
+        .expect("lock");
+    let source = forge_core::RefName::parse("refs/heads/feature").expect("ref");
+    let target = forge_core::RefName::parse("refs/heads/main").expect("ref");
+    let stale = refs
+        .snapshot(w.repo, (&source, &target, mr.iid), lock.deadline())
+        .await
+        .expect("snapshot");
+    // ... and written back before the sync that holds the snapshot.
+    let fresh = refs
+        .sync_locked(&mut lock, w.repo, &rid)
+        .await
+        .expect("sync")
+        .expect("open");
+    assert!(fresh.changes > 0);
+    let cap = crate::worker::loop_tests::Captured::default();
+    let guard = cap.install();
+    let again = refs
+        .sync_locked_known(&mut lock, w.repo, &rid, Some(&stale))
+        .await;
+    drop(guard);
+    lock.release().await;
+    let again = again.expect("planned again from git").expect("open");
+    assert_eq!(again.changes, 0, "git already holds the wanted refs");
+    assert_eq!(listed(), wanted);
+    assert!(
+        cap.events()
+            .iter()
+            .any(|e| e["fields"]["event"] == "forge.review.version_refs_retry"),
+        "the refused transaction was logged and planned again"
+    );
     w.t.drop_now().await;
 }

@@ -61,6 +61,7 @@ use forge_db::checks::{record_forge_check_run, CheckAnnotation, NewCheckRun, Rep
 use forge_db::Db;
 use forge_errors::{ErrorCode, ForgeError};
 use forge_git::browse::{Browser, RefLookup};
+use forge_git::RefSnapshot;
 
 use crate::ci_lint::{assess_ci_lint, read_input as read_ci_input, CiLintInput};
 use crate::doc_lint::{assess_doc_lint_wiki, DocLimits, DocTree};
@@ -508,10 +509,22 @@ impl SpecChecks {
         request: &SpecIndexRequest,
         request_id: &RequestId,
     ) -> Result<Ran, ForgeError> {
+        self.run_known(request, request_id, None).await
+    }
+
+    /// [`Self::run`] whose target tip is answered by `known` when it
+    /// covers the target branch (the prepare job's one ref read, ADR-0037
+    /// Amendment 2026-11-29 d).
+    pub async fn run_known(
+        &self,
+        request: &SpecIndexRequest,
+        request_id: &RequestId,
+        known: Option<&RefSnapshot>,
+    ) -> Result<Ran, ForgeError> {
         let evaluated = within(
             "spec_index",
             self.budget,
-            self.evaluate(request, request_id),
+            self.evaluate(request, request_id, known),
         )
         .await?;
         let Some(e) = evaluated else {
@@ -585,6 +598,7 @@ impl SpecChecks {
         &self,
         request: &SpecIndexRequest,
         request_id: &RequestId,
+        known: Option<&RefSnapshot>,
     ) -> Result<Option<Evaluated>, ForgeError> {
         let project = request.project;
         let loaded = within(
@@ -668,7 +682,11 @@ impl SpecChecks {
             (&self.doc_limits, LOOKUP_TIMEOUT),
         )
         .await;
-        let compared = match self.browse.find_ref(repo.id, &mr.target_branch).await? {
+        let found = match known.and_then(|k| k.branch_lookup(&mr.target_branch)) {
+            Some(found) => found,
+            None => self.browse.find_ref(repo.id, &mr.target_branch).await?,
+        };
+        let compared = match found {
             RefLookup::Commit(tip) => {
                 let tip = ObjectId::parse(&tip.commit).map_err(|_| {
                     ForgeError::new(ErrorCode::Internal)

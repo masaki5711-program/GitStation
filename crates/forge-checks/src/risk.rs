@@ -62,7 +62,7 @@ use forge_errors::{ErrorCode, ForgeError};
 use forge_git::browse::{Browser, RefLookup, RepoPath, SmallFile};
 use forge_git::risk_inputs::RiskDiff;
 use forge_git::secret_scan::{self, SecretScan};
-use forge_git::{Git, StorageRoot};
+use forge_git::{Git, RefSnapshot, StorageRoot};
 
 use crate::agent_lock::{AgentLock, LockVerdict};
 use crate::validate::relative_path;
@@ -396,8 +396,21 @@ impl Risk {
         request: &RiskRequest,
         request_id: &RequestId,
     ) -> Result<Ran, ForgeError> {
+        self.run_known(request, request_id, None).await
+    }
+
+    /// [`Self::run`] whose target tips are answered by `known` where it
+    /// covers a target branch (the prepare job's one ref read, ADR-0037
+    /// Amendment 2026-11-29 d); any other target is read from git.
+    pub async fn run_known(
+        &self,
+        request: &RiskRequest,
+        request_id: &RequestId,
+        known: Option<&RefSnapshot>,
+    ) -> Result<Ran, ForgeError> {
         let targets = risk_targets(&self.db, request.project, &request.head).await?;
-        self.run_against(request, &targets, request_id).await
+        self.run_against_known(request, &targets, request_id, known)
+            .await
     }
 
     /// The same for the given `targets` (what [`Self::run`] reads).
@@ -407,7 +420,19 @@ impl Risk {
         targets: &RiskTargets,
         request_id: &RequestId,
     ) -> Result<Ran, ForgeError> {
-        let evaluated = tokio::time::timeout(self.budget, self.evaluate(request, targets)).await;
+        self.run_against_known(request, targets, request_id, None)
+            .await
+    }
+
+    async fn run_against_known(
+        &self,
+        request: &RiskRequest,
+        targets: &RiskTargets,
+        request_id: &RequestId,
+        known: Option<&RefSnapshot>,
+    ) -> Result<Ran, ForgeError> {
+        let evaluated =
+            tokio::time::timeout(self.budget, self.evaluate(request, targets, known)).await;
         let evaluation = match evaluated {
             Ok(evaluation) => evaluation?,
             // Dropping the evaluation stops its git work (killed and
@@ -480,6 +505,7 @@ impl Risk {
         &self,
         request: &RiskRequest,
         targets: &RiskTargets,
+        known: Option<&RefSnapshot>,
     ) -> Result<Option<(Evaluation, RepoId, LockVerdict)>, ForgeError> {
         let project = request.project;
         let loaded =
@@ -530,7 +556,7 @@ impl Risk {
         let lock = self.agent_lock.verify(repo.id, &request.head).await?;
         for target in &targets.targets {
             evaluation.targets.push(
-                self.target(repo.id, target, &request.head, ai_assets, &lock)
+                self.target(repo.id, target, &request.head, (ai_assets, known), &lock)
                     .await?,
             );
         }
@@ -544,13 +570,19 @@ impl Risk {
         repo: RepoId,
         target: &RefName,
         head: &ObjectId,
-        ai_assets: bool,
+        (ai_assets, known): (bool, Option<&RefSnapshot>),
         lock: &LockVerdict,
     ) -> Result<TargetFindings, ForgeError> {
-        // The cached ref list may be older than the target's tip. A
-        // reader's refresh, not a ref write: nothing is announced.
-        self.browse.forget_refs(repo);
-        let tip = match self.browse.find_ref(repo, target).await? {
+        let found = match known.and_then(|k| k.branch_lookup(target)) {
+            Some(tip) => tip,
+            None => {
+                // The cached ref list may be older than the target's tip. A
+                // reader's refresh, not a ref write: nothing is announced.
+                self.browse.forget_refs(repo);
+                self.browse.find_ref(repo, target).await?
+            }
+        };
+        let tip = match found {
             RefLookup::Commit(rev) => ObjectId::parse(&rev.commit)
                 .map_err(|_| internal("invalid_commit_id").with_context("repo_id", repo.get()))?,
             RefLookup::Missing | RefLookup::NotACommit => {

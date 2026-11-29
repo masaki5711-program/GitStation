@@ -37,11 +37,22 @@
 //! logged (warn `forge.review.prepare_backstop_unsettled`) and runs after
 //! its delay. A prepare job that dies after recording its version is
 //! answered by the worker's `prepare_sweep`.
-//! One info line per run (`forge.review.prepared`) says what each step did
-//! and how long it took.
+//! One info line per run (`forge.review.prepared`) says what each step did,
+//! how long it took and how many git processes it started
+//! (`*_git_spawns`; each step runs in a `forge.review.prepare_step` span).
+//!
+//! **Refs** (ADR-0037 Amendment 2026-11-29 d): step 1 reads the source and
+//! target branches and the merge request's hidden refs in ONE
+//! `for-each-ref` under the refs lock, before it writes; steps 2–4 get the
+//! branches from that snapshot (`RefreshReport::snapshot`). A ref the job
+//! writes is read from git again (the hidden refs after the sync, the merge
+//! ref under its own lock).
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
+
+use tracing::Instrument;
 
 use forge_checks::risk::Risk;
 use forge_checks::spec_checks::SpecChecks;
@@ -55,6 +66,7 @@ use forge_db::review::{
 };
 use forge_db::Db;
 use forge_errors::{ErrorCode, ForgeError};
+use forge_git::RefSnapshot;
 use forge_review::{Mergeability, RefreshReport, VersionRefs};
 
 use super::provision::Storage;
@@ -120,6 +132,19 @@ impl Step {
 
 fn millis(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Run one step inside its span (`forge.review.prepare_step`, field
+/// `step`) and count the git processes it starts on this task
+/// (`forge_git::counting_spawns`: a lower bound, see there).
+async fn step_of<F: Future>(step: &'static str, work: F) -> (F::Output, u64) {
+    let span = tracing::info_span!("forge.review.prepare_step", step);
+    forge_git::counting_spawns(async move {
+        let out = work.await;
+        (out, forge_git::scoped_git_spawns())
+    })
+    .instrument(span)
+    .await
 }
 
 /// Log a failed step its own job now retries.
@@ -219,11 +244,11 @@ impl Inner {
             merge_request: mr,
             check_seq: seq,
         };
-        let ran = forge_review::check_asked(
+        let ran = forge_review::check_asked_known(
             &self.db,
             &self.checker,
             request,
-            report.check_asked,
+            (report.check_asked, report.snapshot.as_ref()),
             request_id,
         )
         .await;
@@ -258,10 +283,10 @@ impl Inner {
     async fn risk_step(
         &self,
         request: &RiskRequest,
-        mr: forge_core::MergeRequestId,
+        (mr, known): (forge_core::MergeRequestId, Option<&RefSnapshot>),
         request_id: &RequestId,
     ) -> Step {
-        let Err(e) = self.risk.run(request, request_id).await else {
+        let Err(e) = self.risk.run_known(request, request_id, known).await else {
             return Step::Done;
         };
         // clone: the job keeps its origin request
@@ -280,10 +305,10 @@ impl Inner {
     async fn spec_step(
         &self,
         request: &SpecIndexRequest,
-        mr: forge_core::MergeRequestId,
+        (mr, known): (forge_core::MergeRequestId, Option<&RefSnapshot>),
         request_id: &RequestId,
     ) -> Step {
-        let Err(e) = self.spec.run(request, request_id).await else {
+        let Err(e) = self.spec.run_known(request, request_id, known).await else {
             return Step::Done;
         };
         // clone: the job keeps its origin request
@@ -302,7 +327,7 @@ impl Inner {
     /// `skip_answered`, a step whose run the head has is not run again.
     async fn checks(
         &self,
-        mr: forge_core::MergeRequestId,
+        (mr, known): (forge_core::MergeRequestId, Option<&RefSnapshot>),
         skip_answered: bool,
         request_id: &RequestId,
     ) -> Result<(Step, Step), ForgeError> {
@@ -326,7 +351,7 @@ impl Inner {
         {
             Step::Skipped
         } else {
-            self.risk_step(&risk_request, mr, request_id).await
+            self.risk_step(&risk_request, (mr, known), request_id).await
         };
         let spec_request = SpecIndexRequest {
             project,
@@ -344,7 +369,7 @@ impl Inner {
         {
             Step::Skipped
         } else {
-            self.spec_step(&spec_request, mr, request_id).await
+            self.spec_step(&spec_request, (mr, known), request_id).await
         };
         Ok((risk, spec))
     }
@@ -364,25 +389,35 @@ impl Inner {
                 JobFailure::permanent(e)
             }
         };
-        let report =
-            forge_review::refresh_prepared(&self.db, &self.refs, request, ask, &request_id)
-                .await
-                .map_err(|e| failed(e.with_context("step", "refresh")))?;
+        let (report, refresh_spawns) = step_of(
+            "refresh",
+            forge_review::refresh_prepared(&self.db, &self.refs, request, ask, &request_id),
+        )
+        .await;
+        let report = report.map_err(|e| failed(e.with_context("step", "refresh")))?;
         let refresh_ms = millis(started);
         let step = Instant::now();
-        let mergeability = self.mergeability(&report, mr, &request_id).await;
+        let (mergeability, mergeability_spawns) =
+            step_of("mergeability", self.mergeability(&report, mr, &request_id)).await;
         let mergeability_ms = millis(step);
         let step = Instant::now();
         // A version this job added is evaluated; any other outcome on an
         // open merge request (the head was recorded already — a later
         // attempt, a reopen, a head pushed back) evaluates only what the
         // head still lacks (S6 review).
-        let (risk, spec) = match report.outcome {
-            "added" => self.checks(mr, false, &request_id).await,
-            "already_head" | "restored" => self.checks(mr, true, &request_id).await,
-            _ => Ok((Step::Skipped, Step::Skipped)),
-        }
-        .map_err(|e| failed(e.with_context("step", "checks")))?;
+        // ADR-0037 Amendment 2026-11-29 d: the branches the refresh step
+        // read once (before this job wrote anything) answer the target tip
+        // of steps 2 to 4; the hidden refs are read again where written.
+        let known = report.snapshot.as_ref();
+        let (checked, checks_spawns) = step_of("checks", async {
+            match report.outcome {
+                "added" => self.checks((mr, known), false, &request_id).await,
+                "already_head" | "restored" => self.checks((mr, known), true, &request_id).await,
+                _ => Ok((Step::Skipped, Step::Skipped)),
+            }
+        })
+        .await;
+        let (risk, spec) = checked.map_err(|e| failed(e.with_context("step", "checks")))?;
         tracing::info!(
             target: "forge_cli",
             event = "forge.review.prepared",
@@ -398,6 +433,9 @@ impl Inner {
             refresh_ms,
             mergeability_ms,
             checks_ms = millis(step),
+            refresh_git_spawns = refresh_spawns,
+            mergeability_git_spawns = mergeability_spawns,
+            checks_git_spawns = checks_spawns,
             duration_ms = millis(started),
             "merge request version prepared"
         );

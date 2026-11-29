@@ -44,6 +44,9 @@ const MAX_COMMIT_BYTES: u64 = 1024 * 1024;
 /// A history page larger than this is not cached.
 const MAX_CACHED_LOG_BYTES: usize = 1024 * 1024;
 
+/// A whole-tree listing larger than this is not cached.
+const MAX_CACHED_FULL_TREE_BYTES: usize = 1024 * 1024;
+
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// One entry of a tree object, as stored.
@@ -139,6 +142,9 @@ enum Kind {
     Listing,
     RootTree,
     Log,
+    /// `ls-tree -r -z --long --full-tree <commit>` as printed (the key is
+    /// the commit id): a whole tree's files never change for one commit.
+    FullTree,
 }
 
 type Key = (RepoId, Kind, String);
@@ -149,6 +155,8 @@ enum Value {
     Listing(Arc<Listing>),
     RootTree(Arc<str>),
     Log(Arc<(Vec<u8>, bool)>),
+    /// A whole-tree `ls-tree -r` output and whether it was cut.
+    FullTree(Arc<(Vec<u8>, bool)>),
 }
 
 /// An `Arc`'s two counters.
@@ -176,7 +184,9 @@ impl Value {
                         .sum::<usize>()
             }
             Self::RootTree(t) => ARC_HEADER + t.len(),
-            Self::Log(l) => ARC_HEADER + size_of::<(Vec<u8>, bool)>() + l.0.capacity(),
+            Self::Log(l) | Self::FullTree(l) => {
+                ARC_HEADER + size_of::<(Vec<u8>, bool)>() + l.0.capacity()
+            }
         }
     }
 }
@@ -452,7 +462,8 @@ impl Browser {
         let key: Key = (repo, Kind::Listing, tree.to_owned());
         let cached = match self.objects.get(&key) {
             Some(Value::Listing(l)) => Some(l),
-            Some(Value::RawTree(_) | Value::RootTree(_) | Value::Log(_)) | None => None,
+            Some(Value::RawTree(_) | Value::RootTree(_) | Value::Log(_) | Value::FullTree(_))
+            | None => None,
         };
         let listing = match cached {
             Some(l) => l,
@@ -612,7 +623,10 @@ impl Browser {
     pub(super) fn cached_log(&self, repo: RepoId, key: &str) -> Option<Arc<(Vec<u8>, bool)>> {
         match self.objects.get(&(repo, Kind::Log, key.to_owned())) {
             Some(Value::Log(l)) => Some(l),
-            Some(Value::RawTree(_) | Value::RootTree(_) | Value::Listing(_)) | None => None,
+            Some(
+                Value::RawTree(_) | Value::RootTree(_) | Value::Listing(_) | Value::FullTree(_),
+            )
+            | None => None,
         }
     }
 
@@ -621,6 +635,30 @@ impl Browser {
             return;
         }
         self.objects.put((repo, Kind::Log, key), Value::Log(page));
+    }
+
+    /// A cached whole-tree `ls-tree -r` of `commit` (its stdout and
+    /// whether it was cut; ADR-0037 Amendment 2026-11-29 d).
+    pub(super) fn cached_full_tree(
+        &self,
+        repo: RepoId,
+        commit: &str,
+    ) -> Option<Arc<(Vec<u8>, bool)>> {
+        match self.objects.get(&(repo, Kind::FullTree, commit.to_owned())) {
+            Some(Value::FullTree(l)) => Some(l),
+            Some(Value::RawTree(_) | Value::RootTree(_) | Value::Listing(_) | Value::Log(_))
+            | None => None,
+        }
+    }
+
+    pub(super) fn store_full_tree(&self, repo: RepoId, commit: &str, out: Arc<(Vec<u8>, bool)>) {
+        if out.0.len() > MAX_CACHED_FULL_TREE_BYTES {
+            return;
+        }
+        self.objects.put(
+            (repo, Kind::FullTree, commit.to_owned()),
+            Value::FullTree(out),
+        );
     }
 
     /// The object cache (tests).
