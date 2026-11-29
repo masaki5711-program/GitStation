@@ -185,12 +185,14 @@ pub async fn revised_documents(
     // A repository without type definitions holds no document the rule
     // applies to: one small listing, and no reading of the trees (system
     // code repositories never pay for the rest).
-    let typed_head = has_doctypes(browse, repo, head).await.map_err(at(head))?;
-    let typed_base = match base {
-        Some(b) => has_doctypes(browse, repo, b).await.map_err(at(b))?,
-        None => false,
-    };
-    if !typed_head && !typed_base {
+    // The base is asked only when the head has none (ADR-0037 Amendment
+    // 2026-11-29 d: either one is enough to read both trees).
+    let typed = has_doctypes(browse, repo, head).await.map_err(at(head))?
+        || match base {
+            Some(b) => has_doctypes(browse, repo, b).await.map_err(at(b))?,
+            None => false,
+        };
+    if !typed {
         return Ok(Revised::default());
     }
     let head_listing = browse

@@ -233,3 +233,79 @@ async fn merge_base_names_the_common_ancestor() {
         None
     );
 }
+
+/// ADR-0037 Amendment 2026-11-29 d: a commit's whole listing is kept, and
+/// a listing under some directories is taken from it — the same files,
+/// order, sizes and cut as git's own `ls-tree -- <dir>…`, with no process;
+/// names that only share a prefix (`spec.md`, `specx/`, `.forge/doctypes.yml`)
+/// stay out, as git leaves them out.
+#[tokio::test]
+async fn a_kept_whole_listing_answers_listings_under_directories_like_git() {
+    let f = fixture().await;
+    let p = &f.path;
+    let x = blob(p, b"x\n");
+    let y = blob(p, b"name: note\n");
+    let deep = mktree(p, &[("100644", "blob", &x, "b.md")]);
+    let spec = mktree(
+        p,
+        &[
+            ("100644", "blob", &x, "a.md"),
+            ("040000", "tree", &deep, "deep"),
+            ("120000", "blob", &x, "link.md"),
+        ],
+    );
+    let specx = mktree(p, &[("100644", "blob", &x, "c.md")]);
+    let doctypes = mktree(p, &[("100644", "blob", &y, "note.yml")]);
+    let forge = mktree(
+        p,
+        &[
+            ("040000", "tree", &doctypes, "doctypes"),
+            ("100644", "blob", &y, "doctypes.yml"),
+        ],
+    );
+    let root = mktree(
+        p,
+        &[
+            ("040000", "tree", &forge, ".forge"),
+            ("040000", "tree", &spec, "spec"),
+            ("100644", "blob", &x, "spec.md"),
+            ("040000", "tree", &specx, "specx"),
+        ],
+    );
+    let c = commit(p, &root, None);
+    let asks: Vec<(Vec<RepoPath>, usize)> = vec![
+        (vec![path("spec")], 100),
+        (vec![path("spec/")], 100),
+        (vec![path(".forge/doctypes")], 1),
+        (vec![path("spec"), path(".forge/doctypes")], 100),
+        (vec![path("spec"), path(".forge/doctypes")], 2),
+        (vec![path("spec.md")], 100),
+        (vec![path("spec/deep")], 100),
+        (vec![path("nope")], 100),
+    ];
+    let mut from_git = Vec::new();
+    for (dirs, max) in &asks {
+        // A fresh browser each time: nothing kept, git answers.
+        let b = f.browser(BrowseLimits::default());
+        from_git.push(b.blobs_under(f.id, &c, dirs, *max).await.expect("git"));
+    }
+    let b = f.browser(BrowseLimits::default());
+    let cut = b.blobs_in_tree(f.id, &c, 2).await.expect("whole");
+    assert!(cut.truncated, "{cut:?}");
+    let (kept, whole, spawned) = crate::counting_spawns(async {
+        let mut kept = Vec::new();
+        for (dirs, max) in &asks {
+            kept.push(b.blobs_under(f.id, &c, dirs, *max).await.expect("kept"));
+        }
+        // The cap is applied to the kept output, not baked into it.
+        let whole = b.blobs_in_tree(f.id, &c, 100).await.expect("whole");
+        (kept, whole, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(spawned, 0, "answered from the kept listing");
+    assert_eq!(kept, from_git);
+    // .forge/doctypes/note.yml, .forge/doctypes.yml, spec/a.md,
+    // spec/deep/b.md, spec.md, specx/c.md (no symlink).
+    assert_eq!(whole.blobs.len(), 6, "{whole:?}");
+    assert!(!whole.truncated);
+}

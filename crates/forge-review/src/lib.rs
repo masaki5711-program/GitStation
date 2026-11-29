@@ -109,7 +109,8 @@ pub use forge_db::review::{
 pub use forge_db::review::{StoredPrediction, StoredScan};
 pub use merge_conditions::MergeStatus;
 pub use mergeability::{
-    check, check_asked, prune_merge_results, CheckReport, Mergeability, PruneReport,
+    check, check_asked, check_asked_known, prune_merge_results, CheckReport, Mergeability,
+    PruneReport,
 };
 pub use merges::{
     evaluate_merge, AfterFence, AutoMergeLimits, AutoMergeReport, AutoMergeWake, AutoMergeWatch,

@@ -60,6 +60,41 @@ impl MergeBaseMemo {
         hit
     }
 
+    /// The ONE merge base of `a` and `b` in `repo` (`Some(None)`: no
+    /// common history), when an earlier `--all` answer for the pair, in
+    /// either order, had at most one base (ADR-0037 Amendment 2026-11-29
+    /// d). The set of merge bases does not depend on the order; only the
+    /// pick among several might, so a pair with several is not answered
+    /// here (`None`: ask git).
+    pub(crate) fn unique(
+        &self,
+        repo: &Path,
+        a: &ObjectId,
+        b: &ObjectId,
+    ) -> Option<Option<ObjectId>> {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        // clone: the keys own their parts (a lookup builds them)
+        let forward = (repo.to_path_buf(), a.clone(), b.clone());
+        let backward = (repo.to_path_buf(), b.clone(), a.clone());
+        let hit = known
+            .answers
+            .get(&forward)
+            .or_else(|| known.answers.get(&backward))
+            .filter(|bases| !bases.several)
+            .map(|bases| bases.best.clone()); // clone: the caller owns the answer
+        if hit.is_some() {
+            tracing::debug!(
+                target: "forge_git",
+                event = "forge.git.merge_base_remembered",
+                a = a.as_str(),
+                b = b.as_str(),
+                unique = true,
+                "merge base answered from an earlier git call (no process started)"
+            );
+        }
+        hit
+    }
+
     /// Keep git's answer for `a` and `b` in `repo`.
     pub(crate) fn put(&self, repo: &Path, a: &ObjectId, b: &ObjectId, bases: &MergeBases) {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
@@ -87,6 +122,40 @@ mod tests {
 
     fn oid(c: char) -> ObjectId {
         ObjectId::parse(&c.to_string().repeat(40)).expect("oid")
+    }
+
+    #[test]
+    fn a_single_base_answers_the_pair_in_either_order() {
+        let memo = MergeBaseMemo::default();
+        let repo = Path::new("repo");
+        let one = MergeBases {
+            best: Some(oid('a')),
+            several: false,
+        };
+        memo.put(repo, &oid('b'), &oid('c'), &one);
+        assert_eq!(
+            memo.unique(repo, &oid('b'), &oid('c')),
+            Some(Some(oid('a')))
+        );
+        assert_eq!(
+            memo.unique(repo, &oid('c'), &oid('b')),
+            Some(Some(oid('a')))
+        );
+        let unrelated = MergeBases {
+            best: None,
+            several: false,
+        };
+        memo.put(repo, &oid('d'), &oid('e'), &unrelated);
+        assert_eq!(memo.unique(repo, &oid('e'), &oid('d')), Some(None));
+        // Several bases: git's pick may follow the order; not answered.
+        let several = MergeBases {
+            best: Some(oid('a')),
+            several: true,
+        };
+        memo.put(repo, &oid('1'), &oid('2'), &several);
+        assert_eq!(memo.unique(repo, &oid('2'), &oid('1')), None);
+        assert_eq!(memo.unique(repo, &oid('1'), &oid('2')), None);
+        assert_eq!(memo.unique(Path::new("other"), &oid('b'), &oid('c')), None);
     }
 
     #[test]

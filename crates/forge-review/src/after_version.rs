@@ -7,6 +7,7 @@ use forge_core::{CheckReason, MergeabilityStatus, ObjectId, RepoId, RequestId};
 use forge_db::review::{self, RefsLock};
 use forge_db::Db;
 use forge_errors::ForgeError;
+use forge_git::RefSnapshot;
 
 use crate::mergeability::system;
 use crate::versions::VersionRefs;
@@ -21,12 +22,15 @@ use crate::versions::VersionRefs;
 /// waits behind the prepare job's own run
 /// ([`review::request_check_backstop`]). The seq, and whether its merge
 /// result gets the pipeline as asked for (always `false` for the job).
+/// `known`: the run's ref snapshot (ADR-0037 Amendment 2026-11-29 d),
+/// which answers the target's tip when it covers the target branch (the
+/// merge request may have been retargeted since: then git is read).
 pub(crate) async fn after_version(
     db: &Db,
     refs: &VersionRefs,
     lock: &RefsLock,
     (mr, repo): (MergeRequestId, RepoId),
-    backstop: Option<bool>,
+    (backstop, known): (Option<bool>, Option<&RefSnapshot>),
     request_id: &RequestId,
 ) -> Result<Option<(i64, bool)>, ForgeError> {
     let Some(now) = review::refresh_target(db, mr).await? else {
@@ -45,7 +49,7 @@ pub(crate) async fn after_version(
         return Ok(None);
     };
     let tip = refs
-        .branch_tip(repo, &current.target_branch, lock.deadline())
+        .branch_tip_known(repo, &current.target_branch, lock.deadline(), known)
         .await?;
     if let Some(tip) = &tip {
         let versions = review::list_versions(db, mr).await?;

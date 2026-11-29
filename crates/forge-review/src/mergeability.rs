@@ -79,7 +79,7 @@ use forge_db::Db;
 use forge_errors::{ErrorCode, ForgeError};
 use forge_git::merge_result::MergeRefChange;
 use forge_git::mergeability::{MergeBases, MergeTree, MergeTreeLimits};
-use forge_git::{Git, StorageRoot};
+use forge_git::{Git, RefSnapshot, StorageRoot};
 
 use crate::versions::ACTOR_LABEL;
 
@@ -385,16 +385,25 @@ impl Mergeability {
         repo: RepoId,
         head: Option<&ObjectId>,
         target: &RefName,
+        known: Option<&RefSnapshot>,
         request_id: &RequestId,
     ) -> Computed {
         let Some(head) = head else {
             return done(failed(CheckReason::NoVersion, None, None));
         };
-        let tip = match self
-            .git
-            .read_ref(&self.storage, repo, target, READ_TIMEOUT)
-            .await
-        {
+        // ADR-0037 Amendment 2026-11-29 d: the prepare job's snapshot (read
+        // in this job, before it wrote anything) answers the target's tip.
+        // The result is stored for the tip it was computed against, like
+        // any check: a tip that moved since is a stale pair to every reader.
+        let read = match known.and_then(|k| k.object(target)) {
+            Some(tip) => Ok(tip),
+            None => {
+                self.git
+                    .read_ref(&self.storage, repo, target, READ_TIMEOUT)
+                    .await
+            }
+        };
+        let tip = match read {
             Ok(tip) => tip,
             Err(e) => return Computed::Failed(failed(git_reason(&e), Some(head), None), e),
         };
@@ -508,6 +517,19 @@ pub async fn check_asked(
     pipeline_asked: bool,
     request_id: &RequestId,
 ) -> Result<CheckReport, ForgeError> {
+    check_asked_known(db, checker, request, (pipeline_asked, None), request_id).await
+}
+
+/// [`check_asked`] whose target tip is answered by `known` when it covers
+/// the target branch (the prepare job's snapshot, ADR-0037 Amendment
+/// 2026-11-29 d); the merge ref is still read under its lock.
+pub async fn check_asked_known(
+    db: &Db,
+    checker: &Mergeability,
+    request: MergeabilityRequest,
+    (pipeline_asked, known): (bool, Option<&RefSnapshot>),
+    request_id: &RequestId,
+) -> Result<CheckReport, ForgeError> {
     let started = Instant::now();
     let mr = request.merge_request;
     let seq = request.check_seq;
@@ -530,6 +552,7 @@ pub async fn check_asked(
             target.repository,
             subject.head.as_ref(),
             &subject.target_branch,
+            known,
             request_id,
         )
         .await;

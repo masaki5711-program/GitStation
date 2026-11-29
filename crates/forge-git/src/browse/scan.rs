@@ -22,7 +22,7 @@ use forge_core::{ObjectId, RepoId};
 use forge_errors::{ErrorCode, ForgeError};
 
 use super::path::RepoPath;
-use super::tree::{log_skipped, parse_tree, EntryKind};
+use super::tree::{log_skipped, parse_tree, EntryKind, ParsedTree};
 use super::{object_id, Browser, Deadline, TREE_OUTPUT_BYTES};
 use crate::revision::Revision;
 
@@ -76,6 +76,46 @@ fn unreadable(detail: &'static str) -> ForgeError {
         .with_context("detail", detail)
 }
 
+/// Whether `path` is `dir` or below it (whole components).
+fn under(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The regular files of a parsed `ls-tree -r -z --long` output (`cut`:
+/// the output was cut), only those under `dirs` when there are any, at most
+/// `max` (more: `truncated`).
+fn blob_listing(
+    parsed: ParsedTree,
+    cut: bool,
+    dirs: &[&str],
+    max: usize,
+) -> Result<BlobListing, ForgeError> {
+    let mut listing = BlobListing {
+        blobs: Vec::new(),
+        truncated: cut || parsed.truncated,
+    };
+    for e in parsed.entries {
+        if e.kind != EntryKind::Blob {
+            continue;
+        }
+        if !dirs.is_empty() && !dirs.iter().any(|d| under(&e.name, d)) {
+            continue;
+        }
+        if listing.blobs.len() >= max {
+            listing.truncated = true;
+            break;
+        }
+        let size = e.blob_size()?;
+        listing.blobs.push(ListedBlob {
+            path: e.name,
+            oid: e.oid,
+            size,
+        });
+    }
+    Ok(listing)
+}
+
 impl Browser {
     /// The regular files (not symlinks, not submodules) under `dirs` of
     /// `commit`, at most `max` (more: `truncated`). No directory: nothing
@@ -112,6 +152,13 @@ impl Browser {
     }
 
     /// `ls-tree -r` of `commit` (limited to `dirs` when there are any).
+    ///
+    /// ADR-0037 Amendment 2026-11-29 d: a whole tree's listing is kept by
+    /// commit id in the object cache (a commit's tree never changes), and
+    /// a listing under `dirs` is taken from a kept whole listing that was
+    /// not cut — the same files in the same order as git's own listing
+    /// for those literal paths (`GIT_LITERAL_PATHSPECS=1`: a path matches
+    /// itself and everything below it).
     async fn list_blobs(
         &self,
         repo: RepoId,
@@ -119,6 +166,15 @@ impl Browser {
         dirs: &[&str],
         max: usize,
     ) -> Result<BlobListing, ForgeError> {
+        let rev = Revision::object_id(commit)?;
+        // Skipped entries were logged when the kept listing was read (once
+        // per commit).
+        if let Some(kept) = self.cached_full_tree(repo, commit) {
+            let (out, cut) = (&kept.0, kept.1);
+            if dirs.is_empty() || !cut {
+                return blob_listing(parse_tree(out, usize::MAX), cut, dirs, max);
+            }
+        }
         let deadline = Deadline::new(self.limits.timeout);
         let dir = self.storage.existing(repo)?;
         let _slot = self.claim(repo, deadline).await?;
@@ -129,7 +185,7 @@ impl Browser {
             .arg("-z")
             .arg("--long")
             .arg("--full-tree")
-            .revision(Revision::object_id(commit)?);
+            .revision(rev);
         for d in dirs {
             cmd = cmd.path(d);
         }
@@ -140,26 +196,11 @@ impl Browser {
             .await?;
         let parsed = parse_tree(&out.stdout, usize::MAX);
         log_skipped(repo, &parsed);
-        let mut listing = BlobListing {
-            blobs: Vec::new(),
-            truncated: cut || parsed.truncated,
-        };
-        for e in parsed.entries {
-            if e.kind != EntryKind::Blob {
-                continue;
-            }
-            if listing.blobs.len() >= max {
-                listing.truncated = true;
-                break;
-            }
-            let size = e.blob_size()?;
-            listing.blobs.push(ListedBlob {
-                path: e.name,
-                oid: e.oid,
-                size,
-            });
+        let listing = blob_listing(parsed, cut, dirs, max);
+        if dirs.is_empty() {
+            self.store_full_tree(repo, commit, std::sync::Arc::new((out.stdout, cut)));
         }
-        Ok(listing)
+        listing
     }
 
     /// The first `max` bytes of one listed blob (`cat-file blob`, its
@@ -333,6 +374,12 @@ impl Browser {
     ) -> Result<Option<ObjectId>, ForgeError> {
         let deadline = Deadline::new(self.limits.timeout);
         let dir = self.storage.existing(repo)?;
+        // The pair's only merge base, when an earlier `--all` answer of
+        // this handle found exactly one (`merge_base_memo::unique`): what
+        // git would print, in either order.
+        if let Some(known) = self.git.merge_bases_known.unique(&dir, a, b) {
+            return Ok(known);
+        }
         let _slot = self.claim(repo, deadline).await?;
         let captured = self
             .git

@@ -1548,3 +1548,70 @@ forge-checks `spec_checks::a_merge_base_index_is_read_once_per_commit`（`index_
 for-each-ref（ref の読み取り、MR あたり 7〜9 回）と diff-tree で、ref は動くので覚えられない（読みを 1 回にまとめるのは段を
 またぐ変更になる）。prepare の前に target の扇が確かめ直す MR の 288 件（2 回分）は `no_version`（まだ版が無い）で WARN の
 `check_failed` になる（計 29 s）。扇の対象から版の無い MR を外せるかは別に見る。
+
+## 追記（2026-11-29 d、負荷試験の再測定 §12 の対策）— prepare の ref の読みを 1 回にまとめる（と、同じ木の ls-tree・同じ組の merge-base を省く）
+
+**背景**: §12（`docs/handoff/2026-11-28-merge-load-after-s10.md`）で、深さ 1 の捌く速さは prepare（同時 4 本 × 1 回 1.8 s）で決まり、
+prepare 1 回は git の起動 ≈ 22〜24 回でほぼ説明できた。MR あたり最も多いのは `for-each-ref`（11〜15 回）、次が `diff-tree`・`ls-tree`。
+
+**測ったこと**（forge-cli `worker::prepare::tests::a_doc_mr_prepare_reads_its_refs_once`、負荷試験と同じ形の文書のリポジトリ:
+doctype 1 つと型つきの手順書 20 本、1 本を変えた MR。段ごとの span `forge.review.prepare_step` の中の `forge.git.spawn` を数えた）:
+`main` 25dd15af で **27 回**。`for-each-ref` 7（refresh 3: source の tip・`refs/merge-requests/<iid>` の一覧・`after_version` の target の tip /
+mergeability 2: `compute` の target の tip・merge ref の CAS の前の読み / checks 2: risk と spec の `find_ref(target)`、どちらもブラウザの ref の一覧全体）、
+`ls-tree` 7（同じ head の木の全体を 2 回、`has_doctypes` を head と base に 1 回ずつ、base の木の全体、base の spec、merge 結果の `.forge-ci.yml`）、
+`merge-base` 2（refresh の `--all` (tip, head) と spec の (head, tip)）。
+
+**決めたこと**（利用者の常設の指示「推奨で進めて」による。ジョブ・状態・スキーマ・エラーコードは変えない）:
+
+1. **prepare の refresh の段の初めに、ref を 1 回だけ読む**（forge-git `Git::read_ref_snapshot` → `RefSnapshot`。
+   `for-each-ref --format=%(objectname) %(objecttype) %(refname)` に source の branch・target の branch・`refs/merge-requests/<iid>` の
+   3 つの型を渡す。引数のベクトル・検証した `RefName`・呼び手の timeout は今まで通り、forge-git の 1 つの wrapper を通る）。
+   スナップショットは「型が覆う名前」だけに答え（`tip` / `object` / `below` / `branch_lookup`）、覆わない名前には `None` を返して
+   呼び手が git を読む。これを refresh（source の tip・版の ref の計画・`after_version` の target の tip）、mergeability（`compute` の target の tip）、
+   checks（risk の各 target と spec の target の `find_ref`）に渡す（`check_asked_known`・`Risk::run_known`・`SpecChecks::run_known`。
+   ほかの呼び手は今まで通り `None`）。
+2. **書いた後は読み直す**: 版の ref の sync が書いたら、スナップショットから `refs/merge-requests/<iid>` を `forget` する（後の段は答えを
+   もらえない）。merge ref（`refs/merge-requests/<iid>/merge`）は refresh の鍵を放した後に mergeability の段が鍵を取り直して書くので、
+   今まで通りその鍵の中で git を読む。sync の取引が CAS で断られたときの 2 回目の計画は git を読む（スナップショットは使わない）。
+3. **同じコミットの木の一覧を 1 回だけ読む**（forge-git `Browser`）: `ls-tree -r -z --long --full-tree <commit>`（木の全体）の出力を
+   オブジェクトのキャッシュ（`object_cache_bytes`、最近使っていないものから捨てる、1 つ 1 MiB まで）にコミットの id で取っておく。
+   `blobs_under(commit, dirs)` は、取っておいた全体の一覧が切れていなければ、そこから `dirs` の下のものを選ぶ
+   （`GIT_LITERAL_PATHSPECS=1` の git と同じく、パスそのものとその下だけ。`spec.md`・`specx/`・`.forge/doctypes.yml` は入らない）。
+   上限 `max` は取り出すときに当てる。`has_doctypes` は head に型があれば base を聞かない（どちらか一方で両方の木を読むので）。
+4. **merge base の組を逆の順でも答える**（`merge_base_memo::unique`）: `--all` の答えの base が 1 つ（か無し）なら、順に関係なく
+   `git merge-base a b` の答えはそれ。`Browser::merge_base`（spec の (head, tip)）はそれを使う。base がいくつもある組は答えない
+   （git の選びが順に従うことがある）。
+5. 段ごとの起動の数を `forge.review.prepared` に出す（`refresh_git_spawns`・`mergeability_git_spawns`・`checks_git_spawns`。
+   `counting_spawns` の下限の数え方）。§12 の最小二乗の推定の代わり。
+
+**スナップショットが正しい理由**:
+
+- **target・source の branch**: prepare はどちらも書かない。スナップショットは refresh の鍵の中、版を書く前に読む。
+  今までも各段は「その時の tip」を 1 回ずつ読み、段の間（数百 ms）に tip が動けば段ごとに違う tip を見ていた。スナップショットはそれを
+  1 つの時点にそろえる（mergeability・risk・spec が同じ tip で判定する）。古くなりうる幅は「段の読みから記録まで」から
+  「refresh の初めから記録まで」に延びるだけで、新しい種類の状態は生まれない。mergeability の結果はいつも計算に使った
+  (`checked_head_sha`, `checked_target_sha`) の組として記録され、読む側（`merges::evaluate`・`merge_conditions`・`confirm_live`）は
+  今の tip と比べてから信じ、sweep は動いた組を確かめ直しに出す。マージの実行も鍵の中で ref を git から読み直す（`merges::execute` の `tips`、キューは `read_named_refs`）。だから古い tip での
+  判定がマージを通すことはない。risk・spec は head ごとの run で、今までもその時の tip で 1 回だけ評価し、tip が動いても評価し直さない（tip をキーにしていない）。
+  延びる幅は mergeability の段（数百 ms）だけで、評価の中身（merge base から head への差分）は、その間の着地が head の歴史を含まない限り同じ。
+  target を付け替えた MR（`after_version` が DB を読み直す）は、名前がスナップショットに無ければ git を読む。
+  branch が commit 以外を指す（`%(objecttype)` が commit でない）ときは、ブラウザが今まで通り分類する（`branch_lookup` は答えない）。
+- **版の ref（`refs/merge-requests/<iid>/v<n>`・`head`）**: スナップショットは同じ鍵の保持の中で、sync の前に読む（間は DB の読み書きだけ）。
+  forge の書き手（版の sync・merge 結果・purge）はすべてこの鍵を持ち、receive-pack は隠れた接頭辞に書けない（restore は止めて行う）。それ以外の変更があれば sync の `update-ref` の CAS（読んだ値が old）が断り、2 回目は git を読んで計画する
+  （テストで確かめた）。今の「読んでから書くまでの間に外から動いた」と同じ扱い。
+- **木の一覧と merge base**: コミットの id から決まるもので、変わらない（追記 c と同じ考え）。リポジトリを同じパスで作り直す・
+  復元したら worker を起動し直す（キャッシュは消える。追記 c と同じ）。
+
+**テスト**: forge-cli `worker::prepare::tests::a_doc_mr_prepare_reads_its_refs_once`（上の 27 回 → **18 回**。`for-each-ref` 7 → 2:
+refresh 1・mergeability 1（merge ref の鍵の中の読み）・checks 0、`merge-base` 2 → 1、`ls-tree` 7 → 4。`*_git_spawns` の合計は span の数と一致。
+MR は `can_be_merged`、チェックの run は書かれる）、`a_stale_snapshot_of_the_hidden_refs_is_caught_by_the_compare_and_swap`
+（古いスナップショットで計画した取引は CAS で断られ、`forge.review.version_refs_retry` を出して git から計画し直し、ref は正しい）。
+forge-git `refs::tests::a_ref_snapshot_answers_its_patterns_like_the_single_reads`（1 回の起動で `read_ref`・`read_refs` と同じ答え、
+覆わない名前（`mainline`・`17`）は答えない、`branch_lookup`、`forget`）、
+`browse::scan_tests::a_kept_whole_listing_answers_listings_under_directories_like_git`（取っておいた全体から選んだ一覧が git の
+`ls-tree -- <dir>…` と同じ、起動 0）、`merge_base_memo::tests::a_single_base_answers_the_pair_in_either_order`。
+
+**既知の限界**: 2 本目以降の MR（同じ target の tip）は base の木と spec の索引を取っておいたもので答えるので、もっと少ない。
+conflict_scan（別のジョブ）の target の読みと、確かめ直しの mergeability ジョブの `for-each-ref` は対象外（ジョブをまたぐと ref は
+動くので、同じスナップショットは使えない）。`diff-tree` は prepare の中では risk の 1 回だけで、ほかの `diff-tree`（MR あたり 7〜10 回）は
+conflict_scan・spec_drift・確かめ直しのもの（今回は変えていない）。効き目（捌く速さ）は handoff §15 で A/B を取った。

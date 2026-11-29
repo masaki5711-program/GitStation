@@ -66,7 +66,7 @@ pub(crate) struct World {
     /// The review's browser (its ref cache is dropped after a git write).
     browser: Browser,
     pub(crate) path: std::path::PathBuf,
-    repo: forge_core::RepoId,
+    pub(crate) repo: forge_core::RepoId,
     pub(crate) project: forge_core::ProjectId,
     alice: UserId,
     pushes: usize,

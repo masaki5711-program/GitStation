@@ -15,7 +15,7 @@ use forge_git::browse::Browser;
 use forge_git::hidden_refs::{
     merge_request_head_ref, merge_request_ref_prefix, merge_request_version_ref,
 };
-use forge_git::{Git, RefChange, RefUpdateResult, StorageRoot};
+use forge_git::{Git, RefChange, RefSnapshot, RefUpdateResult, StorageRoot};
 
 /// The longest single git call of a refresh or a sync.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -99,6 +99,11 @@ impl std::fmt::Debug for VersionRefs {
     }
 }
 
+/// `refs/merge-requests/<iid>`: every hidden ref of one merge request.
+pub(crate) fn merge_request_refs(iid: i64) -> Result<RefName, ForgeError> {
+    refs_pattern(iid)
+}
+
 /// `refs/merge-requests/<iid>` (for-each-ref matches whole components).
 fn refs_pattern(iid: i64) -> Result<RefName, ForgeError> {
     let prefix = merge_request_ref_prefix(iid)?;
@@ -140,6 +145,50 @@ impl VersionRefs {
             .await
     }
 
+    /// [`Self::branch_tip`], answered by `known` when it covers `branch`
+    /// (ADR-0037 Amendment 2026-11-29 d: the prepare job's one read).
+    pub async fn branch_tip_known(
+        &self,
+        repo: RepoId,
+        branch: &RefName,
+        deadline: Deadline,
+        known: Option<&RefSnapshot>,
+    ) -> Result<Option<ObjectId>, ForgeError> {
+        match known.and_then(|k| k.object(branch)) {
+            Some(tip) => Ok(tip),
+            None => self.branch_tip(repo, branch, deadline).await,
+        }
+    }
+
+    /// ONE `for-each-ref` of what a version run reads before it writes
+    /// (ADR-0037 Amendment 2026-11-29 d): the source and target branches
+    /// and the merge request's hidden refs (`refs/merge-requests/<iid>`).
+    /// Read under the merge request's refs lock, before the run writes:
+    /// the hidden refs are what the sync's own read would return (forge's
+    /// writers of them hold that lock, and any other change makes the
+    /// sync's compare-and-swap fail, after which it reads git again); the
+    /// branches are the values of this moment, as a single read of each
+    /// would be.
+    pub async fn snapshot(
+        &self,
+        repo: RepoId,
+        (source, target, iid): (&RefName, &RefName, i64),
+        deadline: Deadline,
+    ) -> Result<RefSnapshot, ForgeError> {
+        let mut patterns = vec![source.clone(), refs_pattern(iid)?]; // clone: the read owns its patterns
+        if target != source {
+            patterns.push(target.clone()); // clone: as above
+        }
+        self.git
+            .read_ref_snapshot(
+                &self.storage,
+                repo,
+                &patterns,
+                git_budget(deadline, "read_ref_snapshot")?,
+            )
+            .await
+    }
+
     /// The merge base of `a` and `b` in `repo` (`None`: no common
     /// history), the git call bounded by `deadline` too.
     pub async fn merge_base(
@@ -163,20 +212,26 @@ impl VersionRefs {
         lock: &mut RefsLock,
         repo: RepoId,
         request_id: &RequestId,
+        known: Option<&RefSnapshot>,
     ) -> Result<Option<SyncReport>, ForgeError> {
         let deadline = lock.deadline();
         let Some(snapshot) = review::versions_snapshot(lock).await? else {
             return Ok(None);
         };
-        let current = self
-            .git
-            .read_refs(
-                &self.storage,
-                repo,
-                &refs_pattern(snapshot.iid)?,
-                git_budget(deadline, "read_refs")?,
-            )
-            .await?;
+        let pattern = refs_pattern(snapshot.iid)?;
+        let current = match known.and_then(|k| k.below(&pattern)) {
+            Some(read) => read,
+            None => {
+                self.git
+                    .read_refs(
+                        &self.storage,
+                        repo,
+                        &pattern,
+                        git_budget(deadline, "read_refs")?,
+                    )
+                    .await?
+            }
+        };
         let plan = plan_ref_changes(&snapshot, &current)?;
         if !plan.changes.is_empty() {
             lock.alive().await?;
@@ -227,7 +282,21 @@ impl VersionRefs {
         repo: RepoId,
         request_id: &RequestId,
     ) -> Result<Option<SyncReport>, ForgeError> {
-        match self.sync_once(lock, repo, request_id).await {
+        self.sync_locked_known(lock, repo, request_id, None).await
+    }
+
+    /// [`Self::sync_locked`] whose first plan starts from `known`'s hidden
+    /// refs when it covers them (read under this same lock hold, before
+    /// any write: ADR-0037 Amendment 2026-11-29 d). The plan after a
+    /// refused transaction reads git again — never the snapshot.
+    pub async fn sync_locked_known(
+        &self,
+        lock: &mut RefsLock,
+        repo: RepoId,
+        request_id: &RequestId,
+        known: Option<&RefSnapshot>,
+    ) -> Result<Option<SyncReport>, ForgeError> {
+        match self.sync_once(lock, repo, request_id, known).await {
             Err(e) if e.code() == ErrorCode::GitProcessFailed => {
                 tracing::warn!(
                     target: "forge_review",
@@ -239,7 +308,7 @@ impl VersionRefs {
                     error = %e,
                     "the version ref transaction was refused; planning again"
                 );
-                self.sync_once(lock, repo, request_id).await
+                self.sync_once(lock, repo, request_id, None).await
             }
             other => other,
         }

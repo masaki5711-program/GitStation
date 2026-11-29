@@ -79,6 +79,11 @@ pub struct RefreshReport {
     /// request pipeline as asked for ([`refresh_prepared`]; `false` for
     /// the version job, whose check runs in its own job).
     pub check_asked: bool,
+    /// ADR-0037 Amendment 2026-11-29 d: the branches this run read (its
+    /// one `for-each-ref`, before any write), for the prepare job's later
+    /// steps; the hidden refs are left out (the sync may have written
+    /// them). `None` when the merge request is gone.
+    pub snapshot: Option<forge_git::RefSnapshot>,
 }
 
 /// How the version is recorded and its check requested (plan 18 S6).
@@ -167,6 +172,7 @@ async fn refresh_locked(
             check_requested: None,
             scan_requested: None,
             check_asked: false,
+            snapshot: None,
         });
     };
     if !target.repository_ready {
@@ -176,9 +182,23 @@ async fn refresh_locked(
     }
     let repo = target.repository;
     let stored = &target.merge_request;
+    // ADR-0037 Amendment 2026-11-29 d: the refs this run reads before it
+    // writes, in one `for-each-ref` under the lock.
+    let mut snapshot = refs
+        .snapshot(
+            repo,
+            (&stored.source_branch, &stored.target_branch, stored.iid),
+            lock.deadline(),
+        )
+        .await?;
     let (outcome, version) = if stored.state == forge_core::MergeRequestState::Open {
         match refs
-            .branch_tip(repo, &stored.source_branch, lock.deadline())
+            .branch_tip_known(
+                repo,
+                &stored.source_branch,
+                lock.deadline(),
+                Some(&snapshot),
+            )
             .await?
         {
             None => ("source_missing", None),
@@ -240,13 +260,26 @@ async fn refresh_locked(
     };
     // Also for a closed one: refs of versions recorded by an earlier
     // attempt that stopped before its sync are written now.
-    let synced = refs.sync_locked(lock, repo, request_id).await?;
+    let synced = refs
+        .sync_locked_known(lock, repo, request_id, Some(&snapshot))
+        .await?;
+    // The sync may have written the hidden refs: the snapshot no longer
+    // answers for them (a later step reads git).
+    snapshot.forget(&crate::version_refs::merge_request_refs(stored.iid)?);
     let backstop = match mode {
         Mode::Job => None,
         Mode::Prepare { ask } => Some(ask),
     };
     let requested = if stored.state == forge_core::MergeRequestState::Open {
-        crate::mergeability::after_version(db, refs, lock, (mr, repo), backstop, request_id).await?
+        crate::mergeability::after_version(
+            db,
+            refs,
+            lock,
+            (mr, repo),
+            (backstop, Some(&snapshot)),
+            request_id,
+        )
+        .await?
     } else {
         None
     };
@@ -286,6 +319,7 @@ async fn refresh_locked(
         check_requested,
         scan_requested,
         check_asked,
+        snapshot: Some(snapshot),
     })
 }
 

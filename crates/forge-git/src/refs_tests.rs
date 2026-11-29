@@ -532,3 +532,119 @@ async fn named_refs_are_read_in_one_call_and_only_by_their_exact_names() {
     assert!(none.0.is_empty());
     assert_eq!(none.1, 0, "no names: no git");
 }
+
+/// ADR-0037 Amendment 2026-11-29 d: one `for-each-ref` answers a few
+/// patterns as `read_ref` / `read_refs` would, each covered name — present
+/// or absent — and nothing it does not cover; a branch at a non-commit is
+/// told apart.
+#[tokio::test]
+async fn a_ref_snapshot_answers_its_patterns_like_the_single_reads() {
+    let f = fixture().await;
+    let a = commit(&f.path, "a", None);
+    let b = commit(&f.path, "b", Some(a.as_str()));
+    let blob = ObjectId::parse(&plumb(
+        &f.path,
+        &["hash-object", "-w", "--stdin"],
+        Some("x"),
+    ))
+    .expect("blob");
+    plumb(
+        &f.path,
+        &["update-ref", "refs/heads/main", a.as_str()],
+        None,
+    );
+    plumb(&f.path, &["update-ref", "refs/heads/one", b.as_str()], None);
+    // git refuses a branch at a non-commit; a tag may point at a blob.
+    plumb(
+        &f.path,
+        &["update-ref", "refs/tags/odd", blob.as_str()],
+        None,
+    );
+    plumb(
+        &f.path,
+        &["update-ref", "refs/heads/mainline", b.as_str()],
+        None,
+    );
+    let v1 = merge_request_version_ref(7, 1).expect("ref");
+    let head7 = merge_request_head_ref(7).expect("ref");
+    let v17 = merge_request_version_ref(17, 1).expect("ref");
+    for (r, at) in [(&v1, &b), (&head7, &b), (&v17, &a)] {
+        plumb(&f.path, &["update-ref", r.as_str(), at.as_str()], None);
+    }
+    let patterns = [
+        name("refs/heads/main"),
+        name("refs/heads/one"),
+        name("refs/tags/odd"),
+        name("refs/heads/gone"),
+        name("refs/merge-requests/7"),
+    ];
+    let (snap, spawned) = crate::counting_spawns(async {
+        let snap = f
+            .git
+            .read_ref_snapshot(&f.root, f.id, &patterns, T)
+            .await
+            .expect("read");
+        (snap, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(spawned, 1, "one for-each-ref");
+    for p in &patterns[..4] {
+        let single = f.git.read_ref(&f.root, f.id, p, T).await.expect("read");
+        assert_eq!(snap.object(p), Some(single), "{p:?}");
+    }
+    assert_eq!(snap.object(&name("refs/heads/gone")), Some(None));
+    let main = snap.tip(&name("refs/heads/main")).expect("covered");
+    assert!(main.expect("exists").commit);
+    let odd = snap.tip(&name("refs/tags/odd")).expect("covered");
+    assert!(!odd.expect("exists").commit, "a tag at a blob");
+    // As the browser's `find_ref` would answer: a covered branch, at a
+    // commit or absent; anything else is left to the browser.
+    assert!(matches!(
+        snap.branch_lookup(&name("refs/heads/main")),
+        Some(crate::browse::RefLookup::Commit(rev)) if rev.commit == a.as_str()
+    ));
+    assert!(matches!(
+        snap.branch_lookup(&name("refs/heads/gone")),
+        Some(crate::browse::RefLookup::Missing)
+    ));
+    assert!(
+        snap.branch_lookup(&name("refs/tags/odd")).is_none(),
+        "not a branch"
+    );
+    assert!(
+        snap.branch_lookup(&name("refs/heads/mainline")).is_none(),
+        "not covered"
+    );
+    // Not covered: `mainline` is not below `main`, `17` not below `7`.
+    assert_eq!(snap.tip(&name("refs/heads/mainline")), None);
+    assert_eq!(snap.tip(&v17), None);
+    assert_eq!(snap.tip(&name("refs/heads/other")), None);
+    // Below a pattern: what `read_refs` lists.
+    let mr = name("refs/merge-requests/7");
+    assert_eq!(snap.below(&mr), Some(f.refs("refs/merge-requests/7").await));
+    assert_eq!(
+        snap.tip(&v1).expect("covered").map(|r| r.oid.clone()),
+        Some(b)
+    );
+    assert_eq!(snap.below(&name("refs/heads")), None, "not a pattern read");
+    // Forgotten (the caller wrote them): no longer answered.
+    let mut after_write = snap.clone();
+    after_write.forget(&mr);
+    assert_eq!(after_write.tip(&v1), None);
+    assert_eq!(after_write.below(&mr), None);
+    assert_eq!(
+        after_write.object(&name("refs/heads/main")),
+        Some(Some(a.clone()))
+    );
+    let empty = crate::counting_spawns(async {
+        let s = f
+            .git
+            .read_ref_snapshot(&f.root, f.id, &[], T)
+            .await
+            .expect("read");
+        (s, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(empty.1, 0, "no patterns: no git");
+    assert_eq!(empty.0.tip(&name("refs/heads/main")), None);
+}
