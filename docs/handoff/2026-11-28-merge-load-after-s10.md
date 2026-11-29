@@ -422,3 +422,56 @@ prepare のレーンは on（`job_slots=4 prepare_slots=1`）、窓は 1000 ms�
 
 片づけ: serve と worker は記録した PID だけを止めた。§11 の pg のサンプラーが 2 つ残っていたので、測定の前に止めた（同じ作業の前回のもの）。`D:/APP/gs-mload7-env` と `D:/APP/gs-target-mload7` は消した。前回の DB `forge_mload6` は DROP した。今回の `forge_mload7` は開発のクラスターに残している。
 結果（JSON・JSONL・設定・jobs の CSV・`pg_stat_activity` の記録・serve と worker のログの gz）はリポジトリに入れていない。作業のスクラッチ `mload7-results` にだけ置いてある。
+
+## 13. A/B: §8 から §12 の下がりは揺れか（2026-11-29）
+
+§8〜§12 の捌く速さ（深さ 1: 108.3 → 103.8 → 95.5 → 89.0 → 82.0/分）は、どれも共有の機械での 1 回ずつの測定だった。これを同じ条件で交互に測り直した。**製品のコードは変えていない**。
+
+**条件**: detached の worktree `5fc00609`（古い）と `50a286bb`（新しい。`main` 2d26d173 + 文書）の release のビルド。負荷の道具は両方とも新しい worktree の `ops/loadtest`（`5fc00609..50a286bb` で `ops/loadtest` の差は無い）。
+深さ 1、prepare のレーン on（`job_slots=4 prepare_slots=1`、全 20 回で起動ログを確かめた）、窓 1000 ms。1 回ごとに新しい DB（`forge_ab_<TAG>`）と新しい保存先。
+ログは §8 と同じ `RUST_LOG=info,forge_db=debug`（§12 の `forge_git`・`forge_checks` の debug は付けない。下の `g*` の 2 回だけ `forge_git::spawn=debug`）。
+注意: 同じ `CARGO_TARGET_DIR` で 2 つ目の worktree をビルドすると、cargo は相対パスで指紋を取るので**古いバイナリのまま「Finished」になる**。ソースを touch してビルドし直し、md5 と固有の文字列（`mergeability_fanout_continued`）で版を確かめた。
+
+### 結果（`drain.per_min`、a-burst、文書 200 本）
+
+| 版 | 回（順） | 捌く速さ（/分） | 平均 | prepare 1 回 p50（ms） | 最後の prepare の終わり（s） |
+|---|---|---|---|---|---|
+| 古い `5fc00609` | o1・o2・o3 | 115.7・114.2・110.4 | **113.4**（幅 5.3） | 1411〜1474 | 77・77・77 |
+| 新しい `50a286bb` | n1・n2・n3（o と交互） | 89.8・74.4・95.4 | **86.5**（幅 21.0） | 1720〜2844 | 111〜165 |
+
+古い 3 回のいちばん遅い回（110.4）が、新しい 3 回のいちばん速い回（95.4）より速い。**揺れではなく、本当に約 24 % 下がっている**。
+
+### 二分（`main` の first-parent のマージ）
+
+| コミット | 回 | 捌く速さ（/分） | prepare 1 回 p50（ms） |
+|---|---|---|---|
+| b1f78730（§9、自動マージ待ちを先に） | 1 | 113.3 | 1456 |
+| d20e480f（§10、確かめ直しの段） | 6 | 128.9・114.5・132.2(g)・126.3(r)・105.1・88.1(p)、平均 115.9 | 1337〜1844 |
+| **3edd3faf**（§11、組み立てと着地の重なり） | 6 | 97.1・92.4・112.2(g)・83.6(r)・79.8・86.6(p)、平均 92.0 | 1544〜2283 |
+| 4582741b（§12 の前半） | 1 | 98.8（作成の 503 `FG-DOC-0009` 23 本で NOT OK、参考） | 3693 |
+
+(g) は git の起動を数えた回、(r) は 3edd3faf を先に測った回、(p) は `pg_stat_activity` を 1 秒ごとに取った回。
+d20e480f と 3edd3faf は 6 組すべてで d20e480f が速い（差 +31.8・+22.1・+20.0・+42.7・+25.3・+1.5、平均 +23.9/分。符号検定で両側 p ≈ 0.03）。順を逆にした組でも同じ。
+**下がりは 3edd3faf で起きている**。b1f78730・d20e480f は古いのと同じか速い（§10 の 95.5 は揺れだった）。4582741b・2d26d173 で目立つ追加の下がりは見えない（新しいの 86.5 は 3edd3faf の 92.0 と揺れの範囲）。
+
+### 仕組み（わかったことと、わからないこと）
+
+3edd3faf の中で深さ 1 で変わる道は、コードを読む限り無い。`poll_front` / `overlaps` は `speculation_depth <= 1` で DB にも git にも触れずに抜け、`build` は `build_train` + 同じ段の poll で前と同じ順。worker（prepare）のコードには触れていない。測っても同じだった:
+- 仕事の量は同じ: serve の event の数、worker のジョブの数（`jobs.succeeded` 1311〜1393）、バッチ 10 個の大きさの並び。
+- git の起動の数も同じ（d20e480f / 3edd3faf で serve 7555 / 7389 回、worker 9385 / 9751 回、内訳もほぼ同じ）。
+- 終わった後のリポジトリも同じ（ref 601 本、objects・packs も同じ、`for-each-ref` ×20 が 919 / 924 ms）。
+- serve と worker の CPU 秒、`pg_active` の平均も同じ。
+
+それでも、**同じ仕事の 1 回ずつが、最初から serve と worker の両方で遅い**。prepare 1 回は 1.34〜1.41 → 1.79〜2.19 s（最初の 50 本でもう遅い）。大きさ 32 の組み立ては 8〜12 → 12〜17 s、着地は 4〜5 → 6〜7 s。
+そのため prepare の終わりが 80〜99 → 92〜135 s に延び、§11・§12 の「捌く速さは prepare で決まる」と合う。
+`pg_stat_activity` を取った組では、Lock 待ちのサンプルが 3 → 14（`projects ... FOR KEY SHARE` と project の読みの tuple / transactionid）と増えた。ただしこの組は差が +1.5/分しかなく、決め手ではない。
+頼まれた候補は、どれも深さ 1 の下がりの説明にならない。armed の段・300 s の aging（d20e480f）は速いほうに入っている。重なりがキューのリースを長く持つ件は、深さ 1 では重なりが走らない。
+
+**次の手**（直していない）:
+- `main` に 3edd3faf を戻したブランチ（revert）を作り、`main` と交互に 3 組測って、3edd3faf の中身が原因かを決める。
+- 原因なら、3edd3faf の差分を分けて測る: `create_batch` の `FOR UPDATE` で `paused` を読むことと landed の親を読むこと、`move_train_ref` の読み直し、`train_moved_on`、`poll_front` を通すこと。その間、`pg_locks` の待ち（どのロックを誰が持つか）を取る。
+- 以後の負荷試験は 1 回ずつで比べない。前の版と交互に 3 組以上測る。この機械の 1 回ずつの揺れは ±15/分ある（d20e480f の 6 回で 88〜132）。
+
+片づけ: serve と worker は記録した PID だけを止めた（落ちた最初の試みの 2 つも PID で止めた）。detached の worktree 6 つ（`D:/APP/GitStation-wt-ab-{old,new,b1f78730,d20e480f,3edd3faf,4582741b}`）、`D:/APP/gs-target-ab`、`D:/APP/gs-ab-env` は消した。
+前回の DB `forge_mload7` と今回の DB は DROP し、最後の `forge_ab_p3ed`（3edd3faf）だけを開発のクラスターに残している。結果（JSON・JSONL・設定・serve と worker のログ・`pg_stat_activity` の記録）はリポジトリに入れていない。作業のスクラッチ `ab-results` / `ab-env` にだけ置いてある。
+Docker Desktop が測定の前に何度か `timed out dialing Hyper-V socket` を返したので、DB を作る手順には 5 回まで再試行を入れた（測定の途中では起きていない。全 20 回の `run-all` の rc は 0。4582741b の 1 回だけ 4）。
