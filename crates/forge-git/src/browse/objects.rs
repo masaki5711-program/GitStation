@@ -55,6 +55,35 @@ const MAX_WALK_TREES: usize = 128;
 /// whole-tree listing at most; more is listed by `ls-tree`).
 const MAX_WALKED_BYTES: usize = MAX_CACHED_FULL_TREE_BYTES;
 
+/// How long a repository whose tree was too large to walk is listed by
+/// `ls-tree` at once (no walk tried; review MEDIUM: a large repository
+/// would otherwise read up to [`MAX_WALK_TREES`] trees on every listing).
+const WALK_REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The most repositories [`WalkRefused`] remembers (past it, it starts
+/// over: a walk is tried again once).
+const MAX_WALK_REFUSED: usize = 1024;
+
+/// The repositories whose tree was too large to walk, and since when.
+#[derive(Debug, Default)]
+pub(super) struct WalkRefused(Mutex<HashMap<RepoId, tokio::time::Instant>>);
+
+impl WalkRefused {
+    fn refused(&self, repo: RepoId) -> bool {
+        let seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.get(&repo)
+            .is_some_and(|at| at.elapsed() < WALK_REFUSED_FOR)
+    }
+
+    fn refuse(&self, repo: RepoId) {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.len() >= MAX_WALK_REFUSED {
+            seen.clear();
+        }
+        seen.insert(repo, tokio::time::Instant::now());
+    }
+}
+
 /// The most blobs, and bytes, [`Browser::fast_blobs`] reads in one call
 /// (more are read by one `cat-file --batch`).
 const MAX_FAST_BLOBS: usize = 512;
@@ -634,7 +663,8 @@ impl Browser {
     /// from the mode, the blob sizes from one `info` (`%7s`), `-` for a
     /// submodule; trees themselves are not printed (no `-t`). `None`: fall
     /// back to `ls-tree` — no process, more than [`MAX_WALK_TREES`] trees
-    /// or [`MAX_WALKED_BYTES`] of output, a tree it cannot parse, a blob
+    /// or [`MAX_WALKED_BYTES`] of output (then the repository is not
+    /// walked again for [`WALK_REFUSED_FOR`]), a tree it cannot parse, a blob
     /// `info` does not find as a blob (git would print `BAD`), the
     /// deadline.
     pub(super) async fn fast_full_tree(
@@ -645,6 +675,9 @@ impl Browser {
         deadline: Deadline,
     ) -> Option<Vec<u8>> {
         self.batch.as_ref()?;
+        if self.walk_refused.refused(repo) {
+            return None;
+        }
         let root = self.fast_root_tree(repo, dir, commit, deadline).await?;
         // (mode, path, id) of every printed entry, in git's order.
         let mut printed: Vec<(u32, Vec<u8>, String)> = Vec::new();
@@ -669,6 +702,7 @@ impl Browser {
             if kind == EntryKind::Tree {
                 trees += 1;
                 if trees > MAX_WALK_TREES {
+                    self.walk_refused.refuse(repo);
                     return None;
                 }
                 let sub = self.fast_raw_tree(repo, dir, &oid, deadline).await?;
@@ -678,6 +712,7 @@ impl Browser {
             // `<mode> <type> <id> <size>` TAB `<path>` NUL, the size padded to 7.
             bytes = bytes.saturating_add(path.len() + oid.len() + 24);
             if bytes > MAX_WALKED_BYTES {
+                self.walk_refused.refuse(repo);
                 return None;
             }
             printed.push((mode, path, oid));

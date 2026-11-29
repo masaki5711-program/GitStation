@@ -415,6 +415,12 @@ async fn a_whole_tree_walked_through_the_long_lived_process_is_the_ls_tree_listi
     assert_eq!(spawned, 1, "ls-tree");
     assert_eq!(deepest.blobs.len(), 1);
     assert!(deepest.blobs[0].path.ends_with("/d/leaf"));
+    // Review MEDIUM: that repository is not walked again for a while (a
+    // small commit of it too goes to `ls-tree` at once).
+    assert!(fresh
+        .fast_full_tree(f.id, &dir, &c, Deadline::new(Duration::from_secs(20)))
+        .await
+        .is_none());
 }
 
 /// ADR-0037 Amendment 2026-11-30 j: listed blobs are read through the

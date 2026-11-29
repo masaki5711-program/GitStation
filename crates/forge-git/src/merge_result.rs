@@ -166,14 +166,17 @@ impl Git {
                 .set_merge_result_ref(storage, id, iid, to, timeout)
                 .await;
         };
+        // One budget for the swap and what follows it (review LOW).
+        let deadline = tokio::time::Instant::now() + timeout;
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         match self.update_refs(storage, id, &[change], timeout).await {
             Ok(_) => Ok(done),
             Err(e) if e.code() == ErrorCode::GitProcessFailed => {
-                self.set_merge_result_ref(storage, id, iid, to, timeout)
+                self.set_merge_result_ref(storage, id, iid, to, left())
                     .await
             }
             Err(e) => {
-                let now = self.read_ref(storage, id, &name, timeout).await?;
+                let now = self.read_ref(storage, id, &name, left()).await?;
                 if now.as_ref() == to {
                     return Ok(MergeRefChange::Unchanged);
                 }
