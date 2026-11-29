@@ -59,7 +59,8 @@ scenario_argv() {
   case $1 in
     a) argv=(a --n 200 --burst 50 --gap 30 --tag "$TAG") ;;
     # all 200 MRs at once, auto-merge alone drains them (plan 18: the drain rate)
-    a-burst) argv=(a-burst --n 200 --tag "$TAG") ;;
+    # GS_LT_BURST_N: the burst size (default 200; merge-load.mjs checks it)
+    a-burst) argv=(a-burst --n "${GS_LT_BURST_N:-200}" --tag "$TAG") ;;
     # 20 pairs that break a reference together + 20 plain revisions, at once
     # (plan 18 S1: no first-parent commit of main with a broken reference)
     a-xref) argv=(a-xref --n 20 --tag "$TAG") ;;
