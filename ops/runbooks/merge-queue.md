@@ -207,6 +207,24 @@ M4 C8（ADR-0030）のマージキュー（`forge serve` のタスク `merge_que
 起動のログ `forge.serve.merge_queue_started` に `doc_batch_max` と `ci_batch_max`。同じ手番での着地そのものに切り替えは無い
 （パイプラインが無いときの判定を次の手番まで待たせても、答えは同じで遅いだけ）。
 
+## 列車を貯める窓（ADR-0037 追記 2026-11-29 f。`merge_queue.doc_train_window_ms`、既定 2000）
+
+文書のキュー（`.forge-ci.yml` が無い）は、worker が前の文書のバッチを組み立てた・着地させたすぐ後（窓の中）なら、列に並ぶ
+エントリーが文書のバッチの上限（`doc_batch_max`、二分の後はその上限）より少ない間は次のバッチを組み立てない。手番は `gathering`
+（git も書き込みも無い。エントリーは順のまま `queued`）で、キューは窓の終わりに来る（投入の起こしは今まで通り。そのたびに
+`gathering` を答えるだけ）。着地の数が減り、自動マージが待つ MR の mergeability が着地のたびに古くなるのを減らす（handoff §16・§17）。
+
+- **待たない**: 上限の数がもう並んでいる、そのキューで worker がまだ何も組み立てていない（最初のバッチ、再起動、別の worker が
+  引き継いだ）、CI のキュー、窓 `0`。
+- **遅れの上限**: 1 件の待ちは窓 1 つ分まで（窓は組み立てか着地でだけ始まり直す。`gathering` では始まり直さない）。
+- **見る**: debug の `forge.merge_queue.train_gathering`（`queued`、`batch_bound`、`window_left_ms`、`depth`）。起動のログ
+  `forge.serve.merge_queue_started` に `doc_train_window_ms`。列が窓より長く `queued` のままなら、窓ではなく別の止まり方
+  （一時停止、自動マージの緊急停止、`FG-DB-*`）を疑う。
+
+| キー | 既定 | 範囲 | 戻し方 |
+|---|---|---|---|
+| `merge_queue.doc_train_window_ms`（`FORGE_MERGE_QUEUE_DOC_TRAIN_WINDOW_MS`） | 2000 | 0〜30000 | `0` で窓なし（1 件でも並べばすぐ組み立てる、前の動き） |
+
 ## 投機の列車（計画 18 S9。`merge_queue.speculation_depth`、既定 1）
 
 既定の 1 では、キューの生きたバッチは今までどおり 1 つ（ADR-0030）。2 以上（最大 8）にすると、前の列車（深さ 1 = 先頭）が

@@ -8,6 +8,7 @@ use forge_core::ObjectId;
 use forge_db::review::{self, StoredMergeRequest};
 use forge_db::Db;
 use forge_errors::{ErrorCode, ForgeError};
+use forge_git::batched::PathPair;
 use forge_git::mergeability::{MergeTree, MergeTreeLimits};
 use forge_git::review_inputs::{ChangedPaths, CodeownersFile};
 
@@ -306,6 +307,274 @@ impl ReviewGit {
             parsed,
             git_error,
             transient,
+        }
+    }
+}
+
+/// Plan 18 S10 leftover (ADR-0037 Amendment 2026-11-29 e): the git reads
+/// of many merge requests on one target tip — a merge-queue build's
+/// members on its base — with one git process per kind instead of one per
+/// member: the stored merge results' paths and the trial merges' paths in
+/// one `diff-tree --stdin`, the trial merges in one `merge-tree --stdin`,
+/// the ranges from the build's one walk of the train (`graph`, walked from
+/// `tip`), CODEOWNERS once. Each answer is the one [`ReviewGit::reads`]
+/// gives the same member: whatever a batch cannot answer (a git without
+/// `--stdin`, a failed batch, a range outside the walk, a CODEOWNERS read
+/// that failed) is read for that member as [`ReviewGit::reads`] reads it,
+/// with its own [`Budget`] until `deadline`.
+impl ReviewGit {
+    pub(crate) async fn reads_many(
+        &self,
+        db: &Db,
+        asker: Asker<'_>,
+        members: &[(&StoredMergeRequest, &ObjectId)],
+        tip: &ObjectId,
+        graph: Option<&forge_git::batched::CommitGraph>,
+        deadline: Instant,
+    ) -> Vec<Result<GitReads, ForgeError>> {
+        let timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .min(super::READ_TIMEOUT);
+        let graph = graph.filter(|g| g.base() == tip);
+        let mut out: Vec<Option<Result<GitReads, ForgeError>>> = Vec::new();
+        let mut stored: Vec<Option<ObjectId>> = Vec::with_capacity(members.len());
+        for (mr, head) in members {
+            match review::merge_result_of_read(db, mr.id, head, tip).await {
+                Ok(s) => {
+                    stored.push(s);
+                    out.push(None);
+                }
+                Err(e) => {
+                    stored.push(None);
+                    out.push(Some(Err(e)));
+                }
+            }
+        }
+        if timeout.is_zero() {
+            return self
+                .reads_alone(db, asker, members, tip, out, deadline)
+                .await;
+        }
+        // The trial merges of the members without a stored result.
+        let trial: Vec<usize> = (0..members.len())
+            .filter(|&i| out[i].is_none() && stored[i].is_none())
+            .collect();
+        let pairs: Vec<(ObjectId, ObjectId)> = trial
+            .iter()
+            .map(|&i| (tip.clone(), members[i].1.clone())) // clone: the batch owns its pairs
+            .collect();
+        let limits = MergeTreeLimits {
+            timeout,
+            ..MergeTreeLimits::default()
+        };
+        let merged = match self
+            .git
+            .merge_trees_batch(&self.storage, asker.repo, &pairs, limits)
+            .await
+        {
+            Ok(merged) => merged,
+            Err(e) => {
+                batch_unread(asker, "merge_trees", &e);
+                None
+            }
+        };
+        let Some(merged) = merged else {
+            return self
+                .reads_alone(db, asker, members, tip, out, deadline)
+                .await;
+        };
+        let mut changed: Vec<Option<ChangedPathsFact>> = vec![None; members.len()];
+        let mut trees: Vec<(usize, ObjectId)> = Vec::new();
+        for (&i, result) in trial.iter().zip(merged) {
+            match result {
+                MergeTree::Clean { tree } => trees.push((i, tree)),
+                MergeTree::Conflicted { .. } => changed[i] = Some(ChangedPathsFact::Conflict),
+            }
+        }
+        let mut asked: Vec<(usize, PathPair)> = Vec::new();
+        for (i, result) in stored.iter().enumerate() {
+            if let (None, Some(result)) = (&out[i], result) {
+                asked.push((
+                    i,
+                    PathPair::Commits {
+                        old: tip.clone(),    // clone: the pair owns its ids
+                        new: result.clone(), // clone: as above
+                    },
+                ));
+            }
+        }
+        if !trees.is_empty() {
+            let tip_tree = match self
+                .git
+                .trees_of(
+                    &self.storage,
+                    asker.repo,
+                    std::slice::from_ref(tip),
+                    timeout,
+                )
+                .await
+            {
+                Ok(mut t) => t.pop(),
+                Err(e) => {
+                    batch_unread(asker, "trees_of", &e);
+                    return self
+                        .reads_alone(db, asker, members, tip, out, deadline)
+                        .await;
+                }
+            };
+            let Some(tip_tree) = tip_tree else {
+                return self
+                    .reads_alone(db, asker, members, tip, out, deadline)
+                    .await;
+            };
+            for (i, tree) in trees {
+                asked.push((
+                    i,
+                    PathPair::Trees {
+                        old: tip_tree.clone(), // clone: as above
+                        new: tree,
+                    },
+                ));
+            }
+        }
+        let pairs: Vec<PathPair> = asked.iter().map(|(_, p)| p.clone()).collect(); // clone: the call's input
+        match self
+            .git
+            .changed_paths_batch(
+                &self.storage,
+                asker.repo,
+                &pairs,
+                MAX_CHANGED_PATHS,
+                timeout,
+            )
+            .await
+        {
+            Ok(paths) => {
+                for ((i, _), paths) in asked.iter().zip(paths) {
+                    if let Some((mr, _)) = members.get(*i) {
+                        changed[*i] = Some(paths_fact(asker, mr, paths));
+                    }
+                }
+            }
+            Err(e) => {
+                batch_unread(asker, "changed_paths", &e);
+                return self
+                    .reads_alone(db, asker, members, tip, out, deadline)
+                    .await;
+            }
+        }
+        let codeowners = self
+            .codeowners_read(asker, tip, &mut Budget::until(deadline, 1))
+            .await;
+        let shared = codeowners.settled();
+        for (i, (mr, head)) in members.iter().enumerate() {
+            if out[i].is_some() {
+                continue;
+            }
+            let mut budget = Budget::until(deadline, super::JOB_CALLS);
+            let Some(changed) = changed[i].take() else {
+                out[i] = Some(self.reads(db, asker, mr, head, tip, &mut budget).await);
+                continue;
+            };
+            let walked = graph.and_then(|g| g.range(head, tip, committers::MAX_RANGE_COMMITS));
+            let range = match walked {
+                Some(Some(range)) => RangeRead::Commits(range.commits),
+                Some(None) => RangeRead::Unknown("range_too_long"),
+                None => self.range(asker, mr, head, tip, &mut budget).await,
+            };
+            let codeowners = if shared {
+                codeowners.share()
+            } else {
+                self.codeowners_read(asker, tip, &mut budget).await
+            };
+            out[i] = Some(Ok(GitReads {
+                head: (*head).clone(), // clone: the reads name their shas
+                tip: tip.clone(),      // clone: as above
+                changed,
+                range,
+                codeowners,
+            }));
+        }
+        settle_all(out)
+    }
+
+    /// [`ReviewGit::reads`] for every member not answered yet.
+    async fn reads_alone(
+        &self,
+        db: &Db,
+        asker: Asker<'_>,
+        members: &[(&StoredMergeRequest, &ObjectId)],
+        tip: &ObjectId,
+        mut out: Vec<Option<Result<GitReads, ForgeError>>>,
+        deadline: Instant,
+    ) -> Vec<Result<GitReads, ForgeError>> {
+        for (i, (mr, head)) in members.iter().enumerate() {
+            if out[i].is_none() {
+                let mut budget = Budget::until(deadline, super::JOB_CALLS);
+                out[i] = Some(self.reads(db, asker, mr, head, tip, &mut budget).await);
+            }
+        }
+        settle_all(out)
+    }
+}
+
+/// Every member's answer (each slot is filled before this is called; an
+/// empty one would be a bug, answered as an internal error, never as a
+/// fact).
+fn settle_all(out: Vec<Option<Result<GitReads, ForgeError>>>) -> Vec<Result<GitReads, ForgeError>> {
+    out.into_iter()
+        .map(|r| {
+            r.unwrap_or_else(|| {
+                Err(ForgeError::new(ErrorCode::Internal)
+                    .with_context("reason", "approval_batch_slot_empty"))
+            })
+        })
+        .collect()
+}
+
+/// A batched read that did not answer (each member is read alone).
+fn batch_unread(asker: Asker<'_>, what: &'static str, e: &ForgeError) {
+    tracing::info!(
+        target: "forge_review",
+        event = "forge.review.approval_batch_unread",
+        error_code = e.code().id(),
+        request_id = %asker.request_id,
+        project_id = asker.project.get(),
+        what,
+        error = %e,
+        "a batched approval read did not answer; each merge request is read alone"
+    );
+}
+
+impl CodeownersRead {
+    /// git's own answer (absent, or read and parsed or not): the same for
+    /// every member on the tip. Out of budget or a git failure is not.
+    fn settled(&self) -> bool {
+        match self {
+            Self::Absent => true,
+            Self::Unread {
+                git_error,
+                transient,
+                ..
+            } => git_error.is_none() && !transient,
+        }
+    }
+
+    /// The same answer for another member ([`Self::settled`] reads only).
+    fn share(&self) -> Self {
+        match self {
+            Self::Absent => Self::Absent,
+            Self::Unread {
+                path,
+                parsed,
+                transient,
+                ..
+            } => Self::Unread {
+                path,
+                parsed: parsed.clone(), // clone: each member owns its file
+                git_error: None,
+                transient: *transient,
+            },
         }
     }
 }

@@ -108,6 +108,7 @@ use forge_db::review::merge_queue::{
 };
 use forge_db::review::merges::{self, MergeLock, QueueStep, StoredMerge};
 use forge_errors::{ErrorCode, ForgeError};
+use forge_git::batched::{CommitGraph, PathPair};
 use forge_git::commit::NewCommit;
 use forge_git::mergeability::{MergeTree, MergeTreeLimits};
 use forge_git::review_inputs::ChangedPaths;
@@ -134,6 +135,27 @@ const RETRY: Duration = Duration::from_secs(10);
 /// keeps for their landing (a queue has at most `speculation_depth` live
 /// batches; more than this many queues landing at once read again).
 const READ_AHEAD_BATCHES: usize = 64;
+
+/// Plan 18 S10 leftover: the most commits of one walk of a train above its
+/// base (its members' commits and its own; a document batch of 32 has
+/// about 64). A longer walk is not kept: each record and range is asked of
+/// git alone, as before.
+const TRAIN_WALK_CAP: usize = 4096;
+
+/// ADR-0037 Amendment 2026-11-29 f: how long past its window a queue's
+/// last document build is remembered (its landing, even a slow one, still
+/// restarts the window).
+const WINDOW_KEPT: Duration = Duration::from_secs(300);
+
+/// What a batch's build read for its landing (plan 18 S10).
+#[derive(Debug, Default)]
+struct ReadAhead {
+    /// Entry → its approval git reads at its head into the batch's base.
+    approvals: HashMap<i64, GitReads>,
+    /// The train walked above its base once (S10 leftover): each record's
+    /// commit list and each merge commit's range, answered by sha.
+    walked: Option<Arc<CommitGraph>>,
+}
 
 /// The bounds of the queue's worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +191,13 @@ pub struct QueueLimits {
     /// The most live batches of one queue (plan 18 S9,
     /// `merge_queue.speculation_depth`; 1: ADR-0030's one live batch).
     pub speculation_depth: usize,
+    /// The train accumulation window of a document queue (ADR-0037
+    /// Amendment 2026-11-29 f, `merge_queue.doc_train_window_ms`): within
+    /// this long after this worker last built or landed a batch of the
+    /// queue, a document batch is not built while fewer entries are queued
+    /// than its bound (the step is `gathering`; the queue is due again when
+    /// the window ends). Zero: built at once, as before.
+    pub doc_train_window: Duration,
 }
 
 impl Default for QueueLimits {
@@ -183,6 +212,7 @@ impl Default for QueueLimits {
             doc_batch_max: DEFAULT_DOC_BATCH,
             ci_batch_max: DEFAULT_CI_BATCH,
             speculation_depth: DEFAULT_SPECULATION,
+            doc_train_window: Duration::ZERO,
         }
     }
 }
@@ -250,7 +280,9 @@ pub struct TickReport {
     pub queue_id: i64,
     /// `idle`, `paused`, `built`, `waiting`, `landed`, `bisected`,
     /// `removed`, `abandoned`, `reaped`, `raced`, `recovered`, `retry`
-    /// (a landing to recover whose merge lock another worker holds).
+    /// (a landing to recover whose merge lock another worker holds),
+    /// `gathering` (a document batch waits in its accumulation window,
+    /// [`QueueLimits::doc_train_window`]).
     pub outcome: &'static str,
     pub batch_id: Option<i64>,
 }
@@ -273,7 +305,13 @@ pub struct MergeQueue {
     /// (batch → entry → reads at the member's head into the batch's base),
     /// read at the build so the landing needs no git for them. This
     /// worker's own: a landing that finds none reads them under the lock.
-    ahead: Arc<Mutex<BTreeMap<i64, HashMap<i64, GitReads>>>>,
+    ahead: Arc<Mutex<BTreeMap<i64, ReadAhead>>>,
+    /// ADR-0037 Amendment 2026-11-29 f: document queue → when this worker
+    /// last built or landed one of its batches (its accumulation window's
+    /// start; a CI queue has none).
+    /// This worker's own and a hint only: another worker's queue, or a
+    /// restart, builds at once.
+    trains_at: Arc<Mutex<HashMap<i64, Instant>>>,
     /// Tests only: stop a landing right after the target moved, as a
     /// worker that died there would (the recovery's test).
     crash_after_cas: bool,
@@ -329,6 +367,7 @@ impl MergeQueue {
             train_lint: None,
             failures: Arc::new(Mutex::new(HashMap::new())),
             ahead: Arc::new(Mutex::new(BTreeMap::new())),
+            trains_at: Arc::new(Mutex::new(HashMap::new())),
             crash_after_cas: false,
             after_fence: None,
         }
@@ -382,7 +421,7 @@ impl MergeQueue {
     /// Plan 18 S10: keep `reads` for `batch`'s landing (the oldest batches
     /// beyond [`READ_AHEAD_BATCHES`] are forgotten: a batch that ended
     /// without landing never takes its reads).
-    fn keep_read_ahead(&self, batch: i64, reads: HashMap<i64, GitReads>) {
+    fn keep_read_ahead(&self, batch: i64, reads: ReadAhead) {
         let mut map = match self.ahead.lock() {
             Ok(map) => map,
             Err(poisoned) => poisoned.into_inner(),
@@ -394,12 +433,54 @@ impl MergeQueue {
     }
 
     /// The reads kept for `batch` (empty: none).
-    fn take_read_ahead(&self, batch: i64) -> HashMap<i64, GitReads> {
+    fn take_read_ahead(&self, batch: i64) -> ReadAhead {
         let mut map = match self.ahead.lock() {
             Ok(map) => map,
             Err(poisoned) => poisoned.into_inner(),
         };
         map.remove(&batch).unwrap_or_default()
+    }
+
+    /// ADR-0037 Amendment 2026-11-29 f: this worker built a document batch
+    /// of `queue` now (`opens`) or landed one of its batches: the queue's
+    /// accumulation window starts again. A landing only restarts a window a
+    /// document build opened (a CI queue never has one).
+    fn window_from_now(&self, queue: i64, opens: bool) {
+        let window = self.limits.doc_train_window;
+        if window.is_zero() {
+            return;
+        }
+        let mut map = match self.trains_at.lock() {
+            Ok(map) => map,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match map.get_mut(&queue) {
+            Some(at) => *at = Instant::now(),
+            None if opens => {
+                map.insert(queue, Instant::now());
+            }
+            None => {}
+        }
+        // Forget the queues long past their window (a worker serves many);
+        // a build's own landing comes well within this.
+        let keep = window.saturating_add(WINDOW_KEPT);
+        map.retain(|_, at| at.elapsed() < keep);
+    }
+
+    /// What is left of `queue`'s accumulation window (`None`: no window —
+    /// it is off, it ended, or this worker built or landed nothing of the
+    /// queue lately).
+    fn window_left(&self, queue: i64) -> Option<Duration> {
+        let window = self.limits.doc_train_window;
+        if window.is_zero() {
+            return None;
+        }
+        let map = match self.trains_at.lock() {
+            Ok(map) => map,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let left = window.checked_sub(map.get(&queue)?.elapsed())?;
+        (!left.is_zero()).then_some(left)
     }
 
     /// Tests only: every landing stops right after its compare-and-swap
@@ -450,6 +531,10 @@ impl MergeQueue {
             Ok(report) if report.outcome == "waiting" => self.limits.poll,
             Ok(report) if matches!(report.outcome, "paused" | "idle") => self.limits.idle,
             Ok(report) if report.outcome == "retry" => self.limits.poll.min(RETRY),
+            // Due again when the window ends (an enqueue wakes it before).
+            Ok(report) if report.outcome == "gathering" => {
+                self.window_left(claimed.queue.id).unwrap_or(Duration::ZERO)
+            }
             Ok(_) => Duration::ZERO,
             Err(_) => self.limits.poll.min(RETRY),
         };
@@ -565,8 +650,8 @@ impl MergeQueue {
         }
         let built = self.build(claimed, Some(deepest)).await?;
         Ok(match (built.outcome, dropped) {
-            ("idle", Some((o, id))) => Some(report(o, Some(id))),
-            ("idle", None) => None,
+            ("idle" | "gathering", Some((o, id))) => Some(report(o, Some(id))),
+            ("idle" | "gathering", None) => None,
             _ => Some(built),
         })
     }
@@ -753,6 +838,32 @@ impl MergeQueue {
         let Some(first) = queued.first() else {
             return Ok(report("idle", None).into());
         };
+        // ADR-0037 Amendment 2026-11-29 f: right after this worker built or
+        // landed a document batch of the queue (only those open a window),
+        // the next one waits for more entries — fewer landings, fewer stale
+        // mergeability answers behind them — unless a whole document batch
+        // is already queued. Asked before any git or write: the entries stay
+        // queued, in order, and the step costs one read of them.
+        let doc_bound = batch_bound(
+            queue.batch_limit,
+            true,
+            self.limits.doc_batch_max,
+            self.limits.ci_batch_max,
+        );
+        if queued.len() < doc_bound {
+            if let Some(left) = self.window_left(queue.id) {
+                tracing::debug!(
+                    target: "forge_review",
+                    event = "forge.merge_queue.train_gathering",
+                    queue_id = queue.id,
+                    queued = queued.len(),
+                    batch_bound = doc_bound,
+                    window_left_ms = millis(left),
+                    depth = on.map_or(1, |b| b.depth + 1),
+                );
+                return Ok(report("gathering", None).into());
+            }
+        }
         let Some(repo) = self.repo_of(first).await? else {
             return Ok(report("idle", None).into());
         };
@@ -786,6 +897,11 @@ impl MergeQueue {
             self.limits.doc_batch_max,
             self.limits.ci_batch_max,
         );
+        // Plan 18 S10 leftover: the isolation diffs of the first entries in
+        // one git (each entry not answered there is read alone below).
+        // Boxed: the build's future stays small (the queue's tick runs on a
+        // test thread's stack in debug builds).
+        let isolation_paths = Box::pin(self.isolation_paths(repo, &base, &queued, limit)).await;
         let mut members: Vec<(StoredEntry, ObjectId, Option<Isolation>)> = Vec::new();
         let mut prev = base.clone(); // clone: the train grows from the base
         let mut removed = false;
@@ -855,7 +971,9 @@ impl MergeQueue {
                     }
                 }
             }
-            let isolate = self.isolation(entry, repo, &base).await?;
+            let isolate = self
+                .isolation(entry, repo, &base, isolation_paths.get(&entry.id))
+                .await?;
             if isolate.is_some() && !members.is_empty() {
                 break;
             }
@@ -938,8 +1056,12 @@ impl MergeQueue {
         let Some(batch) = db::create_batch(&self.merger.db, &new).await? else {
             return Ok(report("raced", None).into());
         };
-        let entries: Vec<&StoredEntry> = members.iter().map(|(e, _, _)| e).collect();
-        self.read_ahead(batch, repo, &base, &entries, &read_on, &request_id)
+        if !definition {
+            self.window_from_now(queue.id, true);
+        }
+        let stepped: Vec<(&StoredEntry, &ObjectId)> =
+            members.iter().map(|(e, commit, _)| (e, commit)).collect();
+        Box::pin(self.read_ahead(batch, repo, (&base, &prev), &stepped, &read_on, &request_id))
             .await;
         let ids: Vec<String> = members.iter().map(|(e, _, _)| e.id.to_string()).collect();
         tracing::info!(
@@ -1032,12 +1154,19 @@ impl MergeQueue {
     /// settled reads are kept (a timeout or a failed git is read again
     /// under the lock); a database failure is logged and nothing is kept
     /// for that member. The landing uses them only for the same shas.
+    ///
+    /// S10 leftover (ADR-0037 Amendment 2026-11-29 e): the train is walked
+    /// once above its base (`rev-list --parents <train> <squash heads>
+    /// ^<base>`): the approval ranges come from that walk, and the walk is
+    /// kept for the landing's records (each step's commit list, each merge
+    /// commit's range). The members' paths, trial merges and CODEOWNERS
+    /// are read once for all ([`crate::approvals::ReviewGit::reads_many`]).
     async fn read_ahead(
         &self,
         batch: i64,
         repo: RepoId,
-        base: &ObjectId,
-        members: &[&StoredEntry],
+        (base, train): (&ObjectId, &ObjectId),
+        members: &[(&StoredEntry, &ObjectId)],
         mrs: &HashMap<i64, forge_db::review::StoredMergeRequest>,
         request_id: &RequestId,
     ) {
@@ -1046,42 +1175,177 @@ impl MergeQueue {
             self.merger.storage.clone(), // clone: the root path
         );
         let deadline = Instant::now() + crate::approvals::REQUEST_BUDGET.0;
-        let mut kept = HashMap::with_capacity(members.len());
-        for entry in members {
-            let Some(mr) = mrs.get(&entry.id) else {
-                continue;
-            };
+        let mut tips = vec![train.clone()]; // clone: the walk owns its tips
+        tips.extend(
+            members
+                .iter()
+                .filter(|(e, _)| e.method == MergeMethod::Squash)
+                .map(|(e, _)| e.head_sha.clone()), // clone: as above
+        );
+        let walked = match self
+            .merger
+            .git
+            .commit_graph(
+                &self.merger.storage,
+                repo,
+                &tips,
+                base,
+                TRAIN_WALK_CAP,
+                self.merger.timeouts.read,
+            )
+            .await
+        {
+            Ok(walked) => walked,
+            Err(e) => {
+                // Each range and record is asked of git alone.
+                tracing::info!(
+                    target: "forge_review",
+                    event = "forge.merge_queue.train_walk_unread",
+                    error_code = e.code().id(),
+                    request_id = %request_id,
+                    queue_batch_id = batch,
+                    train_sha = train.as_str(),
+                    error = %e,
+                    "the train could not be walked once; its ranges and records are read one by one"
+                );
+                None
+            }
+        };
+        let asked: Vec<(&StoredEntry, &forge_db::review::StoredMergeRequest)> = members
+            .iter()
+            .filter_map(|(entry, _)| mrs.get(&entry.id).map(|mr| (*entry, mr)))
+            .collect();
+        let mut kept = HashMap::with_capacity(asked.len());
+        if let Some((first, _)) = asked.first() {
             let asker = crate::approvals::Asker {
                 request_id,
-                project: entry.project_id,
+                project: first.project_id,
                 repo,
             };
-            let mut budget = crate::approvals::Budget::until(deadline, crate::approvals::JOB_CALLS);
-            match review_git
-                .reads(
+            let pairs: Vec<(&forge_db::review::StoredMergeRequest, &ObjectId)> =
+                asked.iter().map(|(e, mr)| (*mr, &e.head_sha)).collect();
+            let reads = review_git
+                .reads_many(
                     &self.merger.db,
                     asker,
-                    mr,
-                    &entry.head_sha,
+                    &pairs,
                     base,
-                    &mut budget,
+                    walked.as_ref(),
+                    deadline,
                 )
-                .await
-            {
-                Ok(reads) if reads.settled() => {
-                    kept.insert(entry.id, reads);
+                .await;
+            for ((entry, _), read) in asked.iter().zip(reads) {
+                match read {
+                    Ok(reads) if reads.settled() => {
+                        kept.insert(entry.id, reads);
+                    }
+                    // Logged where git failed (`warn_unread`); read again.
+                    Ok(_) => {}
+                    Err(e) => telemetry::log_failure(
+                        &e.with_context("operation", "merge_queue_read_ahead")
+                            .with_context("queue_batch_id", batch)
+                            .with_context("entry_id", entry.id),
+                        request_id,
+                    ),
                 }
-                // Logged where git failed (`warn_unread`); read again.
-                Ok(_) => {}
-                Err(e) => telemetry::log_failure(
-                    &e.with_context("operation", "merge_queue_read_ahead")
-                        .with_context("queue_batch_id", batch)
-                        .with_context("entry_id", entry.id),
-                    request_id,
-                ),
             }
         }
-        self.keep_read_ahead(batch, kept);
+        self.keep_read_ahead(
+            batch,
+            ReadAhead {
+                approvals: kept,
+                walked: walked.map(Arc::new),
+            },
+        );
+    }
+
+    /// S10 leftover: the diffs [`Self::isolation`] reads — each entry's
+    /// head against its merge base with `base` — of the first `limit`
+    /// entries that are not fast-forwards, in one `diff-tree --stdin`.
+    /// An entry without an answer here (no merge base, a failed read, or
+    /// a failed batch: logged) is read alone by [`Self::isolation`],
+    /// which then also answers its errors.
+    async fn isolation_paths(
+        &self,
+        repo: RepoId,
+        base: &ObjectId,
+        queued: &[StoredEntry],
+        limit: usize,
+    ) -> HashMap<i64, ChangedPaths> {
+        let git = &self.merger.git;
+        let read = self.merger.timeouts.read;
+        let asked: Vec<&StoredEntry> = queued
+            .iter()
+            .filter(|e| e.method != MergeMethod::FastForward)
+            .take(limit)
+            .collect();
+        // The merge bases the prepare did not ask on this base (the target
+        // moved since), from one walk where it decides them.
+        let heads: Vec<ObjectId> = asked.iter().map(|e| e.head_sha.clone()).collect(); // clone: the walk owns its tips
+        if let Err(e) = git
+            .prime_merge_bases(
+                &self.merger.storage,
+                repo,
+                base,
+                &heads,
+                TRAIN_WALK_CAP,
+                read,
+            )
+            .await
+        {
+            tracing::info!(
+                target: "forge_review",
+                event = "forge.merge_queue.merge_bases_unwalked",
+                error_code = e.code().id(),
+                repo_id = repo.get(),
+                base_sha = base.as_str(),
+                error = %e,
+                "the merge bases could not be walked at once; each is asked of git"
+            );
+        }
+        let mut ids = Vec::new();
+        let mut pairs = Vec::new();
+        for entry in asked {
+            // Asked again (and answered) by `isolation` when this fails.
+            if let Ok(Some(merge_base)) = git
+                .merge_base(&self.merger.storage, repo, base, &entry.head_sha, read)
+                .await
+            {
+                ids.push(entry.id);
+                pairs.push(PathPair::Commits {
+                    old: merge_base,
+                    new: entry.head_sha.clone(), // clone: the pair owns its ids
+                });
+            }
+        }
+        // One pair costs one git either way.
+        if pairs.len() < 2 {
+            return HashMap::new();
+        }
+        match git
+            .changed_paths_batch(
+                &self.merger.storage,
+                repo,
+                &pairs,
+                self.limits.max_paths,
+                read,
+            )
+            .await
+        {
+            Ok(paths) => ids.into_iter().zip(paths).collect(),
+            Err(e) => {
+                tracing::info!(
+                    target: "forge_review",
+                    event = "forge.merge_queue.isolation_batch_unread",
+                    error_code = e.code().id(),
+                    repo_id = repo.get(),
+                    base_sha = base.as_str(),
+                    error = %e,
+                    "the isolation diffs could not be read at once; each entry is read alone"
+                );
+                HashMap::new()
+            }
+        }
     }
 
     /// Whether the train's commit has a root entry `.forge-ci.yml` (any
@@ -1134,6 +1398,7 @@ impl MergeQueue {
         entry: &StoredEntry,
         repo: RepoId,
         base: &ObjectId,
+        read: Option<&ChangedPaths>,
     ) -> Result<Option<Isolation>, ForgeError> {
         if entry.method == MergeMethod::FastForward {
             return Ok(Some(Isolation::FastForward));
@@ -1150,24 +1415,29 @@ impl MergeQueue {
         }) {
             return Ok(Some(Isolation::RiskStop));
         }
-        let git = &self.merger.git;
-        let read = self.merger.timeouts.read;
-        let merge_base = git
-            .merge_base(&self.merger.storage, repo, base, &entry.head_sha, read)
-            .await?;
-        let Some(merge_base) = merge_base else {
-            return Ok(Some(Isolation::Migration));
+        let paths = match read {
+            // S10 leftover: the same diff, read with the other entries'.
+            Some(paths) => paths.clone(), // clone: the batch's answer stays for others
+            None => {
+                let git = &self.merger.git;
+                let read = self.merger.timeouts.read;
+                let merge_base = git
+                    .merge_base(&self.merger.storage, repo, base, &entry.head_sha, read)
+                    .await?;
+                let Some(merge_base) = merge_base else {
+                    return Ok(Some(Isolation::Migration));
+                };
+                git.changed_paths(
+                    &self.merger.storage,
+                    repo,
+                    &merge_base,
+                    &entry.head_sha,
+                    self.limits.max_paths,
+                    read,
+                )
+                .await?
+            }
         };
-        let paths = git
-            .changed_paths(
-                &self.merger.storage,
-                repo,
-                &merge_base,
-                &entry.head_sha,
-                self.limits.max_paths,
-                read,
-            )
-            .await?;
         Ok(match paths {
             ChangedPaths::Complete(paths) => paths
                 .iter()
@@ -2093,6 +2363,9 @@ impl MergeQueue {
             .land_locked(&mut lock, claimed, batch, testing, repo, run, clock)
             .await;
         lock.release().await;
+        if matches!(landed, Ok("landed")) {
+            self.window_from_now(claimed.queue.id, false);
+        }
         landed
     }
 
@@ -2165,8 +2438,16 @@ impl MergeQueue {
                 .with_context("chained", prev.as_str().to_owned())
                 .with_context("train_sha", batch.train_sha.as_str().to_owned()));
         }
+        let ahead = self.take_read_ahead(batch.id);
         let decided = match self
-            .decide_all(lock, &ctx, &steps, (batch, target), repo, run)
+            .decide_all(
+                lock,
+                &ctx,
+                &steps,
+                (batch, target),
+                repo,
+                (run, ahead.approvals),
+            )
             .await
         {
             Ok(decided) => decided,
@@ -2293,7 +2574,8 @@ impl MergeQueue {
                 .with_context("reason", "test_crash_after_cas")
                 .with_context("queue_batch_id", batch.id));
         }
-        self.record_all(lock, batch, &decided, repo, clock).await?;
+        Box::pin(self.record_all(lock, batch, &decided, repo, clock, ahead.walked.as_deref()))
+            .await?;
         Ok("landed")
     }
 
@@ -2312,9 +2594,8 @@ impl MergeQueue {
         steps: &[(StoredEntry, QueueStep)],
         (batch, queue_target): (&StoredBatch, &RefName),
         repo: RepoId,
-        run: Option<CheckRun>,
+        (run, mut read_ahead): (Option<CheckRun>, HashMap<i64, GitReads>),
     ) -> Result<Vec<(StoredEntry, StoredMerge, Subject)>, (Option<usize>, ForgeError)> {
-        let mut read_ahead = self.take_read_ahead(batch.id);
         let mut mrs = Vec::with_capacity(steps.len());
         for (i, (entry, _)) in steps.iter().enumerate() {
             let target = forge_db::review::refresh_target(&self.merger.db, entry.merge_request)
@@ -2561,6 +2842,7 @@ impl MergeQueue {
         decided: &[(StoredEntry, StoredMerge, Subject)],
         repo: RepoId,
         clock: LandClock,
+        walked: Option<&CommitGraph>,
     ) -> Result<(), ForgeError> {
         let landed = match decided.first() {
             Some((_, attempt, _)) => {
@@ -2588,7 +2870,7 @@ impl MergeQueue {
         let ctx = ChangeContext::new(Actor::System, batch.request_id.clone()); // clone: the context owns it
         let reports = self
             .merger
-            .record_many(lock, &merges, &ctx, landed.as_ref())
+            .record_many(lock, &merges, &ctx, landed.as_ref(), walked)
             .await;
         let mut failed: Option<ForgeError> = None;
         for ((entry, attempt, _), report) in decided.iter().zip(reports) {
@@ -2805,7 +3087,10 @@ impl MergeQueue {
             }
             decided.push((entry.clone(), attempt, subject)); // clone: the record needs it
         }
-        self.record_all(lock, batch, &decided, repo, clock).await?;
+        // A recovery reads every record of git (its build's walk may be
+        // another worker's, or gone with a restart).
+        self.record_all(lock, batch, &decided, repo, clock, None)
+            .await?;
         Ok("recovered")
     }
 }

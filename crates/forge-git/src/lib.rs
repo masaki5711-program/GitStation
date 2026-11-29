@@ -45,10 +45,14 @@
 //!   S8): one shared `for-each-ref` for any number of merge request
 //!   creates, "exists" from the snapshot and "missing" only from git
 //!   ([`browse::Browser::require_branch`]). Names only, never a commit id.
+//! - [`batched`] asks one question of many pairs in one git process
+//!   (`diff-tree --stdin`, `merge-tree --stdin`, one `rev-list --parents`
+//!   walk; plan 18 S10 leftover): the merge queue's build and landing.
 
 // M4 C14: the git side of the deterministic autofix.
 pub mod autofix;
 mod batch;
+pub mod batched;
 pub mod browse;
 mod command;
 pub mod commit;

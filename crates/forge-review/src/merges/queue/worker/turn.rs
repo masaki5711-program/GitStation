@@ -151,7 +151,10 @@ impl QueueTurn {
     fn found_by_the_safety_net(&self, report: &TickReport, ready_for: Duration) {
         let safety = self.queue.limits.idle;
         // Nothing to announce: the queue only wanted its periodic look.
-        let nothing = matches!(report.outcome, "idle" | "paused" | "waiting" | "retry");
+        let nothing = matches!(
+            report.outcome,
+            "idle" | "paused" | "waiting" | "retry" | "gathering"
+        );
         if nothing || ready_for < safety || !self.live() {
             return;
         }

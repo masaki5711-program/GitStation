@@ -26,6 +26,9 @@ mod queue_speculation;
 mod queue_overlap;
 // Plan 18 S10 (ADR-0037 (d) 5): the landing without a process per member.
 mod queue_batched;
+// ADR-0037 Amendment 2026-11-29 f: a document queue's train accumulation
+// window.
+mod queue_window;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
