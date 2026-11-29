@@ -575,8 +575,7 @@ impl GitCommand {
         if self.supervise_tree {
             crate::process_tree::configure(&mut cmd);
         }
-        // Off this task's thread (`process::spawn_off_thread`).
-        let mut child = crate::process::spawn_off_thread(cmd).await.map_err(|e| {
+        let mut child = cmd.spawn().map_err(|e| {
             self.fail(ErrorCode::GitUnavailable)
                 .with_context("reason", "spawn_failed")
                 .with_context("git_bin", config.bin.display())

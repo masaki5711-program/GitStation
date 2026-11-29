@@ -1,9 +1,8 @@
 //! The `merge_request.prepare` job handler (plan 18 S6, ADR-0037 (f);
 //! `forge_db::review::prepare`): one claim per merge request version
-//! instead of four. It runs the steps of the jobs it replaces (step 1
-//! first, then step 2 beside steps 3–4: **Overlap** below) — each through
-//! the same function those jobs call, so it writes the same rows, check
-//! runs and logs:
+//! instead of four. It runs, in order, the steps of the jobs it replaces —
+//! each through the same function those jobs call, so it writes the same
+//! rows, check runs and logs:
 //!
 //! 1. **refresh** — [`forge_review::refresh_prepared`]: the version, its
 //!    hidden refs, its bases, the mergeability request (whose job waits
@@ -42,25 +41,6 @@
 //! how long it took and how many git processes it started
 //! (`*_git_spawns`; each step runs in a `forge.review.prepare_step` span).
 //!
-//! **Overlap** (ADR-0037 Amendment 2026-11-29 g, merge load test §18): after
-//! step 1, step 2 and steps 3–4 (in that order between themselves) run at
-//! the same time on the job's task, and the job waits for both: a slot is
-//! free after `refresh + max(mergeability, checks)` instead of the sum.
-//! They share nothing but the snapshot of step 1: step 2 writes the merge
-//! result and its ref under the refs lock; steps 3–4 read the head from the
-//! database and write check runs on the head (as the separate jobs before
-//! S6 could already run at the same time: their ordering keys differ by
-//! kind). Neither is cancelled by the other's failure, so the failure rules
-//! above are unchanged. Connections: step 2 holds the refs lock's
-//! connection plus at most one short statement, steps 3–4 one short
-//! statement at a time — a peak of 3 per run (was 2), of which still ONE is
-//! held (idle in its transaction). The `review.worker_*` half-pool bound
-//! caps the held ones at half the write pool, so a holder always gets its
-//! short connections (no starvation; a short statement never waits for a
-//! second connection); the cost is less headroom under a burst (database
-//! review 2026-11-29). `mergeability_ms` and `checks_ms` overlap;
-//! `duration_ms` is the run.
-//!
 //! **Refs** (ADR-0037 Amendment 2026-11-29 d): step 1 reads the source and
 //! target branches and the merge request's hidden refs in ONE
 //! `for-each-ref` under the refs lock, before it writes; steps 2–4 get the
@@ -69,7 +49,6 @@
 //! ref under its own lock).
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -166,27 +145,6 @@ async fn step_of<F: Future>(step: &'static str, work: F) -> (F::Output, u64) {
     })
     .instrument(span)
     .await
-}
-
-/// `work` with how long it took (ms), measured from its first poll.
-async fn timed<F: Future>(work: F) -> (F::Output, u64) {
-    // tokio's clock: the same as the system's outside tests.
-    let started = tokio::time::Instant::now();
-    let out = work.await;
-    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    (out, ms)
-}
-
-/// One side of [`both`]: a step's output with its git spawns, and its time
-/// (ms).
-type Side<'a, T> = Pin<Box<dyn Future<Output = ((T, u64), u64)> + Send + 'a>>;
-
-/// Run `a` and `b` at the same time on this task and wait for both
-/// (ADR-0037 Amendment 2026-11-29 g): neither is cancelled when the other
-/// ends or fails first. Each keeps its own `counting_spawns` scope and
-/// span (task-locals are set per poll of each future).
-async fn both<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
-    tokio::join!(a, b)
 }
 
 /// Log a failed step its own job now retries.
@@ -416,48 +374,6 @@ impl Inner {
         Ok((risk, spec))
     }
 
-    /// Step 2 as a boxed side of [`both`], built here (not in the poll of
-    /// [`Self::run`]): in a debug build the futures' temporaries would sit
-    /// in that frame and overflow the Windows test stack (mistake-memory
-    /// 0xc00000fd: Box::pin the large future).
-    #[inline(never)]
-    fn mergeability_side<'a>(
-        &'a self,
-        report: &'a RefreshReport,
-        mr: forge_core::MergeRequestId,
-        request_id: &'a RequestId,
-    ) -> Side<'a, Step> {
-        Box::pin(timed(step_of(
-            "mergeability",
-            self.mergeability(report, mr, request_id),
-        )))
-    }
-
-    /// Steps 3 and 4 as the other boxed side of [`both`] (as
-    /// [`Self::mergeability_side`]). A version this job added is evaluated;
-    /// any other outcome on an open merge request (the head was recorded
-    /// already — a later attempt, a reopen, a head pushed back) evaluates
-    /// only what the head still lacks (S6 review). ADR-0037 Amendment
-    /// 2026-11-29 d: the branches the refresh step read once (before this
-    /// job wrote anything) answer the target tip of steps 2 to 4; the
-    /// hidden refs are read again where written.
-    #[inline(never)]
-    fn checks_side<'a>(
-        &'a self,
-        report: &'a RefreshReport,
-        mr: forge_core::MergeRequestId,
-        request_id: &'a RequestId,
-    ) -> Side<'a, Result<(Step, Step), ForgeError>> {
-        let known = report.snapshot.as_ref();
-        Box::pin(timed(step_of("checks", async move {
-            match report.outcome {
-                "added" => self.checks((mr, known), false, request_id).await,
-                "already_head" | "restored" => self.checks((mr, known), true, request_id).await,
-                _ => Ok((Step::Skipped, Step::Skipped)),
-            }
-        })))
-    }
-
     /// One run (module docs). `Err`: the job's failure (step 1, or the
     /// read of the head before steps 3 and 4).
     async fn run(&self, job: &ClaimedJob) -> Result<(), JobFailure> {
@@ -480,16 +396,26 @@ impl Inner {
         .await;
         let report = report.map_err(|e| failed(e.with_context("step", "refresh")))?;
         let refresh_ms = millis(started);
-        // ADR-0037 Amendment 2026-11-29 g: step 2 and steps 3–4 run at the
-        // same time (module docs, **Overlap**). Both always run to their
-        // end; neither result is read by the other.
-        let (
-            ((mergeability, mergeability_spawns), mergeability_ms),
-            ((checked, checks_spawns), checks_ms),
-        ) = both(
-            self.mergeability_side(&report, mr, &request_id),
-            self.checks_side(&report, mr, &request_id),
-        )
+        let step = Instant::now();
+        let (mergeability, mergeability_spawns) =
+            step_of("mergeability", self.mergeability(&report, mr, &request_id)).await;
+        let mergeability_ms = millis(step);
+        let step = Instant::now();
+        // A version this job added is evaluated; any other outcome on an
+        // open merge request (the head was recorded already — a later
+        // attempt, a reopen, a head pushed back) evaluates only what the
+        // head still lacks (S6 review).
+        // ADR-0037 Amendment 2026-11-29 d: the branches the refresh step
+        // read once (before this job wrote anything) answer the target tip
+        // of steps 2 to 4; the hidden refs are read again where written.
+        let known = report.snapshot.as_ref();
+        let (checked, checks_spawns) = step_of("checks", async {
+            match report.outcome {
+                "added" => self.checks((mr, known), false, &request_id).await,
+                "already_head" | "restored" => self.checks((mr, known), true, &request_id).await,
+                _ => Ok((Step::Skipped, Step::Skipped)),
+            }
+        })
         .await;
         let (risk, spec) = checked.map_err(|e| failed(e.with_context("step", "checks")))?;
         tracing::info!(
@@ -506,7 +432,7 @@ impl Inner {
             spec = spec.as_str(),
             refresh_ms,
             mergeability_ms,
-            checks_ms,
+            checks_ms = millis(step),
             refresh_git_spawns = refresh_spawns,
             mergeability_git_spawns = mergeability_spawns,
             checks_git_spawns = checks_spawns,
