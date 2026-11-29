@@ -124,10 +124,17 @@ impl Budget {
 }
 
 /// Where the evaluation's git reads run (`forge serve`'s git and storage).
+///
+/// ADR-0037 Amendment 2026-11-30 i: a clone shares the kept answers of
+/// [`ReviewGit::reads`] (`load.rs`, `KeptReads`): git's settled answers
+/// about (head, target tip) and the tip's CODEOWNERS, keyed by those
+/// object ids — an answer about objects never changes, so one is never
+/// stale; a miss reads git as before.
 #[derive(Clone)]
 pub struct ReviewGit {
     git: Git,
     storage: StorageRoot,
+    kept: std::sync::Arc<std::sync::Mutex<load::KeptReads>>,
 }
 
 impl std::fmt::Debug for ReviewGit {
@@ -138,7 +145,11 @@ impl std::fmt::Debug for ReviewGit {
 
 impl ReviewGit {
     pub fn new(git: Git, storage: StorageRoot) -> Self {
-        Self { git, storage }
+        Self {
+            git,
+            storage,
+            kept: std::sync::Arc::default(),
+        }
     }
 
     /// Whether `ancestor` is an ancestor of (or equal to) `descendant`
