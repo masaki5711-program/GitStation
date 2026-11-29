@@ -1615,3 +1615,75 @@ forge-git `refs::tests::a_ref_snapshot_answers_its_patterns_like_the_single_read
 conflict_scan（別のジョブ）の target の読みと、確かめ直しの mergeability ジョブの `for-each-ref` は対象外（ジョブをまたぐと ref は
 動くので、同じスナップショットは使えない）。`diff-tree` は prepare の中では risk の 1 回だけで、ほかの `diff-tree`（MR あたり 7〜10 回）は
 conflict_scan・spec_drift・確かめ直しのもの（今回は変えていない）。効き目（捌く速さ）は handoff §15 で A/B を取った。
+
+## 追記（2026-11-29 e、計画 18 S10 の残り）— キューの組み立てと着地の git の起動を、まとめた呼び出しで減らす
+
+上の Decision の文は変えない。新しいエラーコード・設定キー・マイグレーションは無い。**マージの結果・衝突の断り・ref の
+compare-and-swap（1 つの `update-ref` で全部か無しか）・1 版の決まり・列車の doc-lint は変えていない**（同じ関数を同じ順に通る）。
+
+**数えたもの**（forge-review `tests/queue_batched`、文書 8 本のバッチを 1 回の手番で組み立てて着地、`forge.git.spawn` を段ごとに数えた）:
+
+| 段 | 前 | 後 |
+|---|---|---|
+| 組み立て（prepare の merge 結果が今の土台のもの） | 53 = 6N + 5（MR ごとに merge-tree・commit-tree・`diff-tree` 2・`rev-list`・`ls-tree`） | **25 = 2N + 9** |
+| 組み立て（target が prepare の後に動いた。負荷試験の多くの MR） | 8N + 5 前後（+ `merge-base`・試しの `merge-tree` + `diff-tree`） | **28 = 2N + 12** |
+| 着地（マージのロックの下） | 28 = 3N + 4（MR ごとに `cat-file`・`rev-list` 2） | **4**（N に依らない） |
+
+N = 32 に直すと、組み立て 197〜261 → 73〜76、ロックの下 100 → 4。
+
+### 作ったもの
+
+1. forge-git `batched`（新しいモジュール。1 回の git で同じ種類の問いを多く聞く）:
+   - `changed_paths_batch`: `diff-tree --stdin --always --no-renames -r -z --raw`。コミットの組は行 `<new> <old>`（答えは
+     `<new>\0` で始まる）、木の組は行 `<old> <new>`（答えは `<old> <new>\n` で始まる）。`--raw` なので 1 件は必ず 2 レコード
+     （`:` で始まる欄、パス）で、答えはパスの名前に関係なく区切れる。組ごとの判定（バイトの上限・`max_paths`・UTF-8）は
+     `changed_paths` と同じ関数の順。
+   - `merge_trees_batch`: `merge-tree --write-tree --stdin --name-only --no-messages -z`（git 2.40）。入力を全部書いてから読む
+     （git 2.40〜2.45 は 1 件ごとに flush しない: ソースで確かめた）。2.38 / 2.39 は使い方のエラー 129 で、ハンドルが覚え、以後は
+     起動せず `None`（呼び出し側が 1 件ずつ聞く）。
+   - `trees_of`（`cat-file --batch-check` の `<commit>^{tree}`）、`commit_graph`（`rev-list --parents -n <cap+1> <tips> ^<base>`
+     を 1 回）と `CommitGraph`（範囲 `range`、push と同じ記録の一覧 `new_commits`、tip の merge base `merge_base_of_tip`）、
+     `prime_merge_bases`（歩きで一意に決まる merge base だけを merge base の索引に入れる）。
+   - **読みは厳しく**: 頼んだ答えのとおりでない出力（飛ばされた・そのまま返された行、無いオブジェクト、上限を超えた出力、0 以外の終了）は
+     呼び出し全体の `FG-GIT-0003 reason=unexpected_output`（または git の失敗）で、呼び出し側は **今までの 1 件ずつの呼び出し**に戻る。
+     オブジェクトの id は検証した id だけが stdin か `--end-of-options` の後に渡る。
+2. 組み立て（forge-review `merges/queue/worker.rs`）:
+   - **isolation**: 先頭から `limit` 件（早送りでないもの）の merge base を 1 回の歩きで決め（prepare の後に target が動いたとき）、
+     merge base から head への差分を `diff-tree --stdin` 1 回で読む。答えの無いエントリーは今まで通り 1 件ずつ読み、その失敗はそこで返る。
+   - **承認の先読み**（`ReviewGit::reads_many`）: 保存した merge 結果の差分と試しのマージの差分を `diff-tree --stdin` 1 回、試しのマージを
+     `merge-tree --stdin` 1 回、土台の木を 1 回、CODEOWNERS を土台ごとに 1 回（git の失敗・予算切れは共有せず、MR ごとに読み直す）、
+     範囲を列車の歩き 1 回から。答えられないものは、その MR だけ `ReviewGit::reads` で今まで通り読む。
+   - **列車の歩き**: `rev-list --parents <train> <squash の head> ^<base>` を 1 回。承認の範囲（各 head − 土台）と、着地の記録
+     （各段の一覧 = `rev-list <train_i> ^<train_{i-1}>`、merge commit の範囲 = `rev-list <head_i> ^<train_{i-1}>`）をここから答える。
+     歩きは worker のメモリに先読みと一緒に置く（S10 と同じ。最大 64 バッチ）。上限は 4096 コミット（超えれば置かない）。
+3. 着地（forge-review `merges/execute.rs`・`attribution.rs`）: `record_many` に歩きを渡し、`push_record`・`merge_commit_pushers` は
+   sha が歩きの中にあるときだけそこから答える（無ければ今まで通り git）。回復（`recover`）は歩きを使わない。
+4. 試験: forge-git `batched::tests`（9 本: 1 件ずつの呼び出しと同じ答え、無いオブジェクト・無関係な歴史でまとめて失敗、
+   `--stdin` の無い git は 1 回だけ聞いて覚える（偽の git）、merge base は決まるものだけ索引に入る（交差したマージは git に残す））、
+   forge-review `queue_batched::a_doc_batch_costs_two_git_per_member_to_build_and_none_to_land`・
+   `a_doc_batch_on_a_moved_target_merges_its_members_on_the_base_in_one_git`（上の表の数を等号で固定。各メンバーの
+   `repository.pushed` の一覧と総数が、そのメンバーだけの `rev-list <new> ^<old>` と同じ順・同じ数）、
+   `a_batched_landing_writes_the_same_audit_rows_and_events_as_per_member` のロックの下の上限を `4 + 3N` → **4**。
+
+### 決めたこと（利用者の常設の指示「推奨で進めて」による）
+
+- **列車の段（merge-tree → commit-tree）は 1 件ずつのまま**。次の段は前の段のコミットを親にするので、入力を先に全部は書けない。
+  対話的に `merge-tree --stdin` を回すには git が 1 件ごとに flush する必要があり、それは 2.45 より後の git だけ（2.40〜2.45 は
+  しない）。古い git で止まらない保証が無いので使わない。コミットをまとめて作る道（`fast-import`）も、木を根に置くのが 2.46 からで使わない。
+  組み立てに残る N に比例する起動はこの 2N だけ。
+- **最低の git は 2.38 のまま**。`merge-tree --stdin` は 2.40 からなので、使えない git では 1 件ずつに戻る（遅くなるだけ）。
+  Debian 12 の標準は 2.39 なので、その本番では試しのマージだけ 1 件ずつになる（ほかのまとめは 2.38 で使える）。
+- **記録の一覧の順**: 歩き全体の順（git の日付の順の歩き）から各段の分を取り出す。コミットの時刻が同じコミットの間では、その段だけを
+  歩いたときと順が違うことがありうる（集合と総数は同じ。20 件を超える段では残る 20 件が変わりうる）。キューの段は「merge commit +
+  その MR の head の列」で、線形な MR では順も同じ（テストで確かめた）。
+- **歩きの外の tip は決めない**（git-protocol レビューの MEDIUM）: 土台から届く head・rev-list が peel した id（tag）の merge base は
+  歩きでは決めず、git に聞く。
+
+### 既知の限界
+
+- 2N の起動（列車の段）と、固定の 9〜12 回（target の tip・train ref の読みと移動・`.forge-ci.yml` の 2 回・CODEOWNERS・歩き）は残る。
+- 歩き・先読みは worker ごと（S10 と同じ）。貸し出しが別の worker に移ると、ロックの下で今まで通り読む。
+- 記録の順の違いは上の「決めたこと」の通り。押し出した人の帰属（範囲の集合）は同じ。
+- 組み立ての新しい読み（`isolation_paths`・`read_ahead`）と記録（`record_all`）は `Box::pin` で待つ。そのままでは debug ビルドの
+  `merge_queue_git` の 14 本がテストのスレッドのスタックあふれ（`0xc00000fd`）で止まった（キューの手番の future が大きくなるため）。
+- 効き目（深さ 1 / 2 の捌く速さ）は handoff §16 で A/B を取った。

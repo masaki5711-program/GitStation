@@ -26,13 +26,15 @@ use crate::approvals::Committers;
 impl Merger {
     /// The pushers of the merged range (module docs): `Some` (possibly
     /// empty for a fast-forward), or `None` when unknown — the merge
-    /// commit then gets no row.
+    /// commit then gets no row. `walked`: the range as the merge queue's
+    /// walk of the train answered it (git is not asked again).
     pub(super) async fn merge_commit_pushers(
         &self,
         lock: &MergeLock,
         attempt: &StoredMerge,
         subject: &Subject,
         old: &ObjectId,
+        walked: Option<Option<forge_git::review_inputs::CommitRange>>,
     ) -> Option<Vec<UserId>> {
         if attempt.method == MergeMethod::FastForward {
             return Some(Vec::new());
@@ -42,18 +44,22 @@ impl Merger {
             unattributed(attempt, subject, "merge_lock_lost", None);
             return None;
         }
-        let range = match self
-            .git
-            .range_commits(
-                &self.storage,
-                subject.repo,
-                Some(old),
-                &attempt.head_sha,
-                MAX_RANGE_COMMITS,
-                listing,
-            )
-            .await
-        {
+        let asked = match walked {
+            Some(walked) => Ok(walked),
+            None => {
+                self.git
+                    .range_commits(
+                        &self.storage,
+                        subject.repo,
+                        Some(old),
+                        &attempt.head_sha,
+                        MAX_RANGE_COMMITS,
+                        listing,
+                    )
+                    .await
+            }
+        };
+        let range = match asked {
             Ok(Some(range)) => range,
             Ok(None) => {
                 unattributed(attempt, subject, "range_too_long", None);

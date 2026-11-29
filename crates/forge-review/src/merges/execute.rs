@@ -22,9 +22,12 @@ use forge_db::review::merges::{
 };
 use forge_db::review::{self, StoredMergeRequest};
 use forge_errors::{ErrorCode, ForgeError};
+use forge_git::batched::CommitGraph;
 use forge_git::commit::{CommitIdentity, NewCommit};
 use forge_git::mergeability::{MergeTree, MergeTreeLimits};
 use forge_git::{CommitQuery, RefChange};
+
+use crate::approvals::committers::MAX_RANGE_COMMITS;
 
 use super::carried::{self, Recompute};
 use super::evaluate::{blocked, evaluate_merge, MergeClearance, MergeFacts, Mergeable};
@@ -1062,7 +1065,7 @@ impl Merger {
         scopes: &[String],
         landed: Option<&LandedPaths>,
     ) -> Result<MergeReport, ForgeError> {
-        let (push, pushers) = self.record_inputs(lock, attempt, subject).await?;
+        let (push, pushers) = self.record_inputs(lock, attempt, subject, None).await?;
         let scopes = (!scopes.is_empty()).then_some(scopes);
         let ctx = requester_ctx(attempt, scopes);
         let finished =
@@ -1077,16 +1080,21 @@ impl Merger {
     /// list, the pushers of its range) come first, outside the transaction.
     /// One report per merge, in order; a failure of the transaction is
     /// every merge's `FG-REVIEW-0009 record_failed`.
+    ///
+    /// `walked` (plan 18 S10 leftover): the build's one walk of the train
+    /// above its base; the commit lists and ranges it answers are not
+    /// asked of git again (by sha: what it cannot answer is read as before).
     pub(super) async fn record_many(
         &self,
         lock: &MergeLock,
         merges: &[(&StoredMerge, &Subject)],
         batch: &ChangeContext,
         landed: Option<&LandedPaths>,
+        walked: Option<&CommitGraph>,
     ) -> Vec<Result<MergeReport, ForgeError>> {
         let mut inputs = Vec::with_capacity(merges.len());
         for (index, (attempt, subject)) in merges.iter().enumerate() {
-            match self.record_inputs(lock, attempt, subject).await {
+            match self.record_inputs(lock, attempt, subject, walked).await {
                 Ok((push, pushers)) => inputs.push((requester_ctx(attempt, None), push, pushers)),
                 Err(e) => {
                     // Nothing is recorded: the batch is left for its
@@ -1154,12 +1162,14 @@ impl Merger {
     }
 
     /// A merge record's git half (the `merge_applied` line, the target's
-    /// update as a push record, the pushers of the merged range).
+    /// update as a push record, the pushers of the merged range). `walked`
+    /// answers the commit list and the range when it holds them.
     async fn record_inputs(
         &self,
         lock: &MergeLock,
         attempt: &StoredMerge,
         subject: &Subject,
+        walked: Option<&CommitGraph>,
     ) -> Result<(PushRecord, Option<Vec<forge_core::UserId>>), ForgeError> {
         let (Some(old), Some(new)) = (&attempt.expected_old, &attempt.new_sha) else {
             return Err(not_prepared(attempt));
@@ -1178,8 +1188,14 @@ impl Merger {
             new_sha = new.as_str(),
             head_sha = attempt.head_sha.as_str(),
         );
-        let push = self.push_record(lock, attempt, subject, old, new).await;
-        let pushers = self.merge_commit_pushers(lock, attempt, subject, old).await;
+        let listed = walked.and_then(|g| g.new_commits(old, new));
+        let push = self
+            .push_record(lock, attempt, subject, (old, new), listed)
+            .await;
+        let range = walked.and_then(|g| g.range(&attempt.head_sha, old, MAX_RANGE_COMMITS));
+        let pushers = self
+            .merge_commit_pushers(lock, attempt, subject, old, range)
+            .await;
         Ok((push, pushers))
     }
 
@@ -1187,14 +1203,15 @@ impl Merger {
     /// push's; a failed listing records none and says so). The ref has moved
     /// already, so the record is never refused for the lock's hold: the
     /// listing gets what is left of it, and none at all (`partial`, warn)
-    /// when nothing is left (review round 2).
+    /// when nothing is left (review round 2). `listed`: the list as the
+    /// train's walk answered it (git is not asked again).
     async fn push_record(
         &self,
         lock: &MergeLock,
         attempt: &StoredMerge,
         subject: &Subject,
-        old: &ObjectId,
-        new: &ObjectId,
+        (old, new): (&ObjectId, &ObjectId),
+        listed: Option<forge_git::CommitList>,
     ) -> PushRecord {
         let query = CommitQuery {
             name: attempt.target_branch.clone(), // clone: the query owns its name
@@ -1202,7 +1219,9 @@ impl Merger {
             new: new.as_str().to_owned(),
         };
         let listing = self.timeouts.read.min(lock.left());
-        let listed = if listing.is_zero() {
+        let listed = if let Some(list) = listed {
+            Ok(Some(Ok(list)))
+        } else if listing.is_zero() {
             Err(ForgeError::new(ErrorCode::DbQueryFailed)
                 .with_context("reason", "merge_lock_lost")
                 .with_context("detail", "hold_exceeded"))
