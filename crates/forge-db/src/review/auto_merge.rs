@@ -725,6 +725,12 @@ pub async fn record_state(db: &Db, new: &NewState<'_>) -> Result<bool, ForgeErro
             .begin()
             .await
             .map_err(|e| query_error(QUERY, e))?;
+        // The project row first: the state row's insert takes the merge
+        // request's and then the project's `FOR KEY SHARE` through its
+        // foreign keys, the reverse of a review command's order (ADR-0030
+        // Amendment 2026-11-29). `false` (purged): the insert below fails
+        // on its foreign key, as before.
+        let _present = crate::projects::key_share_first(&mut tx, new.project, QUERY).await?;
         let changed: bool = sqlx::query_scalar(
             "WITH old AS (SELECT state, class, reason, head_sha FROM forge.auto_merge_states \
              WHERE merge_request_id = $1) \

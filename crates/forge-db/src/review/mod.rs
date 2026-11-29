@@ -499,6 +499,8 @@ mod approval_tests;
 #[cfg(test)]
 mod discussion_tests;
 #[cfg(test)]
+mod lock_order_tests;
+#[cfg(test)]
 mod merge_tests;
 #[cfg(test)]
 mod race_tests;

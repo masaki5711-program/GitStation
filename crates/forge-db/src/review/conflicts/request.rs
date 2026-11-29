@@ -85,10 +85,17 @@ pub async fn request_scan(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| query_error(QUERY, e))?;
-        let Some(project) = project else {
+        let Some(project) = project.map(ProjectId::new) else {
             return Ok(None);
         };
-        let seq = request_scan_on(&mut tx, mr, ProjectId::new(project), origin, None).await?;
+        // The project row first: the row's insert takes the merge
+        // request's and then the project's `FOR KEY SHARE` through its
+        // foreign keys, the reverse of a review command's order
+        // (ADR-0030 Amendment 2026-11-29).
+        if !crate::projects::key_share_first(&mut tx, project, QUERY).await? {
+            return Ok(None);
+        }
+        let seq = request_scan_on(&mut tx, mr, project, origin, None).await?;
         tx.commit().await.map_err(|e| query_error(QUERY, e))?;
         Ok(Some(seq))
     })
@@ -150,6 +157,21 @@ pub async fn request_scan_for_head(
             .begin()
             .await
             .map_err(|e| query_error(QUERY, e))?;
+        // The project row first, before the scan row's lock and its
+        // insert's foreign keys (as [`request_scan`]).
+        let project: Option<i64> = sqlx::query_scalar(
+            "SELECT project_id FROM forge.merge_requests WHERE id = $1 AND state = 'open'",
+        )
+        .bind(mr.get())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| query_error(QUERY, e))?;
+        let Some(project) = project.map(ProjectId::new) else {
+            return Ok(ScanAsk::NotOpen);
+        };
+        if !crate::projects::key_share_first(&mut tx, project, QUERY).await? {
+            return Ok(ScanAsk::NotOpen);
+        }
         let row: Option<(i64, bool)> = sqlx::query_as(&format!(
             "SELECT m.project_id, COALESCE(( \
                SELECT s.status = 'pending' \

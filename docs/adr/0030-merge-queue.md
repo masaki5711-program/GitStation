@@ -189,5 +189,10 @@
 - **決めたこと**: `record_scan` は最初に MR の `project_id` を読み、`projects::key_share_first` でプロジェクトの行の `FOR KEY SHARE`
   を取ってから、スキャンの行・ペアの行を取る（プロジェクト → スキャンの行 → MR（外部キー）→ ペアの行）。プロジェクトが消えていれば
   何も書かず `Superseded`。試験: `forge-db` の `review::conflicts::lock_order_tests`（直す前は上と同じ 40P01 で落ちる）。
-- **変えないこと**: エラーの契約（新しいコードなし。`FG-DB-0002` の `query=review.conflict_scan_project` が増えるだけ）と
-  `FG-REVIEW-0028` の重さ。
+- **同じ形の書き手（追記）**: forge-db を洗い、MR の行（`FOR UPDATE`、または外部キーの `FOR KEY SHARE`）をプロジェクトより先に
+  取る書き手を同じ規則で直した。`record_version`（MR `FOR UPDATE` → 版の挿入でプロジェクト）、最初の行を挿入する
+  `request_check` / `request_check_backstop` / `request_scan` / `request_scan_for_head`、`auto_merge::record_state`、
+  `doc_revisions::record_merge_request_documents`（いずれも 1 文の挿入で外部キーが MR → プロジェクトの順）。試験は `forge-db` の
+  `review::lock_order_tests`（直す前はどれも 40P01 で落ちた）。
+- **変えないこと**: エラーの契約（新しいコードなし。`FG-DB-0002` の `query=` に `review.conflict_scan_project` と
+  `review.version_project` が増えるだけ）と `FG-REVIEW-0028` の重さ。

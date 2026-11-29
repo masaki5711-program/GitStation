@@ -420,6 +420,32 @@ async fn record_version(
     const ACTION: &str = "merge_request.pushed";
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
+        // The project row first (`FOR KEY SHARE`), then the merge request:
+        // the review commands' order (project `FOR UPDATE`, then the merge
+        // request). The version's insert takes the project's `FOR KEY
+        // SHARE` through its foreign key; taken after the merge request's
+        // lock it deadlocked with a command (ADR-0030 Amendment
+        // 2026-11-29).
+        let project: Option<i64> = tx
+            .step(|c| async move {
+                sqlx::query_scalar("SELECT project_id FROM forge.merge_requests WHERE id = $1")
+                    .bind(mr.get())
+                    .fetch_optional(c)
+                    .await
+                    .map_err(|e| query_error("review.version_project", e))
+            })
+            .await?;
+        let Some(project) = project.map(ProjectId::new) else {
+            return Ok(crate::change::Settle::Discard(VersionOutcome::Gone));
+        };
+        let found = tx
+            .step(|c| async move {
+                crate::projects::key_share_first(c, project, "review.version_project").await
+            })
+            .await?;
+        if !found {
+            return Ok(crate::change::Settle::Discard(VersionOutcome::Gone));
+        }
         let row: Option<Row> = tx
             .step(|c| async move {
                 sqlx::query_as(&format!(
@@ -434,6 +460,11 @@ async fn record_version(
         let Some(current) = row.map(Row::parse).transpose()? else {
             return Ok(crate::change::Settle::Discard(VersionOutcome::Gone));
         };
+        if current.project_id != project {
+            // A merge request never changes project; were it to, the lock
+            // above is not its project's: write nothing.
+            return Ok(crate::change::Settle::Discard(VersionOutcome::Gone));
+        }
         if current.state != MergeRequestState::Open {
             return Ok(crate::change::Settle::Discard(VersionOutcome::NotOpen(
                 current.state,

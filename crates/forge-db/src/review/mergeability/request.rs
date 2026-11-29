@@ -231,10 +231,17 @@ pub async fn request_check(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| query_error(QUERY, e))?;
-        let Some(project) = project else {
+        let Some(project) = project.map(ProjectId::new) else {
             return Ok(None);
         };
-        let seq = request_check_on(&mut tx, mr, ProjectId::new(project), origin, None).await?;
+        // The project row first: the row's insert takes the merge
+        // request's and then the project's `FOR KEY SHARE` through its
+        // foreign keys, the reverse of a review command's order
+        // (ADR-0030 Amendment 2026-11-29).
+        if !crate::projects::key_share_first(&mut tx, project, QUERY).await? {
+            return Ok(None);
+        }
+        let seq = request_check_on(&mut tx, mr, project, origin, None).await?;
         tx.commit().await.map_err(|e| query_error(QUERY, e))?;
         Ok(Some(seq))
     })
@@ -281,10 +288,17 @@ pub async fn request_check_backstop(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| query_error(QUERY, e))?;
-        let Some(project) = project else {
+        let Some(project) = project.map(ProjectId::new) else {
             return Ok(None);
         };
-        let (seq, inherited) = bump_on(&mut tx, mr, ProjectId::new(project)).await?;
+        // The project row first: the row's insert takes the merge
+        // request's and then the project's `FOR KEY SHARE` through its
+        // foreign keys, the reverse of a review command's order
+        // (ADR-0030 Amendment 2026-11-29).
+        if !crate::projects::key_share_first(&mut tx, project, QUERY).await? {
+            return Ok(None);
+        }
+        let (seq, inherited) = bump_on(&mut tx, mr, project).await?;
         let asked = ask || inherited;
         let job = job_of(mr, seq, (origin, None), asked)?;
         let _enqueued = enqueue_superseding_after_on(&mut tx, &job, mr.get(), Some(delay)).await?;
