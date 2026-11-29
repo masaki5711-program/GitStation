@@ -3282,11 +3282,30 @@ async fn a_closed_merge_request_loses_its_merge_ref_and_unpinned_rows() {
     )
     .await
     .expect("close");
+    // ADR-0037 Amendment h: another run holds the refs lock — the prune
+    // passes over it without waiting and leaves everything for next time.
+    let busy = forge_db::review::lock_version_refs(&w.t.db, w.mr.id)
+        .await
+        .expect("lock");
     let report = prune().await.expect("prune");
+    assert_eq!(
+        (report.visited, report.refs_deleted, report.rows_removed),
+        (1, 0, 0),
+        "a held lock is passed over"
+    );
+    assert!(w.merge_ref().is_some(), "kept while the lock is held");
+    busy.release().await;
+    // The refs of the batch: one read and one delete, two git processes.
+    let (report, spawns) = forge_git::counting_spawns(async {
+        let report = prune().await.expect("prune");
+        (report, forge_git::scoped_git_spawns())
+    })
+    .await;
     assert_eq!(
         (report.visited, report.refs_deleted, report.rows_removed),
         (1, 1, 1)
     );
+    assert_eq!(spawns, 2, "for-each-ref and update-ref");
     assert_eq!(w.merge_ref(), None, "the merge ref is deleted");
     let rows = forge_db::review::merge_results(&w.t.db, w.mr.id)
         .await

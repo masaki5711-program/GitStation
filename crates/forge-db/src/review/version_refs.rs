@@ -180,6 +180,148 @@ impl RefsLock {
     }
 }
 
+/// The locks of several merge requests in ONE transaction (ADR-0037
+/// Amendment 2026-11-30 h: the prune of closed and merged merge requests'
+/// merge results, two git processes per batch instead of two each). Each
+/// lock is only TRIED (`pg_try_advisory_xact_lock`, the key of
+/// [`lock_version_refs`]): a merge request whose lock another run holds is
+/// left out — the next prune tries it again — so taking them never waits
+/// and never deadlocks, whatever the order. One write-pool connection for
+/// at most [`REFS_LOCK_HOLD`], as [`RefsLock`].
+pub struct RefsLocks {
+    tx: Transaction<'static, Postgres>,
+    held: Vec<MergeRequestId>,
+    taken: tokio::time::Instant,
+}
+
+impl std::fmt::Debug for RefsLocks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefsLocks")
+            .field("held", &self.held)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Try the lock of every merge request in `mrs` (see [`RefsLocks`]).
+pub async fn try_lock_version_refs(
+    db: &Db,
+    mrs: &[MergeRequestId],
+) -> Result<RefsLocks, ForgeError> {
+    const QUERY: &str = "review.version_refs_try_lock";
+    db.within(QUERY, async {
+        let mut tx = db
+            .write_pool()
+            .begin()
+            .await
+            .map_err(|e| query_error(QUERY, e))?;
+        sqlx::query(&format!(
+            "SET LOCAL idle_in_transaction_session_timeout = '{}ms'",
+            IDLE_LIMIT.as_millis()
+        ))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| query_error(QUERY, e))?;
+        let mut ids: Vec<i64> = mrs.iter().map(|m| m.get()).collect();
+        // A lock taken twice is held twice (advisory locks stack): once each.
+        ids.sort_unstable();
+        ids.dedup();
+        let held: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM unnest($1::bigint[]) AS u(id) \
+             WHERE pg_try_advisory_xact_lock(hashtextextended('merge_request_refs:' || id::text, 0)) \
+             ORDER BY id",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| query_error(QUERY, e))?;
+        Ok(RefsLocks {
+            tx,
+            held: held.into_iter().map(MergeRequestId::new).collect(),
+            taken: tokio::time::Instant::now(),
+        })
+    })
+    .await
+}
+
+impl RefsLocks {
+    /// The merge requests whose lock was taken, in id order.
+    pub fn held(&self) -> &[MergeRequestId] {
+        &self.held
+    }
+
+    /// When the hold ends ([`REFS_LOCK_HOLD`] after the locks were taken).
+    pub fn deadline(&self) -> tokio::time::Instant {
+        self.taken + REFS_LOCK_HOLD
+    }
+
+    /// Of the held merge requests, those that exist and are not open —
+    /// read on the locks' connection, so after every commit before them.
+    pub async fn not_open(&mut self) -> Result<Vec<MergeRequestId>, ForgeError> {
+        const QUERY: &str = "review.version_refs_not_open";
+        let ids: Vec<i64> = self.held.iter().map(|m| m.get()).collect();
+        let left = self
+            .deadline()
+            .saturating_duration_since(tokio::time::Instant::now());
+        let read = sqlx::query_scalar(
+            "SELECT id FROM forge.merge_requests WHERE id = ANY($1::bigint[]) \
+             AND state <> 'open' ORDER BY id",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *self.tx);
+        match tokio::time::timeout(left.min(RELEASE_TIMEOUT), read).await {
+            Ok(Ok(rows)) => Ok(rows.into_iter().map(MergeRequestId::new).collect()),
+            Ok(Err(e)) => Err(query_error(QUERY, e)),
+            Err(_) => Err(ForgeError::new(ErrorCode::DbQueryFailed)
+                .with_context("query", QUERY)
+                .with_context("reason", "refs_lock_lost")
+                .with_context("detail", "hold_exceeded")),
+        }
+    }
+
+    /// The locks still stand (as [`RefsLock::alive`]): checked right
+    /// before the refs are written. `FG-DB-0002 reason=refs_lock_lost`.
+    pub async fn alive(&mut self) -> Result<(), ForgeError> {
+        let left = self
+            .deadline()
+            .saturating_duration_since(tokio::time::Instant::now());
+        let ping = sqlx::query("SELECT 1").execute(&mut *self.tx);
+        match tokio::time::timeout(left.min(RELEASE_TIMEOUT), ping).await {
+            Ok(Ok(_)) if !left.is_zero() => Ok(()),
+            Ok(Ok(_)) | Err(_) => Err(ForgeError::new(ErrorCode::DbQueryFailed)
+                .with_context("reason", "refs_lock_lost")
+                .with_context("detail", "hold_exceeded")
+                .with_context("merge_requests", self.held.len())),
+            Ok(Err(e)) => Err(query_error("review.version_refs_try_lock", e)
+                .with_context("reason", "refs_lock_lost")
+                .with_context("merge_requests", self.held.len())),
+        }
+    }
+
+    /// Release every lock now (explicit ROLLBACK, bounded; a failure is
+    /// logged, the server ends the transaction with the connection).
+    pub async fn release(self) {
+        let held = self.held.len();
+        let failure = match tokio::time::timeout(RELEASE_TIMEOUT, self.tx.rollback()).await {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(query_error("review.version_refs_unlock", e)),
+            Err(_) => Some(
+                ForgeError::new(ErrorCode::DbQueryFailed)
+                    .with_context("query", "review.version_refs_unlock")
+                    .with_context("reason", "rollback_timeout"),
+            ),
+        };
+        if let Some(e) = failure {
+            tracing::warn!(
+                target: "forge_db",
+                error_code = e.code().id(),
+                merge_requests = held,
+                error = %e,
+                "releasing merge request refs locks failed; the connection ends them"
+            );
+        }
+    }
+}
+
 /// `mr`'s number, head and versions (`None`: the merge request is gone),
 /// read under `lock` (on its connection, so the read sees every commit
 /// before the lock was taken and is bounded by the hold).

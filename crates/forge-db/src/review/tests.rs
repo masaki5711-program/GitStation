@@ -1024,3 +1024,24 @@ async fn a_merge_request_write_without_an_audit_row_cannot_commit() {
     );
     t.drop_now().await;
 }
+
+/// ADR-0037 Amendment 2026-11-30 h: the prune's locks are only tried, on
+/// the key of `lock_version_refs` — one another run holds is left out at
+/// once (no wait), a merge request asked twice is held once, and a release
+/// lets the next try take it.
+#[tokio::test]
+async fn tried_refs_locks_leave_out_the_ones_another_run_holds() {
+    let t = FreshDb::migrated().await;
+    let (a, b) = (MergeRequestId::new(41), MergeRequestId::new(42));
+    let other = lock_version_refs(&t.db, a).await.expect("lock");
+    let started = std::time::Instant::now();
+    let locks = try_lock_version_refs(&t.db, &[b, a, b]).await.expect("try");
+    assert!(started.elapsed() < REFS_LOCK_WAIT, "never waits");
+    assert_eq!(locks.held(), [b], "a is held elsewhere; b once");
+    locks.release().await;
+    other.release().await;
+    let again = try_lock_version_refs(&t.db, &[a, b]).await.expect("try");
+    assert_eq!(again.held(), [a, b]);
+    again.release().await;
+    t.drop_now().await;
+}

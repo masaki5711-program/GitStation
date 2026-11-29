@@ -123,6 +123,57 @@ pub(crate) async fn enqueue_documents(
     enqueue_on(conn, &documents_job(request, what, origin, event_seq)?).await
 }
 
+/// The push's documents job on `conn` (the subscriber's transaction),
+/// unless one of `project`'s documents jobs is queued and has never run
+/// (ADR-0037 Amendment 2026-11-30 h): that job reads the default branch's
+/// tip when it starts, so it covers this push too. The ref moved before
+/// the event was written, and this statement's snapshot is later still: a
+/// job it sees `queued` is claimed — and reads git — after the move. A job
+/// waiting for a retry (`attempts > 0`) or not ready yet (a later
+/// `run_after`) does not count, so no backoff or delay holds a new push. `None`: coalesced (debug
+/// `forge.search.documents_coalesced` names the job that answers).
+pub(crate) async fn enqueue_push_documents(
+    conn: &mut PgConnection,
+    project: ProjectId,
+    event_seq: i64,
+    origin: RequestId,
+) -> Result<Option<Enqueued>, ForgeError> {
+    let waiting: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM forge.jobs WHERE kind = $1 AND state = 'queued' AND attempts = 0 \
+         AND run_after <= now() AND payload ->> 'project_id' = $2 LIMIT 1",
+    )
+    .bind(DOCUMENTS_JOB)
+    .bind(project.get().to_string())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| query_error("search.documents_waiting", e))?;
+    if let Some(job_id) = waiting {
+        tracing::debug!(
+            target: "forge_db",
+            event = "forge.search.documents_coalesced",
+            request_id = %origin,
+            project_id = project.get(),
+            source_seq = event_seq,
+            job_id,
+            "a queued documents job reads this push's tip; none added"
+        );
+        return Ok(None);
+    }
+    let request = DocumentsRequest {
+        project,
+        full: false,
+    };
+    enqueue_documents(
+        conn,
+        request,
+        &format!("push:{event_seq}"),
+        origin,
+        Some(event_seq),
+    )
+    .await
+    .map(Some)
+}
+
 /// Whether a `repository.pushed` payload moved a branch (`refs`, each with
 /// `ref`). A malformed payload is the caller's `invalid_event_payload`.
 pub(crate) fn moved_a_branch(event: &SourceEvent) -> Option<bool> {

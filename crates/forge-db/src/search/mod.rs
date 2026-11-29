@@ -424,17 +424,9 @@ impl SearchIndex {
                     return Ok(());
                 }
                 let origin = event.request_id().unwrap_or_else(RequestId::generate);
-                let _enqueued = documents::enqueue_documents(
-                    conn,
-                    DocumentsRequest {
-                        project,
-                        full: false,
-                    },
-                    &format!("push:{}", event.seq),
-                    origin,
-                    Some(event.seq),
-                )
-                .await?;
+                // ADR-0037 Amendment h: a queued job of the project covers it.
+                let _enqueued =
+                    documents::enqueue_push_documents(conn, project, event.seq, origin).await?;
                 Ok(())
             }
             EventType::MergeRequestOpened

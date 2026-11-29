@@ -160,6 +160,42 @@ impl Git {
         }
     }
 
+    /// Delete `refs/merge-requests/<iid>/merge` of every merge request in
+    /// `iids` (ADR-0037 Amendment 2026-11-30 h: the prune of closed and
+    /// merged ones): ONE `for-each-ref` of the names, then ONE compare-and-
+    /// swap `update-ref` transaction deleting those that exist — two git
+    /// processes however many. The numbers whose ref was deleted, in the
+    /// order given. A refused transaction (a ref moved between the read and
+    /// the delete) is the `FG-GIT-0003` of [`Self::update_refs`] and deletes
+    /// nothing: the caller deletes one by one ([`Self::set_merge_result_ref`]).
+    pub async fn delete_merge_result_refs(
+        &self,
+        storage: &StorageRoot,
+        id: RepoId,
+        iids: &[i64],
+        timeout: Duration,
+    ) -> Result<Vec<i64>, ForgeError> {
+        let names = iids
+            .iter()
+            .map(|iid| crate::hidden_refs::merge_request_merge_ref(*iid).map(|n| (*iid, n)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let wanted: Vec<RefName> = names.iter().map(|(_, n)| n.clone()).collect(); // clone: the read owns its names
+        let found = self.read_named_refs(storage, id, &wanted, timeout).await?;
+        let mut deleted = Vec::new();
+        let mut changes = Vec::new();
+        for (iid, name) in names {
+            if let Some(old) = found.get(&name) {
+                deleted.push(iid);
+                changes.push(RefChange::Delete {
+                    name,
+                    old: old.clone(), // clone: the change owns its id
+                });
+            }
+        }
+        self.update_refs(storage, id, &changes, timeout).await?;
+        Ok(deleted)
+    }
+
     /// Whether the commit `result` is in repository `id` (`cat-file -e`:
     /// exit 0 present, 1 absent; the id after `--end-of-options`). A merge
     /// result stored for a pair is checked before it is reused: once the

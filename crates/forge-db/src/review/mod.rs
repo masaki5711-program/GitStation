@@ -118,8 +118,8 @@ pub use settings::{
 };
 pub use version_bases::record_version_bases;
 pub use version_refs::{
-    lock_version_refs, purge_mr_version_refs_decided, versions_snapshot, PurgeOutcome, RefsLock,
-    VersionsSnapshot, REFS_LOCK_HOLD, REFS_LOCK_WAIT,
+    lock_version_refs, purge_mr_version_refs_decided, try_lock_version_refs, versions_snapshot,
+    PurgeOutcome, RefsLock, RefsLocks, VersionsSnapshot, REFS_LOCK_HOLD, REFS_LOCK_WAIT,
 };
 pub use versions::{
     list_versions, read_versions, record_mr_version, record_mr_version_carrying,

@@ -67,6 +67,7 @@
 //! (info, `forge.review.mergeability_paths_incomplete`) with the same
 //! effect.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use forge_core::merge_paths::{Incomplete, PathSet};
@@ -882,6 +883,10 @@ pub struct PruneReport {
     pub rows_removed: u64,
 }
 
+/// Merge requests pruned under one lock transaction with two git processes
+/// (ADR-0037 Amendment 2026-11-30 h).
+const PRUNE_CHUNK: usize = 32;
+
 /// Prune the merge results of at most `limit` merge requests that are
 /// closed or merged (review LOW, M4 C7; the worker's mergeability sweep):
 /// under each one's refs lock, while it is still not open,
@@ -890,8 +895,17 @@ pub struct PruneReport {
 /// (`forge_db::review::prune_merge_results`; a pending or running pipeline
 /// keeps its row, and its own `refs/pipelines/<id>/head` keeps the commit).
 /// A reopened merge request is skipped (its next check reuses the rows).
-/// A failure on one merge request is logged at warn with its code and the
-/// rest go on (the next run tries again); a failure to list is returned.
+///
+/// ADR-0037 Amendment 2026-11-30 h: up to [`PRUNE_CHUNK`] merge requests of
+/// one repository at a time — their locks are TRIED in one transaction
+/// (`forge_db::review::try_lock_version_refs`; one another run holds is
+/// left for the next run, debug `forge.review.merge_results_prune_busy`),
+/// and their merge refs are deleted by one read and one compare-and-swap
+/// transaction (`forge_git::Git::delete_merge_result_refs`; a refused
+/// transaction falls back to one swap each). A failure on one merge
+/// request (or on a whole batch: its lock, its read, its refs) is logged at
+/// warn with its code per merge request and the rest go on (the next run
+/// tries again); a failure to list is returned.
 pub async fn prune_merge_results(
     db: &Db,
     checker: &Mergeability,
@@ -903,64 +917,199 @@ pub async fn prune_merge_results(
         visited: candidates.len(),
         ..PruneReport::default()
     };
+    let mut by_repo: BTreeMap<RepoId, Vec<&review::PruneCandidate>> = BTreeMap::new();
     for c in &candidates {
-        match checker.prune_one(db, c).await {
-            Ok((deleted, removed)) => {
-                report.refs_deleted += usize::from(deleted);
-                report.rows_removed += removed;
-                if deleted || removed > 0 {
-                    tracing::info!(
-                        target: "forge_review",
-                        event = "forge.review.merge_results_pruned",
-                        request_id = %request_id,
-                        merge_request_id = c.merge_request.get(),
-                        iid = c.iid,
-                        ref_deleted = deleted,
-                        rows_removed = removed,
-                        "merge results of a closed or merged merge request pruned"
-                    );
-                }
-            }
-            Err(e) => tracing::warn!(
-                target: "forge_review",
-                event = "forge.review.merge_results_prune_failed",
-                request_id = %request_id,
-                error_code = e.code().id(),
-                merge_request_id = c.merge_request.get(),
-                iid = c.iid,
-                error = %e,
-                "could not prune merge results; tried again next run"
-            ),
+        by_repo.entry(c.repository).or_default().push(c);
+    }
+    for list in by_repo.values() {
+        for chunk in list.chunks(PRUNE_CHUNK) {
+            checker
+                .prune_chunk(db, chunk, request_id, &mut report)
+                .await;
         }
     }
     Ok(report)
 }
 
+/// One merge request's prune failed (tried again next run).
+fn prune_failed(request_id: &RequestId, c: &review::PruneCandidate, e: &ForgeError) {
+    tracing::warn!(
+        target: "forge_review",
+        event = "forge.review.merge_results_prune_failed",
+        request_id = %request_id,
+        error_code = e.code().id(),
+        merge_request_id = c.merge_request.get(),
+        iid = c.iid,
+        error = %e,
+        "could not prune merge results; tried again next run"
+    );
+}
+
+/// What the prune did for one merge request: (ref deleted, rows removed).
+type Pruned<'a> = (&'a review::PruneCandidate, Result<(bool, u64), ForgeError>);
+
 impl Mergeability {
-    /// One merge request of [`prune_merge_results`]: (ref deleted, rows
-    /// removed).
-    async fn prune_one(
+    /// One batch of [`prune_merge_results`] (one repository).
+    async fn prune_chunk(
         &self,
         db: &Db,
-        c: &review::PruneCandidate,
-    ) -> Result<(bool, u64), ForgeError> {
-        let mut lock = review::lock_version_refs(db, c.merge_request).await?;
-        let out = async {
-            if review::merge_request_open(db, c.merge_request).await? != Some(false) {
-                return Ok((false, 0));
+        chunk: &[&review::PruneCandidate],
+        request_id: &RequestId,
+        report: &mut PruneReport,
+    ) {
+        let mrs: Vec<forge_core::MergeRequestId> = chunk.iter().map(|c| c.merge_request).collect();
+        let mut locks = match review::try_lock_version_refs(db, &mrs).await {
+            Ok(locks) => locks,
+            Err(e) => {
+                for c in chunk {
+                    prune_failed(request_id, c, &e);
+                }
+                return;
             }
-            lock.alive().await?;
-            let change = self
-                .git
-                .set_merge_result_ref(&self.storage, c.repository, c.iid, None, left(&lock))
-                .await?;
-            let removed = review::prune_merge_results(db, c.merge_request).await?;
-            Ok((matches!(change, MergeRefChange::Deleted { .. }), removed))
+        };
+        let busy: Vec<i64> = mrs
+            .iter()
+            .filter(|m| !locks.held().contains(m))
+            .map(|m| m.get())
+            .collect();
+        if !busy.is_empty() {
+            tracing::debug!(
+                target: "forge_review",
+                event = "forge.review.merge_results_prune_busy",
+                request_id = %request_id,
+                merge_request_ids = ?busy,
+                "merge requests whose refs lock another run holds; pruned next run"
+            );
         }
-        .await;
-        lock.release().await;
-        out
+        let held: Vec<&review::PruneCandidate> = chunk
+            .iter()
+            .copied()
+            .filter(|c| locks.held().contains(&c.merge_request))
+            .collect();
+        let outcome = self.prune_locked(db, &mut locks, &held).await;
+        locks.release().await;
+        let done = match outcome {
+            Ok(done) => done,
+            Err(e) => {
+                for c in &held {
+                    prune_failed(request_id, c, &e);
+                }
+                return;
+            }
+        };
+        for (c, result) in done {
+            match result {
+                Ok((deleted, removed)) => {
+                    report.refs_deleted += usize::from(deleted);
+                    report.rows_removed += removed;
+                    if deleted || removed > 0 {
+                        tracing::info!(
+                            target: "forge_review",
+                            event = "forge.review.merge_results_pruned",
+                            request_id = %request_id,
+                            merge_request_id = c.merge_request.get(),
+                            iid = c.iid,
+                            ref_deleted = deleted,
+                            rows_removed = removed,
+                            "merge results of a closed or merged merge request pruned"
+                        );
+                    }
+                }
+                Err(e) => prune_failed(request_id, c, &e),
+            }
+        }
     }
+
+    /// Under `locks`: the not-open ones of `held`, their merge refs
+    /// deleted together, then their rows one by one. `Err`: the whole
+    /// batch (its read, its lock, its refs).
+    async fn prune_locked<'a>(
+        &self,
+        db: &Db,
+        locks: &mut review::RefsLocks,
+        held: &[&'a review::PruneCandidate],
+    ) -> Result<Vec<Pruned<'a>>, ForgeError> {
+        let Some(first) = held.first() else {
+            return Ok(Vec::new());
+        };
+        let repo = first.repository;
+        let closed = locks.not_open().await?;
+        let todo: Vec<&review::PruneCandidate> = held
+            .iter()
+            .copied()
+            .filter(|c| closed.contains(&c.merge_request))
+            .collect();
+        if todo.is_empty() {
+            return Ok(Vec::new());
+        }
+        locks.alive().await?;
+        let iids: Vec<i64> = todo.iter().map(|c| c.iid).collect();
+        // Each merge request's merge ref: deleted or not, or its own failure.
+        let mut refs: Vec<Result<bool, ForgeError>> = Vec::with_capacity(todo.len());
+        match self
+            .git
+            .delete_merge_result_refs(&self.storage, repo, &iids, left_locks(locks))
+            .await
+        {
+            Ok(deleted) => refs.extend(todo.iter().map(|c| Ok(deleted.contains(&c.iid)))),
+            // git refused the transaction (a ref moved between the read and
+            // the delete): one swap each, each merge request its own answer.
+            Err(e) if e.code() == ErrorCode::GitProcessFailed => {
+                tracing::debug!(
+                    target: "forge_review",
+                    event = "forge.review.merge_results_prune_one_by_one",
+                    error_code = e.code().id(),
+                    repo_id = repo.get(),
+                    merge_requests = todo.len(),
+                    error = %e,
+                    "the batched delete was refused; deleting the merge refs one by one"
+                );
+                for c in &todo {
+                    // A lost lock ends the batch (nothing more is written).
+                    locks.alive().await?;
+                    refs.push(
+                        self.git
+                            .set_merge_result_ref(
+                                &self.storage,
+                                repo,
+                                c.iid,
+                                None,
+                                left_locks(locks),
+                            )
+                            .await
+                            .map(|change| matches!(change, MergeRefChange::Deleted { .. })),
+                    );
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        // The rows of the merge requests whose ref is settled, still under
+        // the locks, in one statement.
+        locks.alive().await?;
+        let settled: Vec<forge_core::MergeRequestId> = todo
+            .iter()
+            .zip(&refs)
+            .filter(|(_, r)| r.is_ok())
+            .map(|(c, _)| c.merge_request)
+            .collect();
+        let removed = review::prune_merge_results(db, &settled).await?;
+        Ok(todo
+            .into_iter()
+            .zip(refs)
+            .map(|(c, r)| {
+                let rows = removed.get(&c.merge_request).copied().unwrap_or(0);
+                (c, r.map(|deleted| (deleted, rows)))
+            })
+            .collect())
+    }
+}
+
+/// What is left of the hold of `locks`, at most [`WRITE_TIMEOUT`].
+fn left_locks(locks: &review::RefsLocks) -> Duration {
+    locks
+        .deadline()
+        .saturating_duration_since(tokio::time::Instant::now())
+        .min(WRITE_TIMEOUT)
 }
 
 /// The job failed for good (`cause`: its last error): end its request as

@@ -648,3 +648,58 @@ async fn a_ref_snapshot_answers_its_patterns_like_the_single_reads() {
     assert_eq!(empty.1, 0, "no patterns: no git");
     assert_eq!(empty.0.tip(&name("refs/heads/main")), None);
 }
+
+/// ADR-0037 Amendment 2026-11-30 h: the merge refs of many merge requests
+/// are deleted with one read and one transaction (two git processes); a
+/// merge request without one is no change; no merge request starts no git.
+#[tokio::test]
+async fn merge_result_refs_are_deleted_in_one_transaction() {
+    let f = fixture().await;
+    let a = commit(&f.path, "a", None);
+    for iid in [1, 2, 4] {
+        plumb(
+            &f.path,
+            &[
+                "update-ref",
+                &format!("refs/merge-requests/{iid}/merge"),
+                a.as_str(),
+            ],
+            None,
+        );
+    }
+    plumb(
+        &f.path,
+        &["update-ref", "refs/merge-requests/1/head", a.as_str()],
+        None,
+    );
+    let (deleted, spawned) = crate::counting_spawns(async {
+        let deleted = f
+            .git
+            .delete_merge_result_refs(&f.root, f.id, &[4, 3, 1], T)
+            .await
+            .expect("delete");
+        (deleted, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(deleted, [4, 1], "in the order given; !3 had none");
+    assert_eq!(spawned, 2, "one for-each-ref, one update-ref");
+    for (r, kept) in [
+        ("refs/merge-requests/1/merge", false),
+        ("refs/merge-requests/4/merge", false),
+        ("refs/merge-requests/2/merge", true),
+        ("refs/merge-requests/1/head", true),
+    ] {
+        let at = f.git.read_ref(&f.root, f.id, &name(r), T).await;
+        assert_eq!(at.expect("read").is_some(), kept, "{r}");
+    }
+    let none = crate::counting_spawns(async {
+        let deleted = f
+            .git
+            .delete_merge_result_refs(&f.root, f.id, &[], T)
+            .await
+            .expect("delete");
+        (deleted, crate::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!((none.0.len(), none.1), (0, 0), "no merge request: no git");
+}

@@ -115,3 +115,31 @@ fn a_deleted_directory_shared_with_the_other_side_is_a_candidate() {
     // Unknown sets are always candidates.
     assert!(is_candidate((&None, &None), (&theirs, &theirs_deleted)));
 }
+
+/// ADR-0037 Amendment h: the side cache keeps at most its bound, drops
+/// the oldest read first and never replaces a kept read.
+#[test]
+fn the_side_cache_is_bounded_oldest_first() {
+    let oid = |n: usize| ObjectId::parse(&format!("{n:040x}")).expect("oid");
+    let repo = RepoId::new(1);
+    let key = |n: usize| (repo, oid(0), oid(n));
+    let read = |n: usize| (oid(n), Some(set(&["a"])), Some(set(&[])));
+    let mut cache = SideCache::default();
+    for n in 1..=SIDE_CACHE_ENTRIES {
+        cache.put(key(n), read(n));
+    }
+    cache.put(key(1), read(99));
+    assert_eq!(
+        cache.get(&key(1)).map(|r| r.0),
+        Some(oid(1)),
+        "kept as read"
+    );
+    cache.put(key(SIDE_CACHE_ENTRIES + 1), read(SIDE_CACHE_ENTRIES + 1));
+    assert_eq!(cache.reads.len(), SIDE_CACHE_ENTRIES);
+    assert!(cache.get(&key(1)).is_none(), "the oldest went first");
+    assert!(cache.get(&key(2)).is_some());
+    assert!(cache.get(&key(SIDE_CACHE_ENTRIES + 1)).is_some());
+    // Another repository or another tip is another read.
+    assert!(cache.get(&(RepoId::new(2), oid(0), oid(2))).is_none());
+    assert!(cache.get(&(repo, oid(7), oid(2))).is_none());
+}
