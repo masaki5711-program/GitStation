@@ -433,7 +433,8 @@ impl GitCommand {
         let idle = self.idle_timeout.unwrap_or(config.stream_idle_timeout);
         let mut cmd = self.build(true);
         process_tree::configure(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| {
+        // Off this task's thread (`process::spawn_off_thread`).
+        let mut child = crate::process::spawn_off_thread(cmd).await.map_err(|e| {
             self.fail(ErrorCode::GitUnavailable)
                 .with_context("reason", "spawn_failed")
                 .with_context("git_bin", config.bin.display())

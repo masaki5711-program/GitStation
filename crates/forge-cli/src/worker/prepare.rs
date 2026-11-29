@@ -51,11 +51,15 @@
 //! database and write check runs on the head (as the separate jobs before
 //! S6 could already run at the same time: their ordering keys differ by
 //! kind). Neither is cancelled by the other's failure, so the failure rules
-//! above are unchanged. Connections: step 2 holds at most the refs lock's
-//! connection plus one short statement, steps 3–4 one short statement at a
-//! time; still one held (idle-in-transaction) connection per run, as the
-//! `review.worker_*` half-pool bound assumes. `mergeability_ms` and
-//! `checks_ms` overlap; `duration_ms` is the run.
+//! above are unchanged. Connections: step 2 holds the refs lock's
+//! connection plus at most one short statement, steps 3–4 one short
+//! statement at a time — a peak of 3 per run (was 2), of which still ONE is
+//! held (idle in its transaction). The `review.worker_*` half-pool bound
+//! caps the held ones at half the write pool, so a holder always gets its
+//! short connections (no starvation; a short statement never waits for a
+//! second connection); the cost is less headroom under a burst (database
+//! review 2026-11-29). `mergeability_ms` and `checks_ms` overlap;
+//! `duration_ms` is the run.
 //!
 //! **Refs** (ADR-0037 Amendment 2026-11-29 d): step 1 reads the source and
 //! target branches and the merge request's hidden refs in ONE
