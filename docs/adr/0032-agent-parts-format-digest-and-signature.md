@@ -673,7 +673,7 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
    普通の claim が部品のディレクトリを持っていても同じく断る。
 4. **データ**（追記のマイグレーション `20270118100000`）: `ci_pipelines.source` に `hook_test`（`ref` は部品のリポジトリの既定の枝、
    保護なし、MR なし、`copy_mark = undecided`: ログはエージェントに閉じる）。表 `forge.agent_hook_tests`（derived: project・slug・sha・
-   pipeline・依頼した人・request_id）は (project, slug, sha) で 1 つ。Runner の claim は slug をここから読む（`hook_test_part`）。
+   definition_hash・pipeline・依頼した人・request_id）は (project, slug, sha, definition_hash) で 1 つ。Runner の claim は slug をここから読む（`hook_test_part`）。
    `hook_test` のパイプラインは「そのコミットの最新のパイプライン」（FG-AGENT-0004）にも `ci/pipeline` のチェックにも数えない。
    プロジェクトの purge が行を消す。
 5. **流れ**（公開のルートは同じ。新しいルート・Action は無い: 試験を始めるのは `AgentPartPublish` の判定を通った公開だけ）:
@@ -681,8 +681,7 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
    ジョブ・`agent_hook_tests` の行・監査の行 `agent_part.hook_test_started`（資源は部品のプロジェクト）を 1 つのトランザクションで書き、
    **FG-AGENT-0017** PartHookTestNotPassed（409、info）`reason=started`（`pipeline_id`）で断る。`pending`・`running` は `running`、
    `failed`・`canceled` は `failed`（`job_error_code`、時間切れは FG-CI-0010）、`agent.hook_test_image` が無ければ `not_configured`。
-   成功だけが通る（閉じる側）。同時の公開は一意の索引で 1 つの試験に落ちる（負けた側は巻き戻して読み直す）。失敗した試験は作り直さない:
-   Runner の都合の失敗は `gstn ci retry <pipeline_id>`、部品の誤りは直して新しいコミット・tag で公開する。
+   成功だけが通る（閉じる側）。同時の公開は一意の索引で 1 つの試験に落ちる（負けた側は巻き戻して読み直す）。
 6. テスト: `hook_test_job_has_no_network`・`author_cannot_override_hook_job`（forge-runner）、`publish_refused_without_hook_test`・
    `author_cannot_override_hook_job`・`publish_refused_when_hook_test_failed_or_not_configured`・`publish_succeeds_after_hook_test_pass`
    （forge-marketplace、実 DB と実 git）、`forge_agent::hook_test` と `agent.hook_test_image` の単体テスト。
@@ -691,5 +690,18 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
 
 - `.claude/settings.json` のフックの `command` が `node .claude/hooks/…` 以外（`.claude/` の別の場所のスクリプトなど）を動かす部品は、
   試験では動かない（静的な検査 `exec` と二人の目が守る）。
-- 試験のイメージの中身（`node` の版）は運用が決める（Runbook `agent-supply-chain`）。イメージを変えると定義の hash が変わり、前の試験は
-  そのまま有効（コミットごとに 1 回）。
+- 試験のイメージの中身（`node` の版）は運用が決める（Runbook `agent-supply-chain`）。イメージを変えると定義の hash が変わり、まだ公開して
+  いない版は新しい試験を通す（公開済みの版はそのまま）。
+
+### A5b の独立レビュー（2026-11-30、ci-runner-security-reviewer・security-reviewer・database-reviewer。CRITICAL・HIGH なし）で変えた点
+
+- MEDIUM（2 人）: 試験の結果が今の定義に結びついていなかった（`agent.hook_test_image` を替えても前の合格が効いた）→ `agent_hook_tests` に
+  `definition_hash` を持ち、一意の鍵と照合を (project, slug, sha, definition_hash) にした。イメージを替えると新しい試験を積む。
+- MEDIUM: 失敗した試験を `gstn ci retry` で緑になるまで繰り返せた（ゆらぐフックが通る）→ `hook_test` のパイプラインの再実行は
+  FG-CI-0003 `hook_test_not_retried` で断る。失敗はそのコミット・その定義で最終（Runner の都合の失敗も新しいコミットで）。リースの
+  喪失による forge 自身の積み直し（`attempt` +1）はそのまま。
+- MEDIUM: ポータルのブランチの最新のパイプライン（`portal::latest_pipelines`）が `hook_test` を数えていた → 除いた。
+- LOW: 公開の監査の行 `agent_part.version_published` に `hook_test_pipeline_id` を入れた。`forge_app` の `agent_hook_tests` の権限から
+  UPDATE を外した（挿入だけ・purge の削除）。マイグレーションの鍵の説明を直した（ADD CONSTRAINT の ACCESS EXCLUSIVE は検証の間も続く）。
+- 残す（LOW）: Runner は試験のイメージを許可したレジストリと digest の形でしか確かめない（サーバーを信じる、今までのジョブと同じ）。
+  フックは `FORGE_HOOK_TEST_PART` などで試験を見分けうる — これは動くかどうかの試験で、悪意の判定は静的な検査と二人の目が担う。

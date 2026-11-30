@@ -234,6 +234,7 @@ impl World {
                 capabilities: Vec::new(),
                 published_by: self.alice,
                 ci_pipeline_id: 1,
+                hook_test_pipeline_id: None,
                 files: part
                     .files
                     .iter()

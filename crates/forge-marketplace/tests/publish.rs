@@ -299,10 +299,11 @@ files = [\".claude/rules/guard.md\"]
                 "WITH p AS (INSERT INTO forge.ci_pipelines (project_id, ref, sha, source, status, \
                  request_id, protected, copy_mark) VALUES ({project}, 'refs/heads/main', '{sha}', \
                  'hook_test', 'succeeded', 'req-hook', false, 'undecided') RETURNING id) \
-                 INSERT INTO forge.agent_hook_tests (project_id, slug, sha, pipeline_id, \
-                 requested_by, request_id) SELECT {project}, '{SLUG}', '{sha}', p.id, {}, \
-                 'req-hook' FROM p",
-                self.alice.get()
+                 INSERT INTO forge.agent_hook_tests (project_id, slug, sha, definition_hash, \
+                 pipeline_id, requested_by, request_id) SELECT {project}, '{SLUG}', '{sha}', \
+                 '{hash}', p.id, {}, 'req-hook' FROM p",
+                self.alice.get(),
+                hash = forge_agent::hook_test::definition_hash(&hook_image()).expect("hash"),
             ))
             .await;
     }
@@ -662,6 +663,29 @@ async fn publish_refused_without_hook_test() {
     assert_eq!(audit[0]["resource_type"], "project");
     assert_eq!(audit[0]["slug"], SLUG);
 
+    // Review A5b LOW: a pass under an earlier image does not stand for a
+    // new `agent.hook_test_image` — the new definition is tested anew.
+    w.hook_test_ends(&sha, "succeeded", None).await;
+    let rotated = Marketplace::new(
+        w.t.db.clone(),
+        w.browser.clone(),
+        AgentConfig {
+            signing_keys_file: None,
+            parts_repository: "agents/parts".to_owned(),
+            mcp_allowed_hosts: Vec::new(),
+            hook_test_image: Some(format!(
+                "registry.internal/forge/hook-test@sha256:{}",
+                "f".repeat(64)
+            )),
+        },
+    );
+    let err = rotated
+        .publish(&request("req-pub-rotated"), &proof)
+        .await
+        .expect_err("new image, new test");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "started");
+    w.hook_test_ends(&sha, "pending", None).await;
+
     w.hook_test_ends(&sha, "running", None).await;
     let err = w
         .market
@@ -743,6 +767,8 @@ async fn publish_refused_when_hook_test_failed_or_not_configured() {
     assert_reason(&err, ErrorCode::PartHookTestNotPassed, "failed");
     let detail = format!("{err:?}");
     assert!(detail.contains("FG-CI-0010"), "{detail}");
+    // Review A5b MEDIUM: a failed hook test is final (never retried:
+    // forge-db `pipelines::tests`, `hook_test_not_retried`).
     w.hook_test_ends(&sha, "canceled", None).await;
     let err = w
         .market
@@ -791,6 +817,19 @@ async fn publish_succeeds_after_hook_test_pass() {
         .expect("published");
     assert_eq!(published.version.source_sha, sha);
     assert_eq!(published.version.state, "published");
+    // Review A5b LOW: the publication's audit row names the hook test.
+    let audit =
+        w.t.json_rows(
+            "SELECT (details ->> 'hook_test_pipeline_id')::bigint AS hook FROM forge.audit_log \
+             WHERE action = 'agent_part.version_published'",
+        )
+        .await;
+    let hook =
+        w.t.json_rows(&format!(
+            "SELECT id FROM forge.ci_pipelines WHERE sha = '{sha}' AND source = 'hook_test'"
+        ))
+        .await;
+    assert_eq!(audit[0]["hook"], hook[0]["id"]);
     // The pipeline recorded is the commit's, not the hook test's.
     let pipelines =
         w.t.json_rows(&format!(

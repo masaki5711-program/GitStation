@@ -75,11 +75,13 @@ Runbook に手順を足す）。
 
 7. （A5b）`FG-AGENT-0017`:
    - `started` / `running`: 待って、もう一度公開する（試験は部品とコミットごとに 1 回だけ積まれる）。
-   - `failed`: ログの `FAIL` の行を作者と確かめる。部品の誤りなら直して MR → マージ → 新しいコミットに tag → 公開（失敗した試験は作り直さない）。
-     Runner の都合（リースの喪失、イメージを取れなかった）なら `gstn ci retry <pipeline_id>`（部品のプロジェクトの Developer 以上）。
-     意図が疑わしいフックなら公開しない・既に公開した版は 5 で取り消す。
+   - `failed`: ログの `FAIL` の行を作者と確かめる。部品の誤りなら直して MR → マージ → 新しいコミットに tag → 公開。失敗した試験は
+     そのコミット・そのイメージで最終で、**再実行できない**（`gstn ci retry` は FG-CI-0003 `hook_test_not_retried`: ゆらぐフックを通さない）。
+     Runner の都合（イメージを取れなかった、FG-CI-0004 で尽きた）でも新しいコミットにする。意図が疑わしいフックなら公開しない・既に公開した版は
+     5 で取り消す。
    - `not_configured`: 運用者が `node` の入ったイメージを社内レジストリに置き、ダイジェストで `agent.hook_test_image = "<registry>/<name>@sha256:<64 hex>"`
      （または `FORGE_AGENT_HOOK_TEST_IMAGE`）を設定して forge を再起動する。Runner の `image_registries` にそのレジストリが要る。
+     イメージを替えると、まだ公開していない版は新しいイメージで試験し直す（前の合格は数えない）。
 
 ## Verify
 

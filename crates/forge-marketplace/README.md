@@ -18,7 +18,7 @@ SQL は `forge_db::agent_marketplace`、判定は `forge_auth::authorize()`、�
 
 **フックの試験（A5b、ADR-0032 Amendment A5b）**: 定義は `forge_agent::hook_test::definition(agent.hook_test_image)`（部品のリポジトリの
 `.forge-ci.yml` は読まない）。`forge_db::agent_marketplace::start_hook_test` が source `hook_test` のパイプラインとジョブ 1 つ・
-`forge.agent_hook_tests` の行・監査 `agent_part.hook_test_started` を 1 つのトランザクションで書く（部品・コミットごとに 1 回）。Runner は同じ
+`forge.agent_hook_tests` の行・監査 `agent_part.hook_test_started` を 1 つのトランザクションで書く（部品・コミット・定義（イメージ）ごとに 1 回）。Runner は同じ
 バイト列を作って hash を確かめ、作業ツリーを読み取り専用で、ネットワークなしで動かす。成功だけが通る（`not_configured`・`started`・
 `running`・`failed` は断る）。
 
@@ -27,5 +27,5 @@ SQL は `forge_db::agent_marketplace`、判定は `forge_auth::authorize()`、�
 **落とし穴**
 - 公開した版は変わらない。tag を動かしても公開済みには効かず、同じ版の再公開は FG-AGENT-0012（`moved_tag_after_publish_has_no_effect`）。
 - tag を押した人が分からない（監査の行が無い、100 を超える ref の push、再生した push、サービスアカウント・代理の push）ときは公開できない（閉じる側）。
-- 公開の最初の 1 回は、フックの試験を積んで FG-AGENT-0017 `started` で断る（試験が終わってから、もう一度公開する）。失敗した試験は作り直さない（`gstn ci retry` か、直した新しいコミット）。
+- 公開の最初の 1 回は、フックの試験を積んで FG-AGENT-0017 `started` で断る（試験が終わってから、もう一度公開する）。失敗した試験は最終で再実行もできない（FG-CI-0003 `hook_test_not_retried`）: 直した新しいコミットで。
 - `agent.hook_test_image` が無いと何も公開できない（閉じる側）。

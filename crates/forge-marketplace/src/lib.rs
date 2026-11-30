@@ -585,6 +585,7 @@ impl Marketplace {
                 .collect(),
             published_by: user,
             ci_pipeline_id: pipeline,
+            hook_test_pipeline_id: Some(hook_test),
             files: part
                 .files
                 .iter()
@@ -675,44 +676,47 @@ impl Marketplace {
         let Some(image) = self.config.hook_test_image.as_deref() else {
             return Err(hook_test_not_passed("not_configured"));
         };
-        let found = match db::hook_test_at(&self.db, project, &target.slug, sha).await? {
-            Some(found) => found,
-            None => {
-                let definition_hash = hook_test::definition_hash(image)
-                    .ok_or_else(|| hook_test_not_passed("not_configured"))?;
-                let new = NewHookTest {
-                    project,
-                    slug: target.slug.clone(), // clone: the row owns it
-                    git_ref: branch,
-                    sha: ObjectId::parse(sha).map_err(|_| internal("pinned_sha_invalid"))?,
-                    job_name: hook_test::JOB_NAME.to_owned(),
-                    stage: hook_test::STAGE.to_owned(),
-                    image: image.to_owned(),
-                    timeout_s: i32::try_from(hook_test::TIMEOUT_S)
-                        .map_err(|_| internal("hook_test_timeout"))?,
-                    definition_hash,
-                    requested_by: user,
-                };
-                let ctx = change_context(request, proof.principal(), user);
-                match db::start_hook_test(&self.db, &ctx, &new).await? {
-                    HookTestStart::Started(pipeline_id) => {
-                        tracing::info!(
-                            target: "forge_marketplace",
-                            event = "forge.agent.hook_test_started",
-                            request_id = %request.request_id,
-                            slug = %target.slug,
-                            sha = %sha,
-                            pipeline_id,
-                            "agent part hook test queued"
-                        );
-                        return Err(hook_test_not_passed("started")
-                            .with_context("pipeline_id", pipeline_id)
-                            .with_context("sha", sha.to_owned()));
+        // The test of THIS definition: after `agent.hook_test_image` changed,
+        // an earlier pass does not count (a new test is started).
+        let definition_hash = hook_test::definition_hash(image)
+            .ok_or_else(|| hook_test_not_passed("not_configured"))?;
+        let found =
+            match db::hook_test_at(&self.db, project, &target.slug, sha, &definition_hash).await? {
+                Some(found) => found,
+                None => {
+                    let new = NewHookTest {
+                        project,
+                        slug: target.slug.clone(), // clone: the row owns it
+                        git_ref: branch,
+                        sha: ObjectId::parse(sha).map_err(|_| internal("pinned_sha_invalid"))?,
+                        job_name: hook_test::JOB_NAME.to_owned(),
+                        stage: hook_test::STAGE.to_owned(),
+                        image: image.to_owned(),
+                        timeout_s: i32::try_from(hook_test::TIMEOUT_S)
+                            .map_err(|_| internal("hook_test_timeout"))?,
+                        definition_hash,
+                        requested_by: user,
+                    };
+                    let ctx = change_context(request, proof.principal(), user);
+                    match db::start_hook_test(&self.db, &ctx, &new).await? {
+                        HookTestStart::Started(pipeline_id) => {
+                            tracing::info!(
+                                target: "forge_marketplace",
+                                event = "forge.agent.hook_test_started",
+                                request_id = %request.request_id,
+                                slug = %target.slug,
+                                sha = %sha,
+                                pipeline_id,
+                                "agent part hook test queued"
+                            );
+                            return Err(hook_test_not_passed("started")
+                                .with_context("pipeline_id", pipeline_id)
+                                .with_context("sha", sha.to_owned()));
+                        }
+                        HookTestStart::Existing(found) => found,
                     }
-                    HookTestStart::Existing(found) => found,
                 }
-            }
-        };
+            };
         match found.status.as_str() {
             "succeeded" => Ok(found.pipeline_id),
             "pending" | "running" => Err(hook_test_not_passed("running")

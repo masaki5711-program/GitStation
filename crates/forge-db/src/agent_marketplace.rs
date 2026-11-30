@@ -52,7 +52,8 @@
 //!   (the caller passes forge-agent's definition), its
 //!   `forge.agent_hook_tests` row and one `agent_part.hook_test_started`
 //!   audit row (on the parts project) in one transaction — at most one per
-//!   (project, slug, sha): a test that exists is returned, nothing written.
+//!   (project, slug, sha, definition hash): a test that exists is
+//!   returned, nothing written; a new image needs a new test.
 //! - [`hook_test_at`]: that test's pipeline, status and its job's error code.
 //! - [`newest_pipeline_at`] never answers a `hook_test` pipeline (a test is
 //!   not the commit's pipeline).
@@ -219,6 +220,9 @@ pub struct NewPartVersion {
     pub capabilities: Vec<String>,
     pub published_by: UserId,
     pub ci_pipeline_id: i64,
+    /// A5b: the passed hook test's pipeline (kept in the audit row's
+    /// details; `None` only for rows written before A5b and test fixtures).
+    pub hook_test_pipeline_id: Option<i64>,
     pub files: Vec<NewPartFile>,
 }
 
@@ -373,6 +377,7 @@ fn published_record(new: &NewPartVersion, at: Published) -> ChangeRecord {
             "key_id": new.key_id,
             "capabilities": new.capabilities,
             "ci_pipeline_id": new.ci_pipeline_id,
+            "hook_test_pipeline_id": new.hook_test_pipeline_id,
             "files": new.files.len(),
         }),
     )
@@ -789,7 +794,8 @@ pub enum HookTestStart {
 const HOOK_TEST_QUERY: &str = "SELECT p.id, p.status, \
      (SELECT j.error_code FROM forge.ci_jobs j WHERE j.pipeline_id = p.id ORDER BY j.id LIMIT 1) \
      FROM forge.agent_hook_tests t JOIN forge.ci_pipelines p ON p.id = t.pipeline_id \
-     WHERE t.project_id = $1 AND t.slug = $2 AND t.sha = $3 AND p.source = 'hook_test'";
+     WHERE t.project_id = $1 AND t.slug = $2 AND t.sha = $3 AND t.definition_hash = $4 \
+       AND p.source = 'hook_test'";
 
 type HookTestRow = (i64, String, Option<String>);
 
@@ -801,12 +807,15 @@ fn hook_test_of(row: HookTestRow) -> HookTest {
     }
 }
 
-/// `slug`'s hook test at `sha` in `project` (`None`: none was started).
+/// `slug`'s hook test at `sha` in `project` with the definition
+/// `definition_hash` (`None`: none was started — or only one of another
+/// definition, an earlier `agent.hook_test_image`).
 pub async fn hook_test_at(
     db: &Db,
     project: ProjectId,
     slug: &str,
     sha: &str,
+    definition_hash: &str,
 ) -> Result<Option<HookTest>, ForgeError> {
     const QUERY: &str = "agent_marketplace.hook_test_at";
     let row: Option<HookTestRow> = db
@@ -815,6 +824,7 @@ pub async fn hook_test_at(
                 .bind(project.get())
                 .bind(slug)
                 .bind(sha)
+                .bind(definition_hash)
                 .fetch_optional(db.write_pool())
                 .await
                 .map_err(|e| query_error(QUERY, e))
@@ -831,6 +841,7 @@ async fn existing_hook_test(
         .bind(new.project.get())
         .bind(&new.slug)
         .bind(new.sha.as_str())
+        .bind(&new.definition_hash)
         .fetch_optional(conn)
         .await
         .map_err(|e| query_error("agent_marketplace.existing_hook_test", e))?;
@@ -844,13 +855,14 @@ async fn insert_hook_test_row(
     request_id: &str,
 ) -> Result<bool, ForgeError> {
     let inserted: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO forge.agent_hook_tests (project_id, slug, sha, pipeline_id, requested_by, \
-           request_id) VALUES ($1, $2, $3, $4, $5, $6) \
-         ON CONFLICT (project_id, slug, sha) DO NOTHING RETURNING id",
+        "INSERT INTO forge.agent_hook_tests (project_id, slug, sha, definition_hash, \
+           pipeline_id, requested_by, request_id) VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT (project_id, slug, sha, definition_hash) DO NOTHING RETURNING id",
     )
     .bind(new.project.get())
     .bind(&new.slug)
     .bind(new.sha.as_str())
+    .bind(&new.definition_hash)
     .bind(pipeline_id)
     .bind(new.requested_by.get())
     .bind(request_id)
@@ -953,14 +965,20 @@ pub async fn start_hook_test(
     match tx.settle(HOOK_TEST_STARTED, outcome).await? {
         Begun::Written(id) => Ok(HookTestStart::Started(id)),
         Begun::Found(test) => Ok(HookTestStart::Existing(test)),
-        Begun::Raced => hook_test_at(db, new.project, &new.slug, new.sha.as_str())
-            .await?
-            .map(HookTestStart::Existing)
-            .ok_or_else(|| {
-                ForgeError::new(ErrorCode::Internal)
-                    .with_context("reason", "hook_test_vanished")
-                    .with_context("slug", new.slug.clone()) // clone: the context owns it
-            }),
+        Begun::Raced => hook_test_at(
+            db,
+            new.project,
+            &new.slug,
+            new.sha.as_str(),
+            &new.definition_hash,
+        )
+        .await?
+        .map(HookTestStart::Existing)
+        .ok_or_else(|| {
+            ForgeError::new(ErrorCode::Internal)
+                .with_context("reason", "hook_test_vanished")
+                .with_context("slug", new.slug.clone()) // clone: the context owns it
+        }),
     }
 }
 

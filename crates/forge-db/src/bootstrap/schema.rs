@@ -1182,7 +1182,11 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
         // ── Plan 16 A5b: the server-decided hook tests (20270118100000) ──
         (
             "forge.agent_hook_tests",
-            [dml("forge_app"), ro("agent_hook_tests")?].concat(),
+            [
+                plain(&["forge_app:SELECT", "forge_app:INSERT", "forge_app:DELETE"]),
+                ro("agent_hook_tests")?,
+            ]
+            .concat(),
         ),
         // ── Plan 13 stage 4 part A: document revisions (20270105100000) ──
         ("forge.merge_request_documents", operational()),

@@ -703,7 +703,8 @@ pub async fn member_projects(
 }
 
 /// The newest pipeline's status on `git_ref` of each of `projects` (in
-/// their order; `None`: no pipeline yet). At most [`MAX_STATUS_ITEMS`].
+/// their order; `None`: no pipeline yet). A part's hook test (plan 16 A5b,
+/// source `hook_test`) is no pipeline of the branch. At most [`MAX_STATUS_ITEMS`].
 pub async fn latest_pipelines(
     db: &Db,
     projects: &[ProjectId],
@@ -720,7 +721,8 @@ pub async fn latest_pipelines(
             sqlx::query_as(
                 "SELECT p.id, x.status FROM unnest($1::bigint[]) WITH ORDINALITY AS p(id, n) \
                  LEFT JOIN LATERAL (SELECT c.status FROM forge.ci_pipelines c \
-                   WHERE c.project_id = p.id AND c.ref = $2 ORDER BY c.id DESC LIMIT 1) x ON true \
+                   WHERE c.project_id = p.id AND c.ref = $2 AND c.source <> 'hook_test' \
+                   ORDER BY c.id DESC LIMIT 1) x ON true \
                  ORDER BY p.n",
             )
             .bind(&ids)

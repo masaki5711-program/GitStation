@@ -38,7 +38,7 @@ M4 C7: MR のパイプラインは head ではなく **マージ結果**（`refs
 | `canceled` | `cancel`（`pending` / `running` から。未完了のジョブも `canceled`） |
 
 source `hook_test`（計画 16 A5b、ADR-0032 Amendment A5b）は計画しない（`plan_and_record` は内部の誤り）。部品の公開が
-`forge_db::agent_marketplace::start_hook_test` で書く 1 つのジョブのパイプラインで、`ci/pipeline` のチェックを書かない。
+`forge_db::agent_marketplace::start_hook_test` で書く 1 つのジョブのパイプラインで、`ci/pipeline` のチェックを書かない。`retry` は FG-CI-0003 `hook_test_not_retried`（ゆらぐフックを再実行で通さない）。
 | `skipped` / `invalid` / `error` | 走るジョブが無い / 定義の誤り（FG-CI-0001）/ 読めなかった（FG-CI-0002） |
 
 `retry` は `failed` / `canceled` だけ: 失敗・取り消しのジョブの `attempt` を 1 増やし、`pending` に戻す。ほかの状態は FG-CI-0003（409）。

@@ -1038,11 +1038,11 @@ async fn transition<P>(
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
         let decided = decide(&decided_facts(&mut tx, project, caller).await?)?;
-        let status: Option<String> = tx
+        let found: Option<(String, String)> = tx
             .step(|c| async move {
-                sqlx::query_scalar(
-                    "SELECT status FROM forge.ci_pipelines WHERE project_id = $1 AND id = $2 \
-                     FOR UPDATE",
+                sqlx::query_as(
+                    "SELECT status, source FROM forge.ci_pipelines \
+                     WHERE project_id = $1 AND id = $2 FOR UPDATE",
                 )
                 .bind(project.get())
                 .bind(pipeline)
@@ -1051,7 +1051,7 @@ async fn transition<P>(
                 .map_err(|e| query_error(QUERY, e))
             })
             .await?;
-        let status = status.ok_or_else(|| {
+        let (status, source) = found.ok_or_else(|| {
             ForgeError::new(ErrorCode::NotFound)
                 .with_context("resource", "pipeline")
                 .with_context("reason", "absent")
@@ -1059,6 +1059,17 @@ async fn transition<P>(
         })?;
         let parsed = PipelineStatus::parse(&status)
             .ok_or_else(|| unreadable("stored_status_invalid", pipeline))?;
+        // Plan 16 A5b (review MEDIUM): a part's hook test is never retried —
+        // a flaky hook must not pass by retrying until it is green. A failed
+        // test is final for its commit and definition.
+        if matches!(transition, Transition::Retry) && source == Source::HookTest.as_str() {
+            return Err(ForgeError::new(ErrorCode::PipelineStateConflict)
+                .with_context("operation", transition.as_str())
+                .with_context("reason", "hook_test_not_retried")
+                .with_context("status", parsed.as_str())
+                .with_context("pipeline_id", pipeline)
+                .with_context("project_id", project.get()));
+        }
         if !transition.allowed(parsed) {
             return Err(ForgeError::new(ErrorCode::PipelineStateConflict)
                 .with_context("operation", transition.as_str())
