@@ -528,6 +528,20 @@ describe('the document list', () => {
     expect(screen.getByText('2 confidential documents are not shown to an AI agent.')).toBeTruthy();
   });
 
+  it('an empty repository is an empty state with the next step, not "not found"', async () => {
+    const { container } = await open(BASE, {
+      [`GET ${API}`]: () => json(200, { ...LIST, ref: null, documents: [], next_after: null }),
+    });
+    const empty = await screen.findByTestId('docs-empty-repository');
+    expect(empty.textContent).toContain('Nothing has been pushed to this repository yet');
+    const link = within(empty).getByRole('link', { name: 'See how to make the first push' });
+    expect(link.getAttribute('href')).toBe('/acme/forge-web');
+    expect(screen.queryByText(/not found/i)).toBeNull();
+    expect(screen.queryByTestId('docs-empty')).toBeNull();
+    expect(screen.queryByText('Revision', { exact: false })).toBeNull();
+    expect(await violations(container)).toEqual([]);
+  });
+
   it('the project navigation (the sidebar) links to the documents', async () => {
     await open(BASE);
     const nav = await screen.findByRole('navigation', { name: 'Project menu' });

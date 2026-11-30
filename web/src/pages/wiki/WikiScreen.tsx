@@ -269,7 +269,7 @@ function WikiHome({ ctx }: { ctx: Ctx }) {
     );
   }
   const entries: PageEntry[] = pages.data.pages.flatMap((p) => p.documents);
-  const head = pages.data.pages[0]?.ref.commit ?? null;
+  const head = pages.data.pages[0]?.ref?.commit ?? null;
   return (
     <section aria-labelledby="wiki-title" className={styles.wiki}>
       {header}
@@ -488,7 +488,7 @@ function NewPageForm({ ctx }: { ctx: Ctx }) {
     );
   }
   const ids = pages.data.pages.flatMap((p) => p.documents.map((d) => d.id));
-  const head = pages.data.pages[0]?.ref.commit ?? '';
+  const head = pages.data.pages[0]?.ref?.commit ?? '';
   const page: WikiPage = {
     front: {
       id: nextWikiId(ids),

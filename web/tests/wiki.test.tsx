@@ -401,6 +401,17 @@ describe('project wiki tab', () => {
     expect(screen.queryByRole('link', { name: 'ページを作る' })).toBeNull();
   });
 
+  it('an empty wiki repository (ref: null) is the "no pages" state, not an error', async () => {
+    const server = mockServer(
+      wikiRoutes({
+        'GET /api/v1/projects/21/documents': () => json(200, { ...LIST, ref: null, documents: [] }),
+      }),
+    );
+    await renderApp({ fetch: server.fetch, path: '/acme/forge-web/-/wiki' });
+    expect(await screen.findByText('まだページがありません。')).toBeTruthy();
+    expect(screen.queryByText('見つかりません')).toBeNull();
+  });
+
   it('a conflict on save says to reload, with the request id', async () => {
     const server = mockServer(
       wikiRoutes({

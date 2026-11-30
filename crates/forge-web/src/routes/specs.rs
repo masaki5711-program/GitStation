@@ -505,20 +505,36 @@ impl Drop for Running<'_> {
 
 /// The revision `name` names, or the default branch.
 pub(crate) async fn revision(t: &Target, name: Option<&str>) -> Result<ResolvedRev, ForgeError> {
+    revision_or_unborn(t, name).await?.ok_or_else(|| {
+        ForgeError::new(ErrorCode::RepositoryPathNotResolved)
+            .with_context("reason", "ref_not_found")
+            .with_context("detail", "no_default_branch")
+    })
+}
+
+/// As [`revision`], except that no `name` in a repository with no default
+/// branch (an empty repository: `HEAD` names a branch not born yet) is
+/// `Ok(None)` — nothing was named, so nothing is "not found"; the caller
+/// answers it as its empty state. A ref the caller names is still
+/// resolved or `FG-REPO-0023`.
+pub(crate) async fn revision_or_unborn(
+    t: &Target,
+    name: Option<&str>,
+) -> Result<Option<ResolvedRev>, ForgeError> {
     let browse = &t.smart.browse;
     let repo = t.repository.id;
     match name {
         Some("") => Err(param_invalid("ref", "empty")),
-        Some(name) => browse.resolve_ref(repo, name, &t.principal).await,
+        Some(name) => browse.resolve_ref(repo, name, &t.principal).await.map(Some),
         None => {
             let list = browse.refs(repo).await?;
             let Some(branch) = list.default_branch.as_deref() else {
-                return Err(ForgeError::new(ErrorCode::RepositoryPathNotResolved)
-                    .with_context("reason", "ref_not_found"));
+                return Ok(None);
             };
             browse
                 .resolve_ref(repo, &format!("refs/heads/{branch}"), &t.principal)
                 .await
+                .map(Some)
         }
     }
 }

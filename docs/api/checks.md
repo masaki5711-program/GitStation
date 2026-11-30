@@ -212,6 +212,7 @@ M3 C1（ADR-0024 §10・§11 と末尾の「実装で決めたこと（C1）」�
 - **リポジトリの読み取り（blob・raw・blame・compare・コミット・MR の差分と文脈）**: 同じ規則（`forge_checks::confidential`）で、機密のファイルは
   `403 FG-AUTH-0021` または差分から外して `withheld.files` に数える。
 - 無い文書・無い訳は、見えないプロジェクトと同じ `404 FG-REPO-0005`（ログに `reason=document_not_found` / `translation_not_found`）。
+- **空のリポジトリ**（既定のブランチがまだ無い。2026-11-30）: `ref` を付けない一覧はエラーではなく `200` で `ref: null`・`documents: []`（画面は「まだ何も送られていない」の空の状態）。`ref` を付けない文書・ブロック・参照元・版の読み取りは無い文書と同じ `404 FG-REPO-0005`（ログに `reason=document_not_found`・`detail=no_default_branch`）。名前を付けた `ref` が無いときは、これまでどおり `404 FG-REPO-0023`。
 - 1 回の要求で読む版は 2 つまで。仕様の API と同じ時間の上限（30 秒）・呼び出しの制限・同時の数（`FG-WEB-0010`）。
 - `gstn doc show --project <id> <doc_id> [--ref] [--lang] [--json]`、`gstn doc list --project <id>`。画面は `/{プロジェクト}/-/documents` と
   `/-/documents/{id}`（ファイルの画面の「文書として開く」から）。

@@ -6624,7 +6624,7 @@ export interface components {
             incomplete: null | components["schemas"]["DocIncompleteBody"];
             /** @description More documents follow: ask again with `after=<next_after>`. */
             next_after: string | null;
-            ref: components["schemas"]["RevBody"];
+            ref: null | components["schemas"]["RevBody"];
             withheld: null | components["schemas"]["ContextWithheldBody"];
         };
         /** @description A piece of a section, in order: Markdown text, or a block. */

@@ -8,11 +8,12 @@ import { Link, useSearchParams } from 'react-router';
 
 import { useDocuments } from '../../api/documents';
 import { Loading } from '../../components/Loading';
-import { documentUrl, documentsUrl } from '../../features/repoUrls';
+import { documentUrl, documentsUrl, encodePath } from '../../features/repoUrls';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { RepoError } from './common';
 import { ClassificationBadge } from './DocumentScreen';
 import styles from './Documents.module.css';
+import { EmptyState } from '../../ui/EmptyState';
 import { PageHeader } from '../../ui/PageHeader';
 
 export function DocumentsScreen({ projectId, project }: { projectId: number; project: string }) {
@@ -36,12 +37,26 @@ export function DocumentsScreen({ projectId, project }: { projectId: number; pro
         }}
       />
     );
+  } else if (list.data.ref === null) {
+    // An empty repository (no default branch yet): not an error — say why
+    // the list is empty and where the first push is explained.
+    body = (
+      <div data-testid="docs-empty-repository">
+        <EmptyState
+          icon="folder"
+          reason={t('docs.emptyRepository')}
+          hints={[t('docs.emptyRepositoryHint')]}
+          action={<Link to={`/${encodePath(project)}`}>{t('docs.firstPush')}</Link>}
+        />
+      </div>
+    );
   } else {
     const l = list.data;
+    const rev = list.data.ref;
     body = (
       <>
         <p className={styles.meta}>
-          {t('docs.revision')}: <code>{l.ref.name}</code>
+          {t('docs.revision')}: <code>{rev.name}</code>
         </p>
         {l.incomplete !== null && (
           <p className={styles.warning} role="status" data-testid="docs-incomplete">
