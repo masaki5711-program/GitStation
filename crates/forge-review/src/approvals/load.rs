@@ -326,10 +326,14 @@ impl ReviewGit {
         budget: &mut Budget,
     ) -> Option<RangeRead> {
         let key: ChainKey = (asker.repo, mr.target_branch.as_str().to_owned());
-        self.chain_to(asker, mr, &key, tip, budget).await?;
         // clone: the key owns its ids (the guard is dropped at the `;`: it
         // is taken again below)
         let latest = self.kept().latest_range(&(asker.repo, head.clone()));
+        // Review MEDIUM: no git for the chain when nothing could use it.
+        if latest.is_none() && self.browser.is_none() {
+            return None;
+        }
+        self.chain_to(asker, mr, &key, tip, budget).await?;
         if let Some((from, commits)) = latest {
             let added = self
                 .kept()
@@ -381,8 +385,8 @@ impl ReviewGit {
         };
         let Some(last) = last else {
             // clone: the chain owns its ids
-            self.kept().chains.restart(key.clone(), tip.clone());
-            return Some(());
+            self.kept().chains.start(key.clone(), tip.clone());
+            return self.kept().chains.has(key, tip).then_some(());
         };
         // The range itself still has a call if this one is spent.
         if budget.calls_left() < 2 {
@@ -399,12 +403,22 @@ impl ReviewGit {
             Ok(Some(added)) => {
                 let set = added.into_iter().collect();
                 // clone: the chain owns its ids
-                let appended = self.kept().chains.append(key, &last, tip.clone(), set);
-                appended.then_some(())
+                let mut kept = self.kept();
+                // Review MEDIUM: another evaluation may have appended the
+                // same tip meanwhile (the same answer).
+                let appended = kept.chains.append(key, &last, tip.clone(), set);
+                (appended || kept.chains.has(key, tip)).then_some(())
             }
             Ok(None) => {
-                self.kept().chains.restart(key.clone(), tip.clone()); // clone: as above
-                Some(())
+                // Review MEDIUM: an older tip read late is not a reset; the
+                // chain starts again only when the same tip is refused
+                // twice in a row (a reset, or a move too long to keep).
+                let mut kept = self.kept();
+                if kept.chains.refused_again(key, tip) {
+                    kept.chains.restart(key.clone(), tip.clone()); // clone: as above
+                    return Some(());
+                }
+                None
             }
             Err(e) => {
                 tracing::debug!(

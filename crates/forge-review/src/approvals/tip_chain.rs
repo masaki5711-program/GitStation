@@ -48,6 +48,9 @@ struct Link {
 pub(crate) struct TipChains {
     chains: HashMap<ChainKey, VecDeque<Link>>,
     order: VecDeque<ChainKey>,
+    /// The last tip that was no forward move of its chain's last, per
+    /// chain (a second refusal of the same tip restarts the chain).
+    refused: HashMap<ChainKey, ObjectId>,
 }
 
 impl TipChains {
@@ -67,6 +70,28 @@ impl TipChains {
     /// The chain's newest tip.
     pub(crate) fn last(&self, key: &ChainKey) -> Option<ObjectId> {
         self.chain(key)?.back().map(|l| l.tip.clone()) // clone: the caller reads git with it
+    }
+
+    /// A chain of `tip` alone for `key` when it has none (another
+    /// evaluation may have started it meanwhile: that one stays).
+    pub(crate) fn start(&mut self, key: ChainKey, tip: ObjectId) {
+        if !self.chains.contains_key(&key) {
+            self.restart(key, tip);
+        }
+    }
+
+    /// Whether `tip` was the last tip refused for `key` too (then it is
+    /// forgotten); else it is remembered as refused once.
+    pub(crate) fn refused_again(&mut self, key: &ChainKey, tip: &ObjectId) -> bool {
+        if self.refused.get(key) == Some(tip) {
+            self.refused.remove(key);
+            return true;
+        }
+        if self.refused.len() >= MAX_CHAINS && !self.refused.contains_key(key) {
+            self.refused.clear();
+        }
+        self.refused.insert(key.clone(), tip.clone()); // clone: kept for the next refusal
+        false
     }
 
     /// A chain of `tip` alone for `key` (a first tip, or one that is no
@@ -247,5 +272,16 @@ mod tests {
         assert_eq!(c.chains.len(), MAX_CHAINS);
         c.restart(key(), id(1));
         assert_eq!(c.last(&key()), Some(id(1)));
+        c.start(key(), id(2));
+        assert_eq!(c.last(&key()), Some(id(1)), "a started chain stays");
+    }
+
+    #[test]
+    fn only_a_tip_refused_twice_in_a_row_restarts() {
+        let mut c = chain();
+        assert!(!c.refused_again(&key(), &id(50)));
+        assert!(!c.refused_again(&key(), &id(51)), "another tip");
+        assert!(c.refused_again(&key(), &id(51)));
+        assert!(!c.refused_again(&key(), &id(51)), "forgotten after");
     }
 }

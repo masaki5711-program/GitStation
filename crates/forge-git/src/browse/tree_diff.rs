@@ -289,7 +289,8 @@ impl Browser {
         }
         let mut lines = data.split(|b| *b == b'\n');
         let tree = lines.next()?.strip_prefix(b"tree ")?;
-        if tree.len() != commit.as_str().len() {
+        let tree = std::str::from_utf8(tree).ok()?;
+        if tree.len() != commit.as_str().len() || ObjectId::parse(tree).is_err() {
             return None;
         }
         let mut parents = Vec::new();
