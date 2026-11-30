@@ -652,3 +652,44 @@ A9 の「残すこと」の「取り消しの更新を、プロジェクトの M
    `mr_agent_revoked`、作成者に `mr_agent_update`、Reporter には無し、作成者が Maintainer なら 1 回）、
    `exactly_the_planned_events_notify`（種類はどれもイベントか、その Maintainer の種類から届く）。追記のマイグレーション
    `20270116100000` が通知の 4 つの CHECK を広げる（P17-10b の `mr_ai_draft` と一緒）。
+
+## Amendment（2026-11-30、A5b `feat/ci-marketplace-hook-test`: サーバーが決めたフックの試験のジョブ）
+
+A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に分ける」）を入れた。公開には、今までの「既定の枝の上」「そのコミットの最新の
+パイプラインが成功」（FG-AGENT-0004）に加えて、**その部品・そのコミットのフックの試験の成功**を求める。
+
+1. **ジョブの定義はサーバーのもの**: 純粋な `forge_agent::hook_test` が、設定 `agent.hook_test_image`（`name@sha256:<64 hex>` だけ。
+   読み込みで確かめる。`node` の入ったイメージ）から `.forge-ci.yml` のバイト列を作る（`definition(image)`。ジョブ `forge-hook-test`、
+   ステージ `hook-test`、5 分）。部品のリポジトリの `.forge-ci.yml` は**読まない**。パイプラインの `definition_hash` はそのバイト列の
+   sha256。Runner も同じ関数で同じバイト列を作り（`forge_client::forge_agent` の再輸出。契約 9 は変わらない）、claim の hash と比べ、
+   いつもの検査（イメージ・時間の一致、`forge_ci::check`）を通す。作者が同じ名前のジョブを `.forge-ci.yml` に書いても、それは普通の
+   パイプラインのジョブで、試験には数えない。
+2. **中身**: `<slug>/.claude/hooks/` の `.js`・`.cjs`・`.mjs` をそれぞれ `node` で 3 回動かす（`PreToolUse` の `git status`: 0 か 2、
+   壊れた JSON: 0、空: 0。各 3 秒、出力 1 MiB まで、環境は `PATH`・`HOME=/tmp`・`CLAUDE_PROJECT_DIR` だけ）。外れたら 1 で終わる。
+   フックのスクリプトが無い部品は何もせずに通る（どの部品の公開にも試験を求める。種類で分けると抜け道になる）。
+3. **隔離**: いつものジョブと同じ（ネットワークなし、読み取り専用の root、能力なし、`no-new-privileges`、上限）に加えて、**作業ツリーを
+   読み取り専用**（`:/workspace:ro,Z`）で渡し、部品のディレクトリを `FORGE_HOOK_TEST_PART`（slug を確かめてから）で知らせる。シークレット・
+   autofix・別の名前・別のステージ・slug でない部品のディレクトリの claim は、コンテナの前に FG-CI-0008 `hook_test_claim_invalid`。
+   普通の claim が部品のディレクトリを持っていても同じく断る。
+4. **データ**（追記のマイグレーション `20270118100000`）: `ci_pipelines.source` に `hook_test`（`ref` は部品のリポジトリの既定の枝、
+   保護なし、MR なし、`copy_mark = undecided`: ログはエージェントに閉じる）。表 `forge.agent_hook_tests`（derived: project・slug・sha・
+   pipeline・依頼した人・request_id）は (project, slug, sha) で 1 つ。Runner の claim は slug をここから読む（`hook_test_part`）。
+   `hook_test` のパイプラインは「そのコミットの最新のパイプライン」（FG-AGENT-0004）にも `ci/pipeline` のチェックにも数えない。
+   プロジェクトの purge が行を消す。
+5. **流れ**（公開のルートは同じ。新しいルート・Action は無い: 試験を始めるのは `AgentPartPublish` の判定を通った公開だけ）:
+   既定の枝 → パイプライン → **すでに公開した版なら FG-AGENT-0012**（試験を積まない）→ 試験 → 署名。試験が無ければ、パイプライン・
+   ジョブ・`agent_hook_tests` の行・監査の行 `agent_part.hook_test_started`（資源は部品のプロジェクト）を 1 つのトランザクションで書き、
+   **FG-AGENT-0017** PartHookTestNotPassed（409、info）`reason=started`（`pipeline_id`）で断る。`pending`・`running` は `running`、
+   `failed`・`canceled` は `failed`（`job_error_code`、時間切れは FG-CI-0010）、`agent.hook_test_image` が無ければ `not_configured`。
+   成功だけが通る（閉じる側）。同時の公開は一意の索引で 1 つの試験に落ちる（負けた側は巻き戻して読み直す）。失敗した試験は作り直さない:
+   Runner の都合の失敗は `gstn ci retry <pipeline_id>`、部品の誤りは直して新しいコミット・tag で公開する。
+6. テスト: `hook_test_job_has_no_network`・`author_cannot_override_hook_job`（forge-runner）、`publish_refused_without_hook_test`・
+   `author_cannot_override_hook_job`・`publish_refused_when_hook_test_failed_or_not_configured`・`publish_succeeds_after_hook_test_pass`
+   （forge-marketplace、実 DB と実 git）、`forge_agent::hook_test` と `agent.hook_test_image` の単体テスト。
+
+### 残すこと
+
+- `.claude/settings.json` のフックの `command` が `node .claude/hooks/…` 以外（`.claude/` の別の場所のスクリプトなど）を動かす部品は、
+  試験では動かない（静的な検査 `exec` と二人の目が守る）。
+- 試験のイメージの中身（`node` の版）は運用が決める（Runbook `agent-supply-chain`）。イメージを変えると定義の hash が変わり、前の試験は
+  そのまま有効（コミットごとに 1 回）。

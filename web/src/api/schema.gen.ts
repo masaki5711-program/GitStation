@@ -5444,6 +5444,19 @@ export interface components {
              *     refuses other bytes.
              */
             definition_hash: string | null;
+            /**
+             * @description Plan 16 A5b (ADR-0032 Amendment A5b): the job is the server-decided
+             *     hook test of an agent part: its definition is
+             *     `forge_agent::hook_test::definition(image)` (never `.forge-ci.yml`
+             *     at `sha`; `definition_hash` is its sha256), the work tree is
+             *     mounted read-only and `hook_test_part` names the part directory.
+             */
+            hook_test: boolean;
+            /**
+             * @description The part directory (slug) a hook test runs in; `null` for every
+             *     other job.
+             */
+            hook_test_part: string | null;
             /** @description Pinned by digest. */
             image: string;
             /** Format: int64 */

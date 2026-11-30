@@ -3185,6 +3185,20 @@ fix = "Nothing on the server: merge the part's change through a merge request, w
 test = "publish_refused_when_pipeline_not_green"
 
 [[error]]
+code = "FG-AGENT-0017"
+name = "PartHookTestNotPassed"
+http_status = 409
+severity = "info"
+user_message_ja = "この部品の版は、サーバーのフックの試験にまだ合格していません。試験が終わるのを待ってから、もう一度公開してください（失敗したときは部品を直してください）。"
+user_message_en = "This part version has not passed the server's hook test yet. Wait for the test to finish, then publish again (if it failed, fix the part)."
+user_message_id = "Versi bagian ini belum lulus uji hook server. Tunggu hingga uji selesai, lalu terbitkan lagi (jika gagal, perbaiki bagiannya)."
+cause = "Plan 16 A5b (ADR-0032 Amendment A5b): `POST /api/v1/agent-parts/{slug}/versions` refused the tag because the server-decided hook test of the part at the pinned commit has not succeeded. The test is one fixed CI job (`forge-hook-test`, `forge_agent::hook_test`: the configured digest-pinned image `agent.hook_test_image`, no network, read-only work tree, 5 minutes) that runs every hook script of `<slug>/.claude/hooks/` with node (an event: exit 0 or 2; broken and empty input: exit 0; 3 s each). It is never read from the parts repository. Decided after the pipeline check (FG-AGENT-0004) and before anything is signed. `reason`: `not_configured` (`agent.hook_test_image` is not set: nothing can be published), `started` (no test of this part at this commit existed: this refusal queued one, `pipeline_id`), `running` (the test is `pending` or `running`, `status`), `failed` (the test ended `failed` or `canceled`, `status` and `job_error_code` — FG-CI-0010 for a timeout). Nothing was published."
+diagnosis = "The route's log event carries `slug`, `version`, `sha`, `reason`, `pipeline_id` and `status`. The test is a pipeline of the parts project with source `hook_test`: `gstn ci view <pipeline_id> --project <parts project>` and its job log list every hook run (`FAIL <hook> [<case>]: …`). SELECT t.slug, t.sha, p.status, j.error_code FROM forge.agent_hook_tests t JOIN forge.ci_pipelines p ON p.id = t.pipeline_id JOIN forge.ci_jobs j ON j.pipeline_id = p.id WHERE t.slug = '<slug>' ORDER BY t.id DESC on the read pool. A test that stays `pending` has no runner (FG-CI-0005, runbook ci-runner)."
+fix = "`started` / `running`: wait for the test and publish again. `failed`: fix the hook (it must exit 0 or 2 within 3 s and exit 0 on input it cannot parse), merge it, tag the new commit and publish that; a test that failed for a runner reason is retried with `gstn ci retry <pipeline_id>`. `not_configured`: set `agent.hook_test_image` to the digest-pinned node image of runbook agent-supply-chain and restart forge."
+runbook = "agent-supply-chain"
+test = "publish_refused_without_hook_test"
+
+[[error]]
 code = "FG-AGENT-0006"
 name = "PartVersionRevoked"
 http_status = 409

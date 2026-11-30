@@ -54,6 +54,13 @@ pub enum Source {
     /// commit, no merge request link, never protected, never deduplicated;
     /// written by `forge_db::autofix::start` only, never planned from a trigger).
     Autofix,
+    /// Plan 16 A5b (ADR-0032 Amendment A5b): the server-decided hook test of
+    /// an agent part (`ref` = the parts repository's default branch, `sha`
+    /// = the tagged commit, one fixed job from `forge_agent::hook_test`,
+    /// never protected, no merge request link, never deduplicated; written
+    /// by `forge_db::agent_marketplace::start_hook_test` only, never
+    /// planned from `.forge-ci.yml`).
+    HookTest,
 }
 
 impl Source {
@@ -65,6 +72,7 @@ impl Source {
             Self::Manual => "manual",
             Self::MergeQueue => "merge_queue",
             Self::Autofix => "autofix",
+            Self::HookTest => "hook_test",
         }
     }
 
@@ -76,6 +84,7 @@ impl Source {
             "manual" => Some(Self::Manual),
             "merge_queue" => Some(Self::MergeQueue),
             "autofix" => Some(Self::Autofix),
+            "hook_test" => Some(Self::HookTest),
             _ => None,
         }
     }
@@ -538,6 +547,30 @@ pub(crate) async fn insert_autofix(
     insert(c, new, "pipelines.create_autofix")
         .await?
         .ok_or_else(|| internal("autofix_pipeline_deduplicated"))
+}
+
+/// Plan 16 A5b: write a hook test's pipeline and its one job on `c`
+/// (inside the caller's transaction, `forge_db::agent_marketplace::
+/// start_hook_test`): its id. Source `hook_test` only, never protected, no
+/// merge request link, exactly one job, never deduplicated
+/// (`FG-SYS-0001 reason=hook_test_pipeline_shape` otherwise).
+pub(crate) async fn insert_hook_test(
+    c: &mut sqlx::PgConnection,
+    new: &NewPipeline,
+) -> Result<i64, ForgeError> {
+    let r = &new.request;
+    let one_job = matches!(&new.planned, Planned::Jobs(jobs) if jobs.len() == 1);
+    if r.source != Source::HookTest
+        || new.protected
+        || r.merge_request.is_some()
+        || !one_job
+        || new.ai_eval_job.is_some()
+    {
+        return Err(internal("hook_test_pipeline_shape"));
+    }
+    insert(c, new, "pipelines.create_hook_test")
+        .await?
+        .ok_or_else(|| internal("hook_test_pipeline_deduplicated"))
 }
 
 /// [`insert`] for another module's transaction (M4 C12: a scheduled run

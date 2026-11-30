@@ -121,6 +121,10 @@ pub struct Claimed {
     /// later. What `JobWait::claimed` compares with the safety period.
     pub claimable_for: Duration,
     pub token: CiToken,
+    /// Plan 16 A5b: the part directory (slug) a `hook_test` pipeline's job
+    /// tests (`forge.agent_hook_tests`); `None` for every other source (and
+    /// for a hook test without its row, which the runner refuses).
+    pub hook_test_part: Option<String>,
 }
 
 fn lease_lost(job: i64, runner: i64, operation: &'static str) -> ForgeError {
@@ -327,6 +331,17 @@ pub async fn claim_with(
             .await
             .map_err(|e| query_error(QUERY, e))?;
             let pipeline = pipeline_of(pipeline)?;
+            let hook_test_part: Option<String> = if pipeline.source
+                == crate::pipelines::Source::HookTest
+            {
+                sqlx::query_scalar("SELECT slug FROM forge.agent_hook_tests WHERE pipeline_id = $1")
+                    .bind(pipeline_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| query_error(QUERY, e))?
+            } else {
+                None
+            };
             let expires: String = sqlx::query_scalar(&format!(
                 "INSERT INTO forge.ci_job_tokens (public_id, secret_sha256, job_id, attempt, \
                    runner_id, project_id, sha, expires_at) \
@@ -345,10 +360,10 @@ pub async fn claim_with(
             .await
             .map_err(|e| query_error(QUERY, e))?;
             tx.commit().await.map_err(|e| query_error(QUERY, e))?;
-            Ok(Some((row, pipeline, expires, claimable_ms)))
+            Ok(Some((row, pipeline, expires, claimable_ms, hook_test_part)))
         })
         .await?;
-    let Some((row, pipeline, token_expires_at, claimable_ms)) = claimed else {
+    let Some((row, pipeline, token_expires_at, claimable_ms, hook_test_part)) = claimed else {
         return Ok(None);
     };
     let (job_id, attempt, name, stage, image, timeout_s, tags, secrets, lease_until) = row;
@@ -374,6 +389,7 @@ pub async fn claim_with(
         // A clock that stepped back reads as "just now".
         claimable_for: Duration::from_millis(u64::try_from(claimable_ms).unwrap_or(0)),
         token,
+        hook_test_part,
     }))
 }
 

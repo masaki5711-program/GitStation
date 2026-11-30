@@ -724,7 +724,7 @@ pub async fn pipelines_due_for_check(db: &Db, limit: i64) -> Result<Vec<i64>, Fo
     db.within(QUERY, async {
         sqlx::query_scalar(
             "SELECT id FROM forge.ci_pipelines WHERE check_status IS DISTINCT FROM status \
-             AND source <> 'autofix' ORDER BY id LIMIT $1",
+             AND source NOT IN ('autofix', 'hook_test') ORDER BY id LIMIT $1",
         )
         .bind(limit)
         .fetch_all(db.pool().executor())
@@ -806,7 +806,8 @@ pub async fn record_pipeline_check(
                     "SELECT p.status, p.sha, p.check_status, p.error_code, \
                        CASE WHEN p.source = $3 THEN p.merge_request_id END, \
                        NOT EXISTS (SELECT 1 FROM forge.ci_pipelines q WHERE \
-                         q.project_id = p.project_id AND q.sha = p.sha AND q.id > p.id) \
+                         q.project_id = p.project_id AND q.sha = p.sha AND q.id > p.id \
+                         AND q.source <> 'hook_test') \
                      FROM forge.ci_pipelines p WHERE p.id = $1 AND p.project_id = $2 \
                      FOR UPDATE OF p SKIP LOCKED",
                 )

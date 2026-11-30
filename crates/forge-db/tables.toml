@@ -1064,6 +1064,14 @@ guarded = false
 kind = "derived"
 ro_columns = ["*"]
 
+# Plan 16 A5b (20270118100000): which part a `hook_test` pipeline tests —
+# written with the pipeline by the publish step (audited as
+# `agent_part.hook_test_started`), removed with the project by the purge.
+[tables.agent_hook_tests]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
 # ── Plan 20 K2 (20270107100000, ADR-0040): the search index — derived,
 # rebuilt from the source tables at any time (`forge search reindex`) ──
 [tables.search_entries]

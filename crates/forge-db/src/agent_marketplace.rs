@@ -45,12 +45,24 @@
 //! - Reads: [`list_parts`], [`part`], [`version`], [`version_files`],
 //!   [`parts_source`], [`tag_pushers`], [`users_by_email`],
 //!   [`newest_pipeline_at`].
+//!
+//! A5b (ADR-0032 Amendment A5b) adds the server-decided hook test:
+//!
+//! - [`start_hook_test`]: a `hook_test` pipeline with its one fixed job
+//!   (the caller passes forge-agent's definition), its
+//!   `forge.agent_hook_tests` row and one `agent_part.hook_test_started`
+//!   audit row (on the parts project) in one transaction — at most one per
+//!   (project, slug, sha): a test that exists is returned, nothing written.
+//! - [`hook_test_at`]: that test's pipeline, status and its job's error code.
+//! - [`newest_pipeline_at`] never answers a `hook_test` pipeline (a test is
+//!   not the commit's pipeline).
 
-use forge_core::{GroupId, ProjectId, UserId};
+use forge_core::{GroupId, ObjectId, ProjectId, RefName, UserId};
 use forge_errors::{ErrorCode, ForgeError};
 use sqlx::postgres::PgConnection;
 
 use crate::change::{AuditEntry, ChangeContext, ChangeRecord, ChangeTx, Outcome, Settle};
+use crate::pipelines::{CopyMark, NewCiJob, NewPipeline, PipelineRequest, Planned, Source};
 use crate::{query_error, read_query_error, Db};
 
 /// The audit resource of a signing key's change (written by
@@ -720,7 +732,7 @@ pub async fn newest_pipeline_at(
     db.within(QUERY, async {
         sqlx::query_as(
             "SELECT id, status FROM forge.ci_pipelines WHERE project_id = $1 AND sha = $2 \
-             ORDER BY id DESC LIMIT 1",
+             AND source <> 'hook_test' ORDER BY id DESC LIMIT 1",
         )
         .bind(project.get())
         .bind(sha)
@@ -729,6 +741,227 @@ pub async fn newest_pipeline_at(
         .map_err(|e| query_error(QUERY, e))
     })
     .await
+}
+
+/// The audit action of a hook test started by a publish (A5b).
+pub const HOOK_TEST_STARTED: &str = "agent_part.hook_test_started";
+
+/// A hook test to start (A5b): the part directory at the commit, and the
+/// one fixed job (`forge_agent::hook_test`, built by the caller).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewHookTest {
+    pub project: ProjectId,
+    pub slug: String,
+    /// The parts repository's default branch (`refs/heads/…`).
+    pub git_ref: RefName,
+    pub sha: ObjectId,
+    pub job_name: String,
+    pub stage: String,
+    /// Digest-pinned (`agent.hook_test_image`).
+    pub image: String,
+    pub timeout_s: i32,
+    /// sha256 (hex) of the definition's bytes.
+    pub definition_hash: String,
+    /// The person whose publish starts it.
+    pub requested_by: UserId,
+}
+
+/// A part's hook test at one commit, as read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookTest {
+    pub pipeline_id: i64,
+    /// The pipeline's status (`pending`, `running`, `succeeded`, `failed`,
+    /// `canceled`).
+    pub status: String,
+    /// The job's error code (`FG-CI-0010` for a timeout), if any.
+    pub job_error_code: Option<String>,
+}
+
+/// What [`start_hook_test`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookTestStart {
+    /// Written now: the new pipeline.
+    Started(i64),
+    /// The part already had a test at that commit: nothing written.
+    Existing(HookTest),
+}
+
+const HOOK_TEST_QUERY: &str = "SELECT p.id, p.status, \
+     (SELECT j.error_code FROM forge.ci_jobs j WHERE j.pipeline_id = p.id ORDER BY j.id LIMIT 1) \
+     FROM forge.agent_hook_tests t JOIN forge.ci_pipelines p ON p.id = t.pipeline_id \
+     WHERE t.project_id = $1 AND t.slug = $2 AND t.sha = $3 AND p.source = 'hook_test'";
+
+type HookTestRow = (i64, String, Option<String>);
+
+fn hook_test_of(row: HookTestRow) -> HookTest {
+    HookTest {
+        pipeline_id: row.0,
+        status: row.1,
+        job_error_code: row.2,
+    }
+}
+
+/// `slug`'s hook test at `sha` in `project` (`None`: none was started).
+pub async fn hook_test_at(
+    db: &Db,
+    project: ProjectId,
+    slug: &str,
+    sha: &str,
+) -> Result<Option<HookTest>, ForgeError> {
+    const QUERY: &str = "agent_marketplace.hook_test_at";
+    let row: Option<HookTestRow> = db
+        .within(QUERY, async {
+            sqlx::query_as(HOOK_TEST_QUERY)
+                .bind(project.get())
+                .bind(slug)
+                .bind(sha)
+                .fetch_optional(db.write_pool())
+                .await
+                .map_err(|e| query_error(QUERY, e))
+        })
+        .await?;
+    Ok(row.map(hook_test_of))
+}
+
+async fn existing_hook_test(
+    conn: &mut PgConnection,
+    new: &NewHookTest,
+) -> Result<Option<HookTest>, ForgeError> {
+    let row: Option<HookTestRow> = sqlx::query_as(HOOK_TEST_QUERY)
+        .bind(new.project.get())
+        .bind(&new.slug)
+        .bind(new.sha.as_str())
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| query_error("agent_marketplace.existing_hook_test", e))?;
+    Ok(row.map(hook_test_of))
+}
+
+async fn insert_hook_test_row(
+    conn: &mut PgConnection,
+    new: &NewHookTest,
+    pipeline_id: i64,
+    request_id: &str,
+) -> Result<bool, ForgeError> {
+    let inserted: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO forge.agent_hook_tests (project_id, slug, sha, pipeline_id, requested_by, \
+           request_id) VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (project_id, slug, sha) DO NOTHING RETURNING id",
+    )
+    .bind(new.project.get())
+    .bind(&new.slug)
+    .bind(new.sha.as_str())
+    .bind(pipeline_id)
+    .bind(new.requested_by.get())
+    .bind(request_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(|e| query_error("agent_marketplace.insert_hook_test", e))?;
+    Ok(inserted.is_some())
+}
+
+fn hook_test_pipeline(new: &NewHookTest, request_id: &str) -> NewPipeline {
+    NewPipeline {
+        request: PipelineRequest {
+            project: new.project,
+            git_ref: new.git_ref.clone(), // clone: the request owns it
+            sha: new.sha.clone(),         // clone: as git_ref
+            source: Source::HookTest,
+            merge_request: None,
+            triggered_by: Some(new.requested_by),
+        },
+        request_id: request_id.to_owned(),
+        definition_hash: Some(new.definition_hash.clone()), // clone: as git_ref
+        protected: false,
+        // Not measured: the test's log is closed to agents (C5), like any
+        // pipeline whose marks are unknown.
+        copy_mark: CopyMark::Undecided,
+        planned: Planned::Jobs(vec![NewCiJob {
+            name: new.job_name.clone(), // clone: as git_ref
+            stage: new.stage.clone(),   // clone: as git_ref
+            wave: 0,
+            needs: Vec::new(),
+            image: new.image.clone(), // clone: as git_ref
+            timeout_s: new.timeout_s,
+            tags: Vec::new(),
+            secrets: Vec::new(),
+            manual: false,
+            artifacts_keep: false,
+        }]),
+        ai_eval_job: None,
+    }
+}
+
+/// What the start's transaction found or wrote.
+enum Begun {
+    Written(i64),
+    Found(HookTest),
+    /// A concurrent publish wrote the row first (rolled back).
+    Raced,
+}
+
+/// Start `new` (module docs): the pipeline, its job, the test's row and
+/// one `agent_part.hook_test_started` audit row on (`project`, the parts
+/// project) in one transaction. A test of the same (project, slug, sha) —
+/// found, or written by a concurrent publish — is returned instead and
+/// nothing is written.
+pub async fn start_hook_test(
+    db: &Db,
+    ctx: &ChangeContext,
+    new: &NewHookTest,
+) -> Result<HookTestStart, ForgeError> {
+    let request_id = ctx.request_id.as_str().to_owned();
+    let pipeline = hook_test_pipeline(new, &request_id);
+    let mut tx = ChangeTx::begin(db, ctx).await?;
+    let outcome = async {
+        if let Some(found) = tx.step(|c| existing_hook_test(c, new)).await? {
+            return Ok(Settle::Discard(Begun::Found(found)));
+        }
+        let pipeline = &pipeline;
+        let pipeline_id = tx
+            .step(|c| crate::pipelines::insert_hook_test(c, pipeline))
+            .await?;
+        let rid = request_id.as_str();
+        if !tx
+            .step(|c| insert_hook_test_row(c, new, pipeline_id, rid))
+            .await?
+        {
+            return Ok(Settle::Discard(Begun::Raced));
+        }
+        let record = ChangeRecord {
+            audit: AuditEntry {
+                action: HOOK_TEST_STARTED,
+                outcome: Outcome::Succeeded,
+                resource_type: "project",
+                resource_id: Some(new.project.get()),
+                project_id: Some(new.project),
+                error_code: None,
+                details: serde_json::json!({
+                    "slug": new.slug,
+                    "sha": new.sha.as_str(),
+                    "pipeline_id": pipeline_id,
+                    "image": new.image,
+                    "definition_hash": new.definition_hash,
+                }),
+            },
+            affected: Vec::new(),
+            events: Vec::new(),
+        };
+        Ok(Settle::Commit(record, Begun::Written(pipeline_id)))
+    }
+    .await;
+    match tx.settle(HOOK_TEST_STARTED, outcome).await? {
+        Begun::Written(id) => Ok(HookTestStart::Started(id)),
+        Begun::Found(test) => Ok(HookTestStart::Existing(test)),
+        Begun::Raced => hook_test_at(db, new.project, &new.slug, new.sha.as_str())
+            .await?
+            .map(HookTestStart::Existing)
+            .ok_or_else(|| {
+                ForgeError::new(ErrorCode::Internal)
+                    .with_context("reason", "hook_test_vanished")
+                    .with_context("slug", new.slug.clone()) // clone: the context owns it
+            }),
+    }
 }
 
 /// A version as locked for a change: id, part, channel, state.

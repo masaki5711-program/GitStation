@@ -18,7 +18,9 @@
 //!    (`parse_part`, `scan`: the same code as `gstn agent verify`), checks
 //!    that the commit is on the default branch (it went through a merge
 //!    request) and that the newest pipeline on it succeeded
-//!    (`FG-AGENT-0004`), signs the digest with the server key (the file's
+//!    (`FG-AGENT-0004`), that the server-decided hook test of the part at
+//!    that commit succeeded (`FG-AGENT-0017`; the first publish of a
+//!    commit starts it and is refused, A5b), signs the digest with the server key (the file's
 //!    highest kid, registered and current: `FG-AGENT-0014` otherwise),
 //!    verifies the signature with the registered public key, and writes the
 //!    part, the version (`beta`), its files and the audit row in one
@@ -36,12 +38,20 @@
 //! configuration from published versions — the Dry-Run plan, the build's
 //! record, the rules-only recommendation.
 //!
-//! The server-decided hook test job of plan 16 A5 is not built yet
-//! (ADR-0032 Amendment A5: the follow-up A5b); until then the pipeline of
-//! the parts repository is what must be green.
+//! **The hook test** (plan 16 A5b, ADR-0032 Amendment A5b): one fixed CI
+//! job per (part, commit) that the author cannot change — the definition
+//! is `forge_agent::hook_test::definition(agent.hook_test_image)`, never
+//! the repository's `.forge-ci.yml`; the runner builds the same bytes and
+//! runs it with no network and a read-only work tree. It is a pipeline of
+//! the parts project with source `hook_test`, written with its
+//! `forge.agent_hook_tests` row and an `agent_part.hook_test_started`
+//! audit row by the publish that found none (that publish is refused:
+//! `reason=started`). Missing configuration, a running, failed or
+//! canceled test all refuse (`FG-AGENT-0017`, fail closed).
 
 use std::time::Duration;
 
+use forge_agent::hook_test;
 use forge_agent::{
     parse_part, scan, worst, Capability, EntryKind, KeyRing, Part, Problem, ScanPolicy, TreeEntry,
     MAX_PART_BYTES, MAX_PART_FILES,
@@ -55,8 +65,8 @@ use forge_core::{
     GroupId, ObjectId, ProjectId, RefName, RepoId, RepositoryState, RequestId, UserId,
 };
 use forge_db::agent_marketplace::{
-    self as db, NewPartFile, NewPartVersion, PartSummary, StoredFile, StoredSigningKey,
-    StoredVersion,
+    self as db, HookTestStart, NewHookTest, NewPartFile, NewPartVersion, PartSummary, StoredFile,
+    StoredSigningKey, StoredVersion,
 };
 use forge_db::change::{Actor, ChangeContext};
 use forge_db::Db;
@@ -133,6 +143,10 @@ fn manifest_invalid(reason: &'static str) -> ForgeError {
 
 fn checks_not_green(reason: &'static str) -> ForgeError {
     ForgeError::new(ErrorCode::PartChecksNotGreen).with_context("reason", reason)
+}
+
+fn hook_test_not_passed(reason: &'static str) -> ForgeError {
+    ForgeError::new(ErrorCode::PartHookTestNotPassed).with_context("reason", reason)
 }
 
 fn key_file(reason: &'static str) -> ForgeError {
@@ -534,10 +548,20 @@ impl Marketplace {
             Action::AgentPartPublish,
             &Resource::Agent(AgentResource::Part(decided)),
         )?;
-        self.on_default_branch(source.repo, &target.source_sha)
+        let branch = self
+            .on_default_branch(source.repo, &target.source_sha)
             .await?;
         let pipeline = self
             .green_pipeline(source.project, &target.source_sha)
+            .await?;
+        // A5b: a version that is published already is refused before a
+        // hook test is queued for it (the transaction checks again).
+        if db::version(&self.db, &m.slug, &m.version).await?.is_some() {
+            return Err(ForgeError::new(ErrorCode::PartVersionExists)
+                .with_context("reason", "version_exists"));
+        }
+        let hook_test = self
+            .hook_test_passed(request, proof, user, source.project, branch)
             .await?;
         let (kid, signature) = self.sign(&part).await?;
         let new = NewPartVersion {
@@ -588,6 +612,7 @@ impl Marketplace {
             digest = %new.digest,
             key_id = %new.key_id,
             ci_pipeline_id = new.ci_pipeline_id,
+            hook_test_pipeline_id = hook_test,
             files = new.files.len(),
             published_by = user.get(),
             "agent part version published (beta)"
@@ -597,8 +622,9 @@ impl Marketplace {
             .ok_or_else(|| internal("published_version_missing"))
     }
 
-    /// The commit is reachable from the default branch's tip.
-    async fn on_default_branch(&self, repo: RepoId, sha: &str) -> Result<(), ForgeError> {
+    /// The commit is reachable from the default branch's tip: that
+    /// branch's ref.
+    async fn on_default_branch(&self, repo: RepoId, sha: &str) -> Result<RefName, ForgeError> {
         let refs = self.browse.refs(repo).await?;
         let Some(branch) = refs.default_branch.clone() else {
             return Err(checks_not_green("not_on_default_branch").with_context("detail", "no_head"));
@@ -614,7 +640,7 @@ impl Marketplace {
         let commit = ObjectId::parse(sha).map_err(|_| internal("pinned_sha_invalid"))?;
         let tip = ObjectId::parse(&tip).map_err(|_| internal("tip_sha_invalid"))?;
         match self.browse.merge_base(repo, &commit, &tip).await? {
-            Some(base) if base == commit => Ok(()),
+            Some(base) if base == commit => Ok(name),
             _ => Err(checks_not_green("not_on_default_branch").with_context("sha", sha.to_owned())),
         }
     }
@@ -627,6 +653,80 @@ impl Marketplace {
             Some((id, status)) => Err(checks_not_green("pipeline_not_green")
                 .with_context("pipeline_id", id)
                 .with_context("status", status)),
+        }
+    }
+
+    /// A5b: the server-decided hook test of the proof's part at its pinned
+    /// commit succeeded: its pipeline id. None yet: start it (one
+    /// transaction with its audit row) and refuse (`started`); pending or
+    /// running (`running`), failed or canceled (`failed`), no image
+    /// configured (`not_configured`): refuse. Fail closed: only
+    /// `succeeded` passes.
+    async fn hook_test_passed(
+        &self,
+        request: &MarketplaceRequest,
+        proof: &Authorized<AgentPartCtx>,
+        user: UserId,
+        project: ProjectId,
+        branch: RefName,
+    ) -> Result<i64, ForgeError> {
+        let target = proof.ctx().target();
+        let sha = target.source_sha.as_str();
+        let Some(image) = self.config.hook_test_image.as_deref() else {
+            return Err(hook_test_not_passed("not_configured"));
+        };
+        let found = match db::hook_test_at(&self.db, project, &target.slug, sha).await? {
+            Some(found) => found,
+            None => {
+                let definition_hash = hook_test::definition_hash(image)
+                    .ok_or_else(|| hook_test_not_passed("not_configured"))?;
+                let new = NewHookTest {
+                    project,
+                    slug: target.slug.clone(), // clone: the row owns it
+                    git_ref: branch,
+                    sha: ObjectId::parse(sha).map_err(|_| internal("pinned_sha_invalid"))?,
+                    job_name: hook_test::JOB_NAME.to_owned(),
+                    stage: hook_test::STAGE.to_owned(),
+                    image: image.to_owned(),
+                    timeout_s: i32::try_from(hook_test::TIMEOUT_S)
+                        .map_err(|_| internal("hook_test_timeout"))?,
+                    definition_hash,
+                    requested_by: user,
+                };
+                let ctx = change_context(request, proof.principal(), user);
+                match db::start_hook_test(&self.db, &ctx, &new).await? {
+                    HookTestStart::Started(pipeline_id) => {
+                        tracing::info!(
+                            target: "forge_marketplace",
+                            event = "forge.agent.hook_test_started",
+                            request_id = %request.request_id,
+                            slug = %target.slug,
+                            sha = %sha,
+                            pipeline_id,
+                            "agent part hook test queued"
+                        );
+                        return Err(hook_test_not_passed("started")
+                            .with_context("pipeline_id", pipeline_id)
+                            .with_context("sha", sha.to_owned()));
+                    }
+                    HookTestStart::Existing(found) => found,
+                }
+            }
+        };
+        match found.status.as_str() {
+            "succeeded" => Ok(found.pipeline_id),
+            "pending" | "running" => Err(hook_test_not_passed("running")
+                .with_context("pipeline_id", found.pipeline_id)
+                .with_context("status", found.status)),
+            _ => {
+                let mut e = hook_test_not_passed("failed")
+                    .with_context("pipeline_id", found.pipeline_id)
+                    .with_context("status", found.status);
+                if let Some(code) = found.job_error_code {
+                    e = e.with_context("job_error_code", code);
+                }
+                Err(e)
+            }
         }
     }
 

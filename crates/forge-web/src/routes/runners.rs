@@ -196,6 +196,16 @@ pub struct ClaimedJobBody {
     /// `autofix.fixers.<name>` of the definition at `sha`, then upload the
     /// work tree as `autofix.bundle` (one transport commit on `sha`).
     pub autofix: bool,
+    /// Plan 16 A5b (ADR-0032 Amendment A5b): the job is the server-decided
+    /// hook test of an agent part: its definition is
+    /// `forge_agent::hook_test::definition(image)` (never `.forge-ci.yml`
+    /// at `sha`; `definition_hash` is its sha256), the work tree is
+    /// mounted read-only and `hook_test_part` names the part directory.
+    pub hook_test: bool,
+    /// The part directory (slug) a hook test runs in; `null` for every
+    /// other job.
+    #[schema(required = true)]
+    pub hook_test_part: Option<String>,
 }
 
 /// One secret released with a claim (M4 C6).
@@ -527,6 +537,8 @@ fn claimed_body(grant: ClaimGrant) -> ClaimedJobBody {
         job_token: c.token.reveal(),
         job_token_expires_at: c.token_expires_at,
         autofix: c.pipeline.source == forge_pipelines::Source::Autofix,
+        hook_test: c.pipeline.source == forge_pipelines::Source::HookTest,
+        hook_test_part: c.hook_test_part,
     }
 }
 

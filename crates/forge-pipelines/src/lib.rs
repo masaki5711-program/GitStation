@@ -443,6 +443,9 @@ impl Pipelines {
                 // M4 C14: an autofix pipeline is written by the autofix
                 // worker from the target branch's fixer, never planned here.
                 Source::Autofix => return Err(internal("autofix_not_planned")),
+                // Plan 16 A5b: a hook test is written by the marketplace's
+                // publish step from forge_agent::hook_test, never planned here.
+                Source::HookTest => return Err(internal("hook_test_not_planned")),
             },
             branch: branch.to_owned(),
             protected: protected_push(request, rules),

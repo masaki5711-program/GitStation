@@ -9,7 +9,12 @@
 //! 4. `.forge-ci.yml` at the SHA: its sha256 must be the claim's
 //!    `definition_hash`, it must parse, and it must still hold the job
 //!    with the claimed image and timeout (`FG-CI-0008` otherwise — no
-//!    container is started);
+//!    container is started). Plan 16 A5b: a hook test claim
+//!    (`hook_test`) never reads the commit's `.forge-ci.yml`: its
+//!    definition is `forge_agent::hook_test::definition(image)`, held to
+//!    the same hash and checks; the claim must name a slug and the one
+//!    fixed job without secrets, the work tree is mounted read-only and
+//!    the slug is the container's `FORGE_HOOK_TEST_PART`;
 //! 5. checkout, the script written to a read-only mount;
 //! 6. Podman: one container (`create`, then `start --attach`), no
 //!    network, read-only root, killed and removed at the timeout
@@ -44,6 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use forge_client::forge_agent::hook_test;
 use forge_client::forge_ci;
 use forge_core::{telemetry, ObjectId, RequestId};
 use forge_errors::{ErrorCode, ForgeError, Lang};
@@ -247,6 +253,35 @@ fn is_job_container(name: &str) -> bool {
     number(job) && number(attempt)
 }
 
+/// Plan 16 A5b: a hook test claim's part directory (`None`: not a hook
+/// test). Refused (`FG-CI-0008 reason=hook_test_claim_invalid`, before
+/// anything runs) unless it names a slug, the one fixed job, and nothing
+/// a hook test never has (secrets, an autofix fixer) — and a part
+/// directory on any other claim is refused the same way.
+fn hook_test_claim(job: &ClaimedJob) -> Result<Option<&str>, ForgeError> {
+    if !job.hook_test {
+        return match job.hook_test_part {
+            None => Ok(None),
+            Some(_) => Err(mismatch("hook_test_claim_invalid")),
+        };
+    }
+    let part = job
+        .hook_test_part
+        .as_deref()
+        .filter(|p| hook_test::valid_part_dir(p))
+        .ok_or_else(|| mismatch("hook_test_claim_invalid"))?;
+    let fixed = job.name == hook_test::JOB_NAME
+        && job.stage == hook_test::STAGE
+        && !job.autofix
+        && !job.secrets_allowed
+        && job.secret_names.is_empty()
+        && job.secrets.is_empty();
+    if !fixed {
+        return Err(mismatch("hook_test_claim_invalid"));
+    }
+    Ok(Some(part))
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -443,6 +478,7 @@ impl Executor {
             return Err(ForgeError::new(ErrorCode::JobImageNotAllowed)
                 .with_context("image", job.image.chars().take(300).collect::<String>()));
         }
+        let hook_test = hook_test_claim(job)?;
         // 2. A fresh job directory.
         self.workspace
             .wipe()
@@ -476,7 +512,17 @@ impl Executor {
             return Err(fetch_failed("verify", "sha_mismatch"));
         }
         // 4. The definition at the pinned commit.
-        let bytes = self.definition(&dirs, &sha, stop, sink)?;
+        // Plan 16 A5b: a hook test's definition is forge's own, built here
+        // for the claimed image — the commit's `.forge-ci.yml` is never read.
+        let bytes = match hook_test {
+            Some(_) => {
+                sink.line("server-decided hook test (the commit's .forge-ci.yml is not read)");
+                hook_test::definition(&job.image)
+                    .ok_or_else(|| mismatch("image_mismatch"))?
+                    .into_bytes()
+            }
+            None => self.definition(&dirs, &sha, stop, sink)?,
+        };
         let actual = sha256_hex(&bytes);
         if actual != expected {
             return Err(mismatch("hash_mismatch")
@@ -641,6 +687,7 @@ impl Executor {
             sha: sha.as_str(),
             pod,
             env_file: env_file.as_deref(),
+            hook_test_part: hook_test,
         });
         sink.line(&format!("running {} in {name}", job.image));
         started.container = true;

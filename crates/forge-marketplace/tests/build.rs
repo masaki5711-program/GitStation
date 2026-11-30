@@ -106,6 +106,7 @@ async fn world() -> World {
             signing_keys_file: None,
             parts_repository: "agents/parts".to_owned(),
             mcp_allowed_hosts: Vec::new(),
+            hook_test_image: None,
         },
     );
     World {

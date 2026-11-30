@@ -9,16 +9,23 @@ SQL は `forge_db::agent_marketplace`、判定は `forge_auth::authorize()`、�
 |---|---|
 | `Marketplace::new(db, browse, AgentConfig)` | `forge serve` が作る。`agent.parts_repository`（既定 `marketplace/parts`）、`agent.signing_keys_file`、`agent.mcp_allowed_hosts` |
 | `load_for_publish(slug, tag, viewer)` | 公開のルートのローダー: 部品のリポジトリとそのグループ、tag（git）、tag を押した人（push の監査だけ。tagger は信じない）、tag の裏の人（tagger・author・committer をメールでアカウントに）、`network` の能力 → `AgentPartCtx`。**tag が今指すコミットを固定する** |
-| `publish`（`AgentPartPublish`） | 固定したコミットの `<slug>/` を読み、`parse_part` → `scan`（`gstn agent verify` と同じコード）→ 既定の枝に入っているか → そのコミットの最新のパイプラインが成功か（FG-AGENT-0004）→ 鍵ファイルのいちばん大きい kid で署名（登録済み・退役も失効もしていない・同じ公開鍵、でなければ FG-AGENT-0014）→ 登録した公開鍵で確かめ → 部品・版（beta）・ファイル・監査の行を 1 つのトランザクションで |
+| `publish`（`AgentPartPublish`） | 固定したコミットの `<slug>/` を読み、`parse_part` → `scan`（`gstn agent verify` と同じコード）→ 既定の枝に入っているか → そのコミットの最新のパイプラインが成功か（FG-AGENT-0004）→ すでに公開した版でないか（FG-AGENT-0012）→ サーバーが決めたフックの試験がそのコミットで成功か（FG-AGENT-0017、A5b: 無ければ積んで断る）→ 鍵ファイルのいちばん大きい kid で署名（登録済み・退役も失効もしていない・同じ公開鍵、でなければ FG-AGENT-0014）→ 登録した公開鍵で確かめ → 部品・版（beta）・ファイル・監査の行を 1 つのトランザクションで |
 | `load_version` / `promote`（`AgentPartPromote`）/ `revoke`（`AgentPartRevoke`） | 昇格は公開の監査の行が記録した事実（押した人・裏の人）で判定する。取り消しは理由 1〜500 文字、最終（FG-AGENT-0006） |
 | `plan_build` / `recommend_for` / `record_build`（A7） | ビルダーの Dry-Run と記録、規則だけの推薦（`builder`） |
 | `plan_update` / `ask_update` / `AgentUpdater`（A9） | 更新の MR（`updates`）: lock の各部品を取り消していない最新の stable へ（下げない。取り消した版で置き換えが無ければ外す）、`adapter` でベースモデルを移す（世代の移行）。`AgentUpdater::run` はジョブ `agent.update_merge_request`（`forge serve`）の中身で、頼んだ人か最後にビルドを頼んだ人の今の権限で判定し、A7 の枝 `agent-builder/<要約>` にボットのコミットを書いて MR を 1 回だけ開く。取り消しは同じトランザクションで、その版を選んだビルドのある各プロジェクトにジョブを入れる |
 | `revoked_at_tip`（A12） | 既定の枝の先端の lock のうち、もう公開されていない（取り消した）版の `slug@version`（lock が無ければ `None`）。読むだけ、計画と同じ上限。`forge doctor` の `agent.revoked_in_use` が使う |
 | `list` / `part` / `version` / `keys` | 目録（`AgentPartList`）、部品（`AgentPartRead`）、公開鍵（`AgentKeyRead`、`gstn` の `agent-keys.json` の形） |
 
-**エラーコード**: FG-AGENT-0001・0004・0005・0006・0008・0012・0013・0014・0015・0016（`errors.toml`）。**runbook**: `agent-signing-key`、`agent-supply-chain`。
+**フックの試験（A5b、ADR-0032 Amendment A5b）**: 定義は `forge_agent::hook_test::definition(agent.hook_test_image)`（部品のリポジトリの
+`.forge-ci.yml` は読まない）。`forge_db::agent_marketplace::start_hook_test` が source `hook_test` のパイプラインとジョブ 1 つ・
+`forge.agent_hook_tests` の行・監査 `agent_part.hook_test_started` を 1 つのトランザクションで書く（部品・コミットごとに 1 回）。Runner は同じ
+バイト列を作って hash を確かめ、作業ツリーを読み取り専用で、ネットワークなしで動かす。成功だけが通る（`not_configured`・`started`・
+`running`・`failed` は断る）。
+
+**エラーコード**: FG-AGENT-0001・0004・0005・0006・0008・0012・0013・0014・0015・0016・0017（`errors.toml`）。**runbook**: `agent-signing-key`、`agent-supply-chain`。
 
 **落とし穴**
 - 公開した版は変わらない。tag を動かしても公開済みには効かず、同じ版の再公開は FG-AGENT-0012（`moved_tag_after_publish_has_no_effect`）。
 - tag を押した人が分からない（監査の行が無い、100 を超える ref の push、再生した push、サービスアカウント・代理の push）ときは公開できない（閉じる側）。
-- サーバーが決めたフックの試験のジョブ（計画 16 A5）はまだ無い（A5b）。それまでは部品のリポジトリのパイプラインが緑であることだけを求める。
+- 公開の最初の 1 回は、フックの試験を積んで FG-AGENT-0017 `started` で断る（試験が終わってから、もう一度公開する）。失敗した試験は作り直さない（`gstn ci retry` か、直した新しいコミット）。
+- `agent.hook_test_image` が無いと何も公開できない（閉じる側）。
