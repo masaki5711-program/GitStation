@@ -101,6 +101,11 @@ pub struct ConflictPredictor {
     /// `limits.paths_max` too (more paths: unknown), so
     /// [`Self::with_limits`] starts a cache of its own.
     sides: Arc<Mutex<SideCache>>,
+    /// ADR-0037 Amendment 2026-11-30 k: the path diffs are built through
+    /// this browser's long-lived `cat-file` first (git's very bytes, kept
+    /// for the pair: `prime_raw_diff`); `None`, or not answered there:
+    /// `diff-tree`, as before.
+    browser: Option<forge_git::browse::Browser>,
 }
 
 /// How many side reads [`SideCache`] keeps.
@@ -333,7 +338,16 @@ impl ConflictPredictor {
             limits: ScanLimits::default(),
             path_filter: false,
             sides: Arc::new(Mutex::new(SideCache::default())),
+            browser: None,
         }
+    }
+
+    /// ADR-0037 Amendment 2026-11-30 k: build the path diffs through
+    /// `browser`'s long-lived process when it can (`forge worker`).
+    #[must_use]
+    pub fn with_browser(mut self, browser: forge_git::browse::Browser) -> Self {
+        self.browser = Some(browser);
+        self
     }
 
     /// Plan 18 S6: scan only the peers whose changed paths may interact
@@ -466,6 +480,14 @@ impl ConflictPredictor {
         to: &ObjectId,
         timeout: Duration,
     ) -> Result<Paths, ForgeError> {
+        // ADR-0037 Amendment 2026-11-30 k: kept for the pair when the
+        // long-lived process answers (then `deleted_paths` of the same
+        // pair, right after, starts no git either).
+        if let Some(browser) = &self.browser {
+            browser
+                .prime_raw_diff(&self.git, repo, (from, to), timeout)
+                .await;
+        }
         let paths = self
             .git
             .changed_paths(

@@ -1,8 +1,9 @@
 //! The git (and push record) reads of one approval evaluation, under one
 //! [`Budget`] (module docs of `approvals`).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use forge_core::{ObjectId, RepoId};
@@ -133,7 +134,13 @@ impl ReviewGit {
                 let changed = self
                     .changed(asker, mr, (head, tip), stored.as_ref(), budget)
                     .await;
-                let range = self.range(asker, mr, head, tip, budget).await;
+                // ADR-0037 Amendment 2026-11-30 k: the head's range on an
+                // earlier tip still answers when the target only moved
+                // forward over none of its commits; else git, as before.
+                let range = match self.carried_range(asker, mr, head, tip, budget).await {
+                    Some(range) => range,
+                    None => self.range(asker, mr, head, tip, budget).await,
+                };
                 self.kept().keep_pair(pair, &changed, &range);
                 (changed, range)
             }
@@ -194,6 +201,9 @@ impl ReviewGit {
                     return ChangedPathsFact::Unknown("timeout");
                 }
             };
+            // ADR-0037 Amendment 2026-11-30 k: through the long-lived
+            // process when it answers (git's bytes), else git below.
+            self.prime(asker.repo, (tip, result), timeout).await;
             match self
                 .git
                 .changed_paths(
@@ -252,6 +262,7 @@ impl ReviewGit {
                 return ChangedPathsFact::Unknown("timeout");
             }
         };
+        self.prime(asker.repo, (tip, &tree), timeout).await;
         match self
             .git
             .changed_paths(
@@ -270,6 +281,84 @@ impl ReviewGit {
                 ChangedPathsFact::Unknown(git_reason(&e))
             }
         }
+    }
+
+    /// ADR-0037 Amendment 2026-11-30 k: the range of (`head`, `tip`)
+    /// from the range git gave for `head` on an earlier tip `from` —
+    /// `R = commits(head) - commits(from)` — when `tip` is `from` moved
+    /// forward (`from` an ancestor of `tip`) over the commits `N` and none
+    /// of `R` is in `N`: then `commits(tip) = commits(from) + N`, so
+    /// `commits(head) - commits(tip) = R - N = R`, the same commits, and
+    /// in git's order (a commit of `R` is reached only through commits of
+    /// `R`, so the commits `tip` adds to the walk do not move them). `N` is
+    /// one `rev-list` per (`from`, `tip`), kept: the merge requests on the
+    /// same moves share it. `None`: not carried (nothing kept for `head`,
+    /// `tip` is not `from` moved forward, `N` too long, a commit of `R` in
+    /// `N`, git failed, fewer than two calls of the budget left) - the
+    /// caller reads the range from git as before.
+    async fn carried_range(
+        &self,
+        asker: Asker<'_>,
+        mr: &StoredMergeRequest,
+        head: &ObjectId,
+        tip: &ObjectId,
+        budget: &mut Budget,
+    ) -> Option<RangeRead> {
+        // clone: the keys own their ids
+        let (from, commits) = self.kept().latest_range(&(asker.repo, head.clone()))?;
+        if &from == tip {
+            return None;
+        }
+        let key: MoveKey = (asker.repo, from.clone(), tip.clone()); // clone: as above
+        let kept = self.kept().moved(&key);
+        let moved = match kept {
+            Some(moved) => moved,
+            None => {
+                // The range itself still has a call if this one is spent.
+                if budget.calls_left() < 2 {
+                    return None;
+                }
+                let timeout = budget.next().ok()?;
+                let read = self
+                    .git
+                    .moved_since(&self.storage, asker.repo, (&from, tip), MOVED_MAX, timeout)
+                    .await;
+                match read {
+                    Ok(found) => {
+                        let found = found.map(|c| Arc::new(c.into_iter().collect::<HashSet<_>>()));
+                        // clone: the kept answer and this evaluation share it
+                        self.kept().keep_move(key, found.clone());
+                        found
+                    }
+                    Err(e) => {
+                        tracing::debug!(
+                            target: "forge_review",
+                            event = "forge.review.range_move_unread",
+                            request_id = %asker.request_id,
+                            merge_request_id = mr.id.get(),
+                            error_code = e.code().id(),
+                            "the target's move could not be read; the range is read from git"
+                        );
+                        None
+                    }
+                }
+            }
+        }?;
+        if commits.iter().any(|c| moved.contains(c)) {
+            return None;
+        }
+        tracing::debug!(
+            target: "forge_review",
+            event = "forge.review.range_carried",
+            request_id = %asker.request_id,
+            merge_request_id = mr.id.get(),
+            head_sha = head.as_str(),
+            from_sha = from.as_str(),
+            tip_sha = tip.as_str(),
+            commits = commits.len(),
+            "the head's range on an earlier tip answers the moved tip"
+        );
+        Some(RangeRead::Commits(commits))
     }
 
     /// The range's commits (newest first), or why they are unknown.
@@ -378,6 +467,19 @@ const KEPT_PATH_BYTES_MAX: usize = 8 * 1024;
 
 /// (repository, head, target tip).
 type PairKey = (RepoId, ObjectId, ObjectId);
+/// (repository, head).
+type HeadKey = (RepoId, ObjectId);
+/// (repository, earlier tip, later tip).
+type MoveKey = (RepoId, ObjectId, ObjectId);
+/// The commits a target move adds, if the earlier tip is an ancestor of
+/// the later one.
+type Moved = Option<Arc<HashSet<ObjectId>>>;
+
+/// How many target moves (ADR-0037 Amendment 2026-11-30 k) it holds, and
+/// the most commits of one (a longer move is kept as `None`: the range is
+/// read from git). At most about 1 MiB.
+const KEPT_MOVES: usize = 64;
+const MOVED_MAX: usize = 256;
 /// (repository, target tip).
 type TipKey = (RepoId, ObjectId);
 
@@ -402,11 +504,35 @@ pub(crate) struct KeptReads {
     pair_order: VecDeque<PairKey>,
     tips: HashMap<TipKey, CodeownersRead>,
     tip_order: VecDeque<TipKey>,
+    /// Amendment k: each head's latest kept range and its tip.
+    heads: HashMap<HeadKey, (ObjectId, Vec<ObjectId>)>,
+    head_order: VecDeque<HeadKey>,
+    /// Amendment k: the target moves read (`None`: not a move forward, or
+    /// longer than [`MOVED_MAX`]).
+    moves: HashMap<MoveKey, Moved>,
+    move_order: VecDeque<MoveKey>,
 }
 
 impl KeptReads {
     fn pair(&self, key: &PairKey) -> Option<(ChangedPathsFact, RangeRead)> {
         self.pairs.get(key).cloned() // clone: the evaluation owns its facts
+    }
+
+    fn latest_range(&self, key: &HeadKey) -> Option<(ObjectId, Vec<ObjectId>)> {
+        self.heads.get(key).cloned() // clone: the evaluation owns its ids
+    }
+
+    fn moved(&self, key: &MoveKey) -> Option<Moved> {
+        self.moves.get(key).cloned() // clone: shares the set
+    }
+
+    fn keep_move(&mut self, key: MoveKey, moved: Moved) {
+        bounded_insert(
+            (&mut self.moves, &mut self.move_order),
+            KEPT_MOVES,
+            key,
+            moved,
+        );
     }
 
     fn codeowners(&self, key: &TipKey) -> Option<CodeownersRead> {
@@ -429,6 +555,21 @@ impl KeptReads {
             RangeRead::Unknown(reason) => *reason == "range_too_long",
         };
         if changed_kept && range_kept {
+            if let RangeRead::Commits(commits) = range {
+                let (repo, head, tip) = &key;
+                // clone: the head's latest range is an entry of its own
+                let head_key: HeadKey = (*repo, head.clone());
+                let latest = (tip.clone(), commits.clone());
+                match self.heads.get_mut(&head_key) {
+                    Some(entry) => *entry = latest,
+                    None => bounded_insert(
+                        (&mut self.heads, &mut self.head_order),
+                        KEPT_PAIRS,
+                        head_key,
+                        latest,
+                    ),
+                }
+            }
             bounded_insert(
                 (&mut self.pairs, &mut self.pair_order),
                 KEPT_PAIRS,
@@ -1117,5 +1258,46 @@ mod kept_tests {
         assert!(kept.pair(&pair(0)).is_none(), "the oldest went first");
         let last = u8::try_from(KEPT_PAIRS / 4).expect("small");
         assert!(kept.pair(&pair(last)).is_some(), "the newest stays");
+    }
+
+    /// ADR-0037 Amendment 2026-11-30 k: a head's latest kept range is the
+    /// one of its newest tip (and only a range git answered with commits);
+    /// the target moves are kept as read (`None` too), bounded.
+    #[test]
+    fn a_heads_latest_range_and_the_moves_are_kept() {
+        let mut kept = KeptReads::default();
+        let known = ChangedPathsFact::Known(Vec::new());
+        let head: HeadKey = (RepoId::new(1), id(1));
+        kept.keep_pair((RepoId::new(1), id(1), id(200)), &known, &commits());
+        kept.keep_pair(
+            (RepoId::new(1), id(1), id(201)),
+            &known,
+            &RangeRead::Commits(vec![id(8)]),
+        );
+        kept.keep_pair(
+            (RepoId::new(1), id(1), id(202)),
+            &known,
+            &RangeRead::Unknown("range_too_long"),
+        );
+        let (tip, range) = kept.latest_range(&head).expect("kept");
+        assert_eq!((tip, range), (id(201), vec![id(8)]));
+        assert_eq!(kept.heads.len(), 1);
+        assert!(kept.latest_range(&(RepoId::new(2), id(1))).is_none());
+        let set: HashSet<ObjectId> = [id(9)].into_iter().collect();
+        kept.keep_move((RepoId::new(1), id(200), id(201)), Some(Arc::new(set)));
+        kept.keep_move((RepoId::new(1), id(201), id(200)), None);
+        assert!(matches!(
+            kept.moved(&(RepoId::new(1), id(200), id(201))),
+            Some(Some(n)) if n.contains(&id(9))
+        ));
+        assert!(matches!(
+            kept.moved(&(RepoId::new(1), id(201), id(200))),
+            Some(None)
+        ));
+        for n in 0..=u8::try_from(KEPT_MOVES).expect("small") {
+            kept.keep_move((RepoId::new(3), id(n), id(n)), None);
+        }
+        assert_eq!(kept.moves.len(), KEPT_MOVES);
+        assert!(kept.moved(&(RepoId::new(1), id(200), id(201))).is_none());
     }
 }

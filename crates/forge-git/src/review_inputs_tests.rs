@@ -466,3 +466,36 @@ async fn a_kept_raw_diff_answers_the_same_pair_without_git() {
     assert_eq!(spawned, 1, "the other order asks git");
     assert_eq!(back, ChangedPaths::Complete(vec!["src/b.rs".to_owned()]));
 }
+
+/// ADR-0037 Amendment 2026-11-30 k: a target that moved forward answers
+/// the commits it added (git's `rev-list`), and only when the earlier tip
+/// is an ancestor of the later one: not for a tip that moved elsewhere,
+/// nor for a move longer than the cap; the same tip is no move.
+#[tokio::test]
+async fn a_forward_move_lists_the_commits_it_added() {
+    let f = fixture().await;
+    let t1 = f.commit(&[("a", b"1\n")], None);
+    let t2 = f.commit(&[("a", b"2\n")], Some(&t1));
+    let t3 = f.commit(&[("a", b"3\n")], Some(&t2));
+    let elsewhere = f.commit(&[("b", b"1\n")], None);
+    let moved = |a: &ObjectId, b: &ObjectId, cap: usize| {
+        let (a, b) = (a.clone(), b.clone());
+        let g = f.git.clone();
+        let root = f.root.clone();
+        let id = f.id;
+        async move {
+            g.moved_since(&root, id, (&a, &b), cap, T)
+                .await
+                .expect("git")
+        }
+    };
+    assert_eq!(
+        moved(&t1, &t3, 10).await,
+        Some(vec![t3.clone(), t2.clone()])
+    );
+    assert_eq!(moved(&t2, &t3, 10).await, Some(vec![t3.clone()]));
+    assert_eq!(moved(&t3, &t3, 10).await, Some(Vec::new()));
+    assert_eq!(moved(&t3, &t1, 10).await, None, "backwards");
+    assert_eq!(moved(&elsewhere, &t3, 10).await, None, "unrelated");
+    assert_eq!(moved(&t1, &t3, 1).await, None, "past the cap");
+}

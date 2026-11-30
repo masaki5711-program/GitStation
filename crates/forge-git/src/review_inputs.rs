@@ -380,6 +380,58 @@ impl Git {
         }))
     }
 
+    /// The commits `to` reaches and `from` does not (`rev-list --parents
+    /// -n <cap+1> <to> ^<from>`), when `from` is an ancestor of `to`
+    /// (ADR-0037 Amendment 2026-11-30 k: a target branch that moved
+    /// forward). `None`: `from` is not an ancestor of `to`, or more than
+    /// `cap` commits. Exact: `from` is an ancestor of `to` (and not `to`)
+    /// exactly when one of those commits has `from` as a parent — the
+    /// commit right after `from` on a path from `to` down to it is one, and
+    /// a commit of the list with `from` as a parent makes `to` reach it.
+    pub async fn moved_since(
+        &self,
+        storage: &StorageRoot,
+        id: RepoId,
+        (from, to): (&ObjectId, &ObjectId),
+        cap: usize,
+        timeout: Duration,
+    ) -> Result<Option<Vec<ObjectId>>, ForgeError> {
+        if from == to {
+            return Ok(Some(Vec::new()));
+        }
+        let repo = Self::repo_dir(storage, id)?;
+        let output = self
+            .command("rev-list")
+            .arg("--parents")
+            .arg("-n")
+            .arg_owned(cap.saturating_add(1).to_string())
+            .revision(Revision::object_id(to.as_str())?)
+            .revision(Revision::object_id(from.as_str())?.excluding())
+            .repo(&repo)
+            .timeout(timeout)
+            .output()
+            .await
+            .map_err(|e| e.with_context("repo_id", id.get()))?;
+        let mut commits = Vec::new();
+        let mut child_of_from = false;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut ids = line.split_ascii_whitespace().map(|raw| {
+                ObjectId::parse(raw).map_err(|_| unexpected("rev-list", "unexpected_output"))
+            });
+            let Some(commit) = ids.next() else {
+                continue;
+            };
+            for parent in ids {
+                child_of_from |= &parent? == from;
+            }
+            commits.push(commit?);
+        }
+        if commits.len() > cap || !child_of_from {
+            return Ok(None);
+        }
+        Ok(Some(commits))
+    }
+
     /// The CODEOWNERS file of `commit` (module docs), at most `max_bytes`.
     pub async fn codeowners_file(
         &self,

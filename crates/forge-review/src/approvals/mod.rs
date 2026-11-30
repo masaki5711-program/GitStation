@@ -112,6 +112,11 @@ impl Budget {
         Ok(left.min(READ_TIMEOUT))
     }
 
+    /// The git calls left.
+    pub(crate) fn calls_left(&self) -> usize {
+        self.calls
+    }
+
     /// The time left.
     pub(crate) fn left(&self) -> Duration {
         self.deadline.saturating_duration_since(Instant::now())
@@ -135,6 +140,11 @@ pub struct ReviewGit {
     git: Git,
     storage: StorageRoot,
     kept: std::sync::Arc<std::sync::Mutex<load::KeptReads>>,
+    /// ADR-0037 Amendment 2026-11-30 k: the changed-path diffs are built
+    /// through this browser's long-lived `cat-file` first (git's very
+    /// bytes, kept for the pair); `None`, or not answered there:
+    /// `diff-tree`, as before.
+    browser: Option<forge_git::browse::Browser>,
 }
 
 impl std::fmt::Debug for ReviewGit {
@@ -149,6 +159,29 @@ impl ReviewGit {
             git,
             storage,
             kept: std::sync::Arc::default(),
+            browser: None,
+        }
+    }
+
+    /// ADR-0037 Amendment 2026-11-30 k: build the changed-path diffs
+    /// through `browser`'s long-lived process when it can (`forge serve`'s
+    /// auto-merge and routes).
+    #[must_use]
+    pub fn with_browser(mut self, browser: forge_git::browse::Browser) -> Self {
+        self.browser = Some(browser);
+        self
+    }
+
+    /// Have git keep the `--raw` diff of (`from`, `to`) when the browser
+    /// answers it (Amendment k; nothing happens otherwise).
+    pub(crate) async fn prime(
+        &self,
+        repo: RepoId,
+        pair: (&ObjectId, &ObjectId),
+        timeout: Duration,
+    ) {
+        if let Some(browser) = &self.browser {
+            browser.prime_raw_diff(&self.git, repo, pair, timeout).await;
         }
     }
 

@@ -739,6 +739,134 @@ async fn the_same_head_and_tip_are_read_once_and_a_new_tip_again() {
     w.t.drop_now().await;
 }
 
+/// ADR-0037 Amendment 2026-11-30 k: with a browser, the changed paths of
+/// the evaluation are built from the tree objects through its long-lived
+/// `cat-file` (git's `--raw` bytes, kept for the pair): the same report,
+/// one `diff-tree` fewer than reading git (once the process runs).
+#[tokio::test]
+async fn the_changed_paths_built_through_a_browser_are_the_same_answer() {
+    let mut w = world(
+        &[("README.md", "base\n"), ("CODEOWNERS", "*.txt @mara\n")],
+        &[
+            ("README.md", "base\n"),
+            ("CODEOWNERS", "*.txt @mara\n"),
+            ("f.txt", "f\n"),
+            ("a.txt", "a\n"),
+        ],
+    )
+    .await;
+    w.checked().await;
+    // Warm the routes' browser (its ref cache), then a fresh evaluation
+    // reading git, then one with a browser.
+    let _ = w.state_counted().await;
+    w.review = Review::new(w.t.db.clone(), Arc::new(w.browser.clone()))
+        .with_review_git(ReviewGit::new(w.git.clone(), w.storage.clone()));
+    let (plain, plain_spawns) = w.state_counted().await;
+    let fast = Browser::new(w.git.clone(), w.storage.clone(), BrowseLimits::default());
+    let base = ObjectId::parse(&w.base).expect("oid");
+    // Starts the long-lived process (once; the same commit: an empty diff).
+    assert!(
+        fast.prime_raw_diff(&w.git, w.repo, (&base, &base), Duration::from_secs(20))
+            .await
+    );
+    w.review = Review::new(w.t.db.clone(), Arc::new(w.browser.clone()))
+        .with_review_git(ReviewGit::new(w.git.clone(), w.storage.clone()).with_browser(fast));
+    let (got, spawns) = w.state_counted().await;
+    assert_eq!(got, plain, "the same report");
+    assert_eq!(got.codeowners[0].paths, 2, "f.txt and a.txt");
+    assert_eq!(
+        spawns + 1,
+        plain_spawns,
+        "no diff-tree: {spawns} (git {plain_spawns})"
+    );
+    w.t.drop_now().await;
+}
+
+/// ADR-0037 Amendment 2026-11-30 k: on a target that moved forward over
+/// none of the head's commits, the evaluation's range is the one it kept
+/// for the earlier tip — the same report as a fresh evaluation's (rita
+/// pushed the head: a committer). Once the target has the head's commit,
+/// the range is read again (empty: her approval counts), as git says.
+#[tokio::test]
+async fn a_moved_tip_carries_the_range_only_over_none_of_its_commits() {
+    let mut w = world(
+        &[(
+            "README.md",
+            "base
+",
+        )],
+        &[
+            (
+                "README.md",
+                "base
+",
+            ),
+            (
+                "f.txt", "f
+",
+            ),
+        ],
+    )
+    .await;
+    w.record_push(w.rita, "rita-copy", None, &w.head.clone(), "req-push-rita")
+        .await;
+    w.rule(1, &[]).await;
+    w.approve(w.rita).await.expect("approve");
+    w.checked().await;
+    let fresh = |w: &World| {
+        Review::new(w.t.db.clone(), Arc::new(w.browser.clone()))
+            .with_review_git(ReviewGit::new(w.git.clone(), w.storage.clone()))
+    };
+    let _ = w.state_counted().await;
+    w.advance_main(&[(
+        "README.md",
+        "next
+",
+    )])
+    .await;
+    let (carried, _) = w.state_counted().await;
+    let plain = fresh(&w);
+    let kept = std::mem::replace(&mut w.review, plain);
+    let (want, _) = w.state_counted().await;
+    assert_eq!(carried, want, "the same report as git's range");
+    let tree = plumb(
+        &w.path,
+        &["rev-parse", &format!("{}^{{tree}}", w.head)],
+        None,
+    );
+    let main = w.tip("main");
+    let merged = plumb(
+        &w.path,
+        &[
+            "commit-tree",
+            tree.as_str(),
+            "-p",
+            main.as_str(),
+            "-p",
+            w.head.as_str(),
+            "-m",
+            "merged",
+        ],
+        None,
+    );
+    plumb(&w.path, &["update-ref", "refs/heads/main", &merged], None);
+    w.browser.invalidate(w.repo);
+    let _ = w.check_again().await;
+    w.review = kept;
+    let (landed, _) = w.state_counted().await;
+    w.review = fresh(&w);
+    let (want, _) = w.state_counted().await;
+    assert_eq!(
+        landed, want,
+        "read again: the head's commit is the target's"
+    );
+    assert_ne!(
+        landed.approvals, carried.approvals,
+        "no committer of an empty range"
+    );
+    w.t.drop_now().await;
+}
+
 /// ADR-0024 §4.2 steps 3 and 5: the job decides again at execution time —
 /// an approval withdrawn after the request supersedes the attempt and no
 /// ref moves.

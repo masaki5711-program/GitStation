@@ -133,7 +133,8 @@ pub struct Mergeability {
     ci_definition_probe: bool,
     /// ADR-0037 Amendment 2026-11-30 j: the probe asks this browser's
     /// long-lived `cat-file` process first (no git started); `None`, or
-    /// an answer it cannot give: `ls-tree`.
+    /// an answer it cannot give: `ls-tree`. Amendment k: the changed-path
+    /// diffs too (`prime_raw_diff`; else `diff-tree`).
     probe_browser: Option<forge_git::browse::Browser>,
 }
 
@@ -341,6 +342,14 @@ impl Mergeability {
         let mut entries = Vec::new();
         let merged = tree.map(|tree| (tip, tree));
         for (from, to) in std::iter::once((base, head)).chain(merged) {
+            // ADR-0037 Amendment 2026-11-30 k: the diff built from the tree
+            // objects through the long-lived `cat-file` (git's very bytes,
+            // kept for this pair); not answered there, git is asked below.
+            if let Some(browser) = &self.probe_browser {
+                browser
+                    .prime_raw_diff(&self.git, repo, (from, to), PATHS_TIMEOUT)
+                    .await;
+            }
             let listed = self
                 .git
                 .changed_path_entries(&self.storage, repo, from, to, max, PATHS_TIMEOUT)
