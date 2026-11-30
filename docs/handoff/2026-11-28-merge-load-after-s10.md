@@ -1012,3 +1012,109 @@ MEDIUM 1: 木の大きいリポジトリでは `blobs_under` のたびに最大 
 `D:/APP/GitStation-wt-s15` はブランチのため残す）。結果（JSON・JSONL・serve / worker のログ・jobs の CSV）はリポジトリに入れていない（作業の
 スクラッチ `ab-results` の `s15-*`・`a-burst-s15*`・`serve-s15*`・`worker-s15*` だけ）。測定用の差分はスクラッチ `s15-prof-args.diff`（引数と呼び手）、
 `s14-profile.diff` + `s15_prof_worker.py`（名札）。どれもコミットしない。
+
+## 22. 変わったパスの diff と承認の範囲の起動を減らす（ブランチ `perf/git-prepare-automerge-spawns`、2026-11-30）
+
+**結論**: S15 の後の残り（worker の prepare 約 10・serve の自動マージの判定 約 4.8 / MR）を名札と引数で数え直し、同じ答えの読み 2 種を
+置き換えた（ADR-0037 の追記 k、コード 9fd0dfc6・43c71f54・b56bcbb7）: (1) `diff-tree --no-renames -r -z --raw` を長く生きる `cat-file` で
+2 つの木から作る（git と同じバイト列、取っておく diff に入れる）、(2) 承認の範囲（`rev-list`）を target の先端の鎖から答える。
+**MR あたりの起動 25.0 → 19.4（−23 %、4 回とも `main` の 5 回すべてより少ない）**、serve 9.0 → 6.6、worker 16.0 → 12.7。
+`span_s` は 4 組中 3 組でブランチが短い（揺れは大きい）。マイグレーション・設定キー・エラーコードは無い。**入れてよい。**
+
+**条件**: §21 と同じ（`a-burst` 400 本、文書、レーン on、mergeability の束ね 1000 ms、列車の窓 2000 ms、1 回ごとに新しい DB と保存先、
+回の間 10 s、`RUST_LOG=info,forge_db=debug,forge_git::spawn=debug`）。待ち受け 127.0.0.1:39521、DB `forge_s16_<TAG>`。
+バイナリは worktree ごとに別の `CARGO_TARGET_DIR` で作った（main: detached worktree `D:/APP/GitStation-wt-s16-main`・
+`D:/APP/gs-target-s16-main` → md5 `7d4f93fd`、637ab16b。ブランチ: `D:/APP/gs-target-s16` → `710714ee`、b56bcbb7。測定用 `644d9b91`
+（b56bcbb7 + 名札、コミットしない））。ブランチだけが文字列 `forge.git.diff_walked`・`forge.review.range_carried` を持つ。
+この日は機械が混んでいて、`run-all.sh` が共有のロックを数時間待った回がある（待ちの間は serve と worker は空回り、測定はロックの後）。
+
+### 22.1 どこで起動していたか（S15 の測定用の版 p1 の名札）
+
+| 呼び手 | 起動 / MR | うち置き換えたもの |
+|---|---|---|
+| prepare（refresh 3・mergeability 5・checks 2） | 10.0 | mergeability の `diff-tree` 2（(merge base, head) と (先端, 試しのマージの木) の `--raw`） |
+| 確かめ直しの mergeability | 3.6 | `diff-tree` 0.53 |
+| 衝突の予測 | 1.9 | `diff-tree` 0.60（相手の側と target の差） |
+| serve の自動マージの判定（名札なし） | 4.84 | `rev-list` 2.22（承認の範囲）・`diff-tree` 1.20（merge result の変わったパス） |
+
+`diff-tree --raw` は 2 つの木の object で決まる。範囲は target が前へ進んだだけなら前の先端の範囲から決まり、親 1 つの head なら
+親が target にあるかで決まる。risk の `diff-tree -M --numstat`（行数が要る）と spec の `grep` は置き換えていない。
+
+1 回目の範囲の試み（(head, 前の先端) ごとに `rev-list 新 ^前` を 1 回）は、測定用の版で serve の `rev-list` が 2.22 → 2.09 にしか
+減らなかった（判定する先端が MR ごとに違い、移動を分け合えない）。先端の鎖（新しい先端ごとに 1 回）と親からの範囲に作り直した。
+
+### 22.2 測定用の版（p1、深さ 1、span 130.1 s、400/400）
+
+| 呼び手 | 起動 / MR | 前（§21.2） |
+|---|---|---|
+| serve 全体 | **6.54**（自動マージの判定 2.49: `merge-tree` 1.13・`rev-list` 1.08（window の外を含む。window 内 0.37）） | 9.11 |
+| worker 全体 | 15.83（prepare 8.5・確かめ直し 4.0・衝突の予測 2.1・名札なし `for-each-ref` 1.3） | 16.37 |
+| worker の `diff-tree` | 1.0（prepare の risk だけ） | 3.1 |
+| 合計 | **22.37** | 25.48 |
+
+worker は確かめ直しの回数（着地ごとの target の移動）が回ごとに揺れ、`merge-tree`・`commit-tree`・`update-ref` が少し多い回だった。
+
+### 22.3 A/B（A = `main`、B = ブランチ。A/A の後に深さ 1 の ABBA、深さ 2 の ABBA）
+
+| 回（順） | 版・深さ | `span_s` | `drain.per_min` | 最後の作成（s） | 起動 / MR | serve / worker | serve `diff-tree` / `rev-list` | prepare p50（ms） | 作成 p50（ms） | `FG-DOC-0009` の作り直し |
+|---|---|---|---|---|---|---|---|---|---|---|
+| aa0※1 | A・1 | 139.9 | 186.5 | 22.2 | 25.40 | 9.01 / 16.40 | 2.39 / 1.50 | — | 1532 | 0 |
+| aa1 | A・1 | 125.8 | 211.4 | 21.1 | 25.81 | 9.01 / 16.80 | 2.39 / 1.57 | — | 1640 | 0 |
+| aa2※2 | A・1 | 481.0 | 53.2 | 31.0 | 48.93 | 9.73 / 39.20 | 2.56 / 1.77 | — | 2073 | 13 |
+| m1 | A・1 | 124.9 | 216.3 | 22.3 | 25.61 | 8.92 / 16.68 | 2.37 / 1.53 | 865 | 1670 | 6 |
+| b1 | B・1 | 94.9 | 300.2 | 25.8 | **19.66** | 6.36 / 13.30 | 1.14 / 0.29 | 604 | 1541 | 5 |
+| b2 | B・1 | 91.1 | 299.7 | 20.6 | **19.25** | 6.52 / 12.73 | 1.16 / 0.39 | 575 | 1558 | 4 |
+| m2 | A・1 | 163.6 | 166.0 | 27.0 | 24.86 | 9.47 / 15.39 | 2.50 / 1.65 | 707 | 1911 | 33 |
+| dm1 | A・2 | 106.0 | 244.1 | 17.3 | 24.46 | 8.95 / 15.51 | 2.41 / 1.48 | 638 | 1324 | 0 |
+| db1 | B・2 | 127.6 | 206.0 | 22.7 | **19.48** | 6.90 / 12.58 | 1.18 / 0.44 | 653 | 1584 | 10 |
+| db2 | B・2 | 122.8 | 232.5 | 25.0 | **19.05** | 6.76 / 12.29 | 1.19 / 0.38 | 587 | 1252 | 40 |
+| dm2 | A・2 | 95.7 | 307.5 | 20.6 | 24.19 | 8.94 / 15.25 | 2.37 / 1.57 | 670 | 1297 | 0 |
+
+※1 aa0 は 1 回目の試みの間に走った同じ `main` の回（参考）。※2 aa2 は機械の遅い回（作成→投入 p50 107 s、worker の起動 39 / MR。
+確かめ直しが積み上がった形）。比べる組から外した。全 12 回（p1 を含む）400/400、`verdict`・`integrity` ok、`summary.error_codes` は空、
+作成のあきらめ 0。
+
+| 組 | `span_s` A / B（s） | 組ごとの差 B − A | `drain.per_min` A / B | 起動 / MR A / B |
+|---|---|---|---|---|
+| A/A（aa1 → aa2） | 125.8 → 481.0 | +355（遅い回） | 211.4 → 53.2 | 25.8 → 48.9 |
+| 深さ 1（m1 b1 b2 m2） | 144.3 / 93.0 | −30.0（A が先）・−72.5（B が先） | 191.2 / 300.0 | 25.2 / 19.5 |
+| 深さ 2（dm1 db1 db2 dm2） | 100.9 / 125.2 | +21.6（A が先）・−27.1（B が先） | 275.8 / 219.3 | 24.3 / 19.3 |
+
+- **起動は減った**: B の 4 回（19.05〜19.66）は A の 5 回（24.19〜25.81、aa2 を除く）より全部少ない（平均 −5.7、−23 %）。serve 9.0 → 6.6
+  （`diff-tree` 2.4 → 1.2 は q.risk だけ残る、`rev-list` 1.6 → 0.4）、worker 16.0 → 12.7（`diff-tree` は risk だけ）。
+- **prepare 1 回は短い**: p50 の平均 720 → 605 ms（−16 %）。
+- **速さ**: 4 組中 3 組で B が短い。深さ 1 では B の 2 回とも 300/分、深さ 2 は A の dm2 が 307/分と速く、平均は A が上。400/分の目標には
+  どちらも届かない（最高 307.5/分）。この機械の揺れ（A/A の差）では大きさは言い切れない。
+
+### 22.4 レビュー（git-protocol、差分だけ渡した、2 回）
+
+1 回目（9fd0dfc6）: CRITICAL・HIGH なし。`tree-diff.c` との同じさ（`base_name_compare`、file↔dir は D の後に A、`S_IFMT` の T、正準の
+モード、ゼロの id、submodule と順でない木と tag と SHA-1/256 の混在は答えない、memo のキーのパス、replace ref は無効）と範囲の集合の
+議論が確かめられた。MEDIUM 2: prime が止まると呼び手の timeout をもう 1 回使う → prime は 1/4（最大 2 s）、承認の読みは評価の残りで
+切る（直した）；移動の読みが範囲の時間を食う → 残りの 1/3 まで（直した）。LOW: 答えない理由の debug（`forge.git.diff_unwalked`、直した）、
+木 256 の上限まで読んでから git に戻る・serve に別のブラウザ（ADR の既知の限界）。
+2 回目（43c71f54、先端の鎖）: CRITICAL・HIGH なし。(a) 持った範囲の持ち越し・(b) 親 1 つの head の範囲の数学、merge commit と
+root の head は答えない、head が先端の場合、SHA-256 が確かめられた。MEDIUM 3: 遅れて来た古い先端で鎖を作り直す → 同じ先端が
+2 回続けて断られたときだけ；同じ新しい先端を同時に読んだ評価が範囲を git で読み直す → 足されていれば持ち越す；使う先の無い鎖の
+読み → 持った範囲もブラウザも無ければ読まない（3 つとも直した、b56bcbb7）。LOW: 最初の鎖を同時に作って上書き（直した）、木の id の
+検証（直した）、日付の狂いで git の答えの方が大きくなる場合（ADR の既知の限界）。**A/B のバイナリはこの直しの後（b56bcbb7）**。
+
+途中で見つけた不具合（コミット前、試験で見つけた）: `if let Some(..) = self.kept().latest_range(..)` の一時的なガードが if-let の間
+生き、中でもう 1 回 `kept()` を取ってデッドロックした（実 git の試験が 360 s を超えて止まった）。束縛してから if-let にした。
+ゲートの nextest で `forge-review::merge_queue_git queue_paths::a_direct_merge_of_a_carried_mr_asks_for_its_merge_result_at_once` が
+Windows のテストのスレッドのスタックあふれ（0xc00000fd、単独でも再現、`main` では通る）。mistake-memory `mk-20261129-4f2dfd` の通り、
+`ReviewGit::reads` の呼び出しと新しい読み（prime・範囲の持ち越し）を `Box::pin` にして直した（答えは変わらない。A/B のバイナリはこの直しの前）。
+
+### 22.5 次の手
+
+- 残り 19.4 / MR のうち大きいもの（測定用の版）: worker の prepare 8.5（refresh の `for-each-ref`・`update-ref`・`merge-base`、
+  mergeability の `merge-tree`・`commit-tree`・`update-ref`、risk の `diff-tree -M --numstat`、spec の `grep`）、確かめ直しの mergeability
+  4.0（target の先端の `for-each-ref` 1.4）、衝突の予測 2.1、名札なしの worker の `for-each-ref` 1.3、serve のキューの列車 3.9。
+  ref の読み（`for-each-ref` 合計 約 4 / MR）が次の候補。
+- Linux（本番の形）で同じ A/B。
+
+片づけ: serve と worker は記録した PID だけを止めた（`s16-run.sh` の中）。今回の DB（`forge_s16_*` 12 個）と `D:/APP/gs-ab-env-s16/<TAG>` は
+各回の終わりに消した。試験の途中で止めた 2 本の実 git の試験が残した DB 2 個も消した。main を作った detached worktree
+`D:/APP/GitStation-wt-s16-main` と `D:/APP/gs-target-s16-main`・`D:/APP/gs-target-s16` は最後に消す（worktree `D:/APP/GitStation-wt-s16` は
+ブランチのため残す）。結果（JSON・JSONL・serve / worker のログ・jobs の CSV）はリポジトリに入れていない（作業のスクラッチ `ab-results` の
+`s16-*`・`a-burst-s16*`・`serve-s16*`・`worker-s16*` だけ）。測定用の差分は §21 と同じ `s14-profile.diff` + `s15_prof_worker.py`（コミットしない）。
