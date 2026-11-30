@@ -6571,7 +6571,15 @@
             ]
           },
           "ref": {
-            "$ref": "#/components/schemas/RevBody"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RevBody",
+                "description": "The revision read; `null` when no `ref` was given and the\nrepository has no default branch yet (an empty repository): then\n`documents` is empty — an empty state, not an error."
+              }
+            ]
           },
           "withheld": {
             "oneOf": [

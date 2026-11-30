@@ -85,7 +85,7 @@ use crate::routes::browse::{
 use crate::routes::context::{audience, withheld, Audience, ContextWithheldBody};
 use crate::routes::doc_wiki::{wiki_side, ViewResolver, WikiViewer};
 use crate::routes::projects::PREFIX as PROJECT_PREFIX;
-use crate::routes::specs::{caller_of, charge, respond, revision};
+use crate::routes::specs::{caller_of, charge, respond, revision, revision_or_unborn};
 
 /// `GET` the documents of a revision.
 pub const LIST: &str = "/api/v1/projects/{id}/documents";
@@ -236,8 +236,12 @@ pub struct DocumentSummaryBody {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentListBody {
+    /// The revision read; `null` when no `ref` was given and the
+    /// repository has no default branch yet (an empty repository): then
+    /// `documents` is empty — an empty state, not an error.
     #[serde(rename = "ref")]
-    pub rev: RevBody,
+    #[schema(required = true)]
+    pub rev: Option<RevBody>,
     /// By id.
     pub documents: Vec<DocumentSummaryBody>,
     /// More documents follow: ask again with `after=<next_after>`.
@@ -987,6 +991,25 @@ fn key_of(e: &Entry) -> String {
     }
 }
 
+/// The revision a route about the document `id` reads: `name`, or the
+/// default branch. With no `name` in an empty repository (no default
+/// branch) the document is not there: the absent document's 404
+/// (`document_not_found`, `detail=no_default_branch` in the log), not
+/// `FG-REPO-0023`, which would tell the reader to check a ref they never
+/// named. A named ref that is not there is still `FG-REPO-0023`.
+pub(crate) async fn document_revision(
+    t: &Target,
+    name: Option<&str>,
+    id: &str,
+) -> Result<ResolvedRev, ForgeError> {
+    revision_or_unborn(t, name).await?.ok_or_else(|| {
+        ForgeError::new(ErrorCode::NotFound)
+            .with_context("reason", "document_not_found")
+            .with_context("doc_id", id)
+            .with_context("detail", "no_default_branch")
+    })
+}
+
 fn not_found(reason: &'static str, index: &DocIndex) -> ForgeError {
     let err = ForgeError::new(ErrorCode::NotFound).with_context("reason", reason);
     match index.tree.incomplete {
@@ -1007,7 +1030,16 @@ pub async fn list(state: AppState, request: Dispatched<ProjectCtx>) -> Response 
             let limit = limit_param(&params)?;
             let doctype = take(&params, "doctype").filter(|d| !d.is_empty());
             let after = take(&params, "after").filter(|a| !a.is_empty());
-            let rev = revision(&t, take(&params, "ref")).await?;
+            let Some(rev) = revision_or_unborn(&t, take(&params, "ref")).await? else {
+                // An empty repository: nothing to list (the tab's empty state).
+                return Ok(DocumentListBody {
+                    rev: None,
+                    documents: Vec::new(),
+                    next_after: None,
+                    incomplete: None,
+                    withheld: None,
+                });
+            };
             let index = index_at(&t, &rev).await?;
             let caller = caller_of(&request)?;
             let tip = tip_marks(&state, caller, &t, who, &rev).await?;
@@ -1044,7 +1076,7 @@ pub async fn list(state: AppState, request: Dispatched<ProjectCtx>) -> Response 
             // confidential id lies in a range).
             let _logged = withheld(&request, "documents_list", who, withheld_documents, 0, 0);
             Ok(DocumentListBody {
-                rev: rev_body(&rev),
+                rev: Some(rev_body(&rev)),
                 documents,
                 next_after,
                 incomplete: index.incomplete(),
@@ -1066,7 +1098,7 @@ pub async fn one(state: AppState, request: Dispatched<ProjectCtx>) -> Response {
             let who = audience(&request)?;
             let id = doc_id_param(request.raw_path())?;
             let lang = lang_param(take(&params, "lang"))?;
-            let rev = revision(&t, take(&params, "ref")).await?;
+            let rev = document_revision(&t, take(&params, "ref"), &id).await?;
             let index = index_at(&t, &rev).await?;
             // Read before anything is looked up: the cost does not tell
             // whether the document is there.
@@ -1168,7 +1200,7 @@ pub async fn referenced_by(state: AppState, request: Dispatched<ProjectCtx>) -> 
             .filter(|a| !a.is_empty())
             .map(referrer_key_param)
             .transpose()?;
-        let rev = revision(&t, take(&params, "ref")).await?;
+        let rev = document_revision(&t, take(&params, "ref"), &id).await?;
         let index = index_at(&t, &rev).await?;
         let caller = caller_of(&request)?;
         let tip = tip_marks(&state, caller, &t, who, &rev).await?;
@@ -1334,7 +1366,7 @@ pub async fn block(state: AppState, request: Dispatched<ProjectCtx>) -> Response
         let who = audience(&request)?;
         let (id, block_id) = block_params(request.raw_path())?;
         let lang = lang_param(take(&params, "lang"))?;
-        let rev = revision(&t, take(&params, "ref")).await?;
+        let rev = document_revision(&t, take(&params, "ref"), &id).await?;
         let index = index_at(&t, &rev).await?;
         let caller = caller_of(&request)?;
         let tip = tip_marks(&state, caller, &t, who, &rev).await?;

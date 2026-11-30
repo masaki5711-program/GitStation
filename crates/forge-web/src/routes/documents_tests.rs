@@ -1103,3 +1103,87 @@ async fn bad_referrer_and_block_parameters_are_refused_before_git_runs() {
         assert_eq!(a.code(), ErrorCode::RequestInvalid.id(), "{uri}");
     }
 }
+
+/// The browse fixture's repository with every ref deleted: an empty
+/// repository (`HEAD` names the unborn `main`), as a project is before
+/// its first push.
+async fn empty_fixture() -> Repo {
+    let r = repo().await;
+    for name in ["refs/heads/main", "refs/heads/feature/x", "refs/tags/v1"] {
+        plumb(&r.path, &["update-ref", "-d", name], None);
+    }
+    r
+}
+
+/// An empty repository is no error: the list without `ref` answers no
+/// documents and `ref: null` (the Documents tab's empty state), for a
+/// person and for an agent alike.
+#[tokio::test]
+async fn an_empty_repository_lists_no_documents_without_an_error() {
+    let r = empty_fixture().await;
+    for who in [session(), agent()] {
+        let body = ok(&get(&r, API, who).await);
+        assert_eq!(body["ref"], Value::Null, "{body:?}");
+        assert_eq!(body["documents"], Value::Array(Vec::new()));
+        assert_eq!(body["next_after"], Value::Null);
+        assert_eq!(body["incomplete"], Value::Null);
+        assert_eq!(body["withheld"], Value::Null);
+    }
+}
+
+/// A ref the caller names is still resolved: absent in an empty
+/// repository, it is `FG-REPO-0023` as anywhere else.
+#[tokio::test]
+async fn a_named_ref_in_an_empty_repository_is_still_not_resolved() {
+    let r = empty_fixture().await;
+    for uri in [
+        format!("{API}?ref=main"),
+        format!("{API}/RA-2026-014?ref=main"),
+    ] {
+        let a = get(&r, &uri, session()).await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND, "{uri}: {:?}", a.json());
+        assert_eq!(a.code(), ErrorCode::RepositoryPathNotResolved.id(), "{uri}");
+    }
+}
+
+/// A document read without `ref` in an empty repository is the absent
+/// document's 404 (no ref was named, so not FG-REPO-0023's "check the
+/// ref name"), byte for byte as an absent document in a full repository.
+#[tokio::test]
+async fn a_document_in_an_empty_repository_is_the_absent_documents_404() {
+    let full = fixture().await;
+    let none = get(&full, &format!("{API}/NO-SUCH-1"), session()).await;
+    let r = empty_fixture().await;
+    for uri in [
+        format!("{API}/RA-2026-014"),
+        format!("{API}/RA-2026-014/blocks/H-01"),
+        format!("{API}/RA-2026-014/referenced-by"),
+        format!("{API}/RA-2026-014/versions"),
+    ] {
+        let a = get(&r, &uri, session()).await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND, "{uri}: {:?}", a.json());
+        assert_eq!(without_request_id(&a), without_request_id(&none), "{uri}");
+    }
+}
+
+/// `authorize()` still decides first: without read, an empty
+/// repository's list is the invisible project's 404, as a full one's.
+#[tokio::test]
+async fn an_empty_repository_is_not_told_to_a_caller_without_read() {
+    let full = fixture().await;
+    let none = get(&full, &format!("{API}/NO-SUCH-1"), session()).await;
+    let r = empty_fixture().await;
+    let hidden = Facts {
+        role: None,
+        ..Facts::default()
+    };
+    let list = send(
+        router(&r, hidden, BrowseLimits::default()),
+        "GET",
+        API,
+        Some(session()),
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::NOT_FOUND, "{:?}", list.json());
+    assert_eq!(without_request_id(&list), without_request_id(&none));
+}

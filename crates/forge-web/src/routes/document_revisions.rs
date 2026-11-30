@@ -40,7 +40,9 @@ use crate::body::param_invalid;
 use crate::registry::{BodyLoader, Dispatched, LoadFuture, Loader, Lookup, WriteParts};
 use crate::routes::browse::{load_project_lookup, rev_body, RevBody, Target};
 use crate::routes::context::audience;
-use crate::routes::documents::{index_at, ref_id, tip_marks, visible_original, DocIncompleteBody};
+use crate::routes::documents::{
+    document_revision, index_at, ref_id, tip_marks, visible_original, DocIncompleteBody,
+};
 use crate::routes::projects::PREFIX as PROJECT_PREFIX;
 use crate::routes::specs::{caller_of, charge, respond, revision};
 use crate::routes::write::{bounded, json, no_store};
@@ -489,7 +491,7 @@ pub async fn versions(state: AppState, request: Dispatched<ProjectCtx>) -> Respo
     respond(state, request, ROUTE, |state, request, t| async move {
         let (_, id) = params(request.raw_path(), "/versions")?;
         let who = audience(&request)?;
-        let rev = revision(&t, None).await?;
+        let rev = document_revision(&t, None, &id).await?;
         let index = index_at(&t, &rev).await?;
         let caller = caller_of(&request)?;
         let tip = tip_marks(&state, caller, &t, who, &rev).await?;
