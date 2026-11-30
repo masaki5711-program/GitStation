@@ -276,6 +276,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::PortalWidgetSettingInvalid
         | ErrorCode::ClientBinaryNotFound
         | ErrorCode::ClientDistributionInvalid
+        | ErrorCode::ClientInstallerUnavailable
         | ErrorCode::LoginNotPermitted
         | ErrorCode::IdentityLinkConflict
         | ErrorCode::IdentityProviderUnavailable

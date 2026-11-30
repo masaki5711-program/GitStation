@@ -17568,6 +17568,46 @@
         "x-forge-action": "WebShell"
       }
     },
+    "/-/gstn/install.ps1": {
+      "get": {
+        "operationId": "get_gstn_install_ps1",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload",
+        "x-forge-action": "ClientInstallerRead"
+      }
+    },
+    "/-/gstn/install.sh": {
+      "get": {
+        "operationId": "get_gstn_install_sh",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload",
+        "x-forge-action": "ClientInstallerRead"
+      }
+    },
     "/-/marketplace": {
       "get": {
         "operationId": "get_marketplace",

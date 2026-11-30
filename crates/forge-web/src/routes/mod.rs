@@ -90,6 +90,8 @@ pub mod user_sessions;
 pub mod users;
 // The `gstn` CLI distribution.
 pub mod clients;
+// Its one-line installer scripts (public, ADR-0042).
+pub mod installer;
 // ── M3 O2: the push mirror's administration ──
 pub mod push_mirror;
 // ── end M3 O2 ──

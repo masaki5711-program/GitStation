@@ -1,16 +1,21 @@
-// The gstn CLI distribution: the binaries this server ships (only the targets
-// actually present), each with its size and SHA-256, and the steps to set it
-// up. The download is a plain same-origin link: the session cookie
-// authenticates it and the server answers with Content-Disposition.
+// The gstn CLI distribution: first the one-line installer for each shipped
+// target (ADR-0042: a script served at /-/gstn/install.{ps1,sh} that asks
+// for a token, downloads, checks the SHA-256 and sets gstn up), then, as the
+// secondary path, the binaries themselves (only the targets actually
+// present) with their size and SHA-256 and the manual steps. The download is
+// a plain same-origin link: the session cookie authenticates it and the
+// server answers with Content-Disposition.
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import { call } from '../../api/client';
 import { useApi } from '../../api/context';
 import type { components } from '../../api/schema.gen';
+import { CopyButton } from '../../components/CopyButton';
 import { Loading } from '../../components/Loading';
 import { QueryError } from '../../components/QueryError';
 import { formatBytes } from '../../features/labels';
+import { installCommand, installLabel } from './cliInstall';
 import { Section } from './common';
 import styles from './Settings.module.css';
 
@@ -52,7 +57,12 @@ export function CliDownloads() {
         (clients.data.items.length === 0 ? (
           <p className={styles.hint}>{t('cli.none')}</p>
         ) : (
-          <ClientTable clients={clients.data.items} />
+          <>
+            <Installers clients={clients.data.items} />
+            <h3 className={styles.subTitle}>{t('cli.directTitle')}</h3>
+            <p className={styles.hint}>{t('cli.directExplain')}</p>
+            <ClientTable clients={clients.data.items} />
+          </>
         ))}
       <h3 id="cli-setup" className={styles.subTitle} tabIndex={-1}>
         {t('cli.setupTitle')}
@@ -66,6 +76,40 @@ export function CliDownloads() {
         <code>{SETUP_COMMANDS}</code>
       </pre>
     </Section>
+  );
+}
+
+function Installers({ clients }: { clients: Client[] }) {
+  const { t } = useTranslation();
+  const origin = window.location.origin;
+  const rows = clients.flatMap((c) => {
+    const command = installCommand(c.target, origin);
+    const label = installLabel(c.target, t);
+    return command === null || label === null ? [] : [{ target: c.target, command, label }];
+  });
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <h3 className={styles.subTitle}>{t('cli.installTitle')}</h3>
+      <p className={styles.hint}>{t('cli.installExplain')}</p>
+      {rows.map(({ target, command, label }) => {
+        const labelId = `cli-install-label-${target}`;
+        return (
+          <div key={target} className={styles.installer} role="group" aria-labelledby={labelId}>
+            <p id={labelId} className={styles.installerLabel}>
+              {label}
+            </p>
+            <pre className={styles.pre}>
+              <code data-testid={`cli-install-${target}`}>{command}</code>
+            </pre>
+            <CopyButton text={command} label={t('cli.copyCommand', { target: label })} />
+          </div>
+        );
+      })}
+      <div className={styles.warning} role="note">
+        <p>{t('cli.smartScreen')}</p>
+      </div>
+    </>
   );
 }
 

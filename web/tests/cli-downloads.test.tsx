@@ -1,8 +1,12 @@
-// The gstn downloads on the access-token page: only the shipped targets,
-// each with its size and SHA-256 and a same-origin download link; a server
-// that ships none says so; the setup steps are linked from the section.
-import { screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+// The gstn downloads on the access-token page: the one-line installer of
+// each shipped target first (with a copy button and the SmartScreen note),
+// then only the shipped targets, each with its size and SHA-256 and a
+// same-origin download link; a server that ships none says so; the setup
+// steps are linked from the section.
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+
+import { installCommand, installLabel } from '../src/pages/settings/cliInstall';
 
 import { mockServer, signedIn } from './mock';
 import { json, renderApp } from './render';
@@ -53,9 +57,67 @@ describe('gstn downloads', () => {
     expect(server.unmatched).toEqual([]);
   });
 
-  it('says so when the server ships none', async () => {
+  it('says so when the server ships none, with no installer command', async () => {
     const server = mockServer(user());
     await renderApp({ fetch: server.fetch, path: PATH, lang: 'en' });
     expect(await screen.findByText('This server does not distribute gstn. Ask the administrator.')).toBeTruthy();
+    expect(screen.queryByText(/install\.ps1/)).toBeNull();
+    expect(screen.queryByText(/install\.sh/)).toBeNull();
+  });
+
+  it('shows the one-line installer of each shipped target with a copy button, before the direct download', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const item = (target: string) => ({
+      name: 'gstn',
+      target,
+      version: '0.1.0+abc1234',
+      sha256: SHA,
+      size: 2048,
+      download_path: `/api/v1/clients/gstn/${target}/binary`,
+    });
+    const server = mockServer(
+      user({
+        'GET /api/v1/clients': () => json(200, { items: [item('windows-x86_64'), item('linux-x86_64')] }),
+      }),
+    );
+    await renderApp({ fetch: server.fetch, path: PATH, lang: 'en' });
+    const section = (await screen.findByRole('heading', { name: 'Download the CLI (gstn)' })).closest('section');
+    const scope = within(section as HTMLElement);
+    const origin = window.location.origin;
+    const ps = await scope.findByTestId('cli-install-windows-x86_64');
+    expect(ps.textContent).toBe(`irm ${origin}/-/gstn/install.ps1 | iex`);
+    expect(scope.getByTestId('cli-install-linux-x86_64').textContent).toBe(
+      `curl -fsSL ${origin}/-/gstn/install.sh | sh`,
+    );
+    // The command and its copy button are grouped under their label.
+    const group = scope.getByRole('group', { name: 'Windows (PowerShell)' });
+    expect(within(group).getByTestId('cli-install-windows-x86_64')).toBe(ps);
+    // The installer comes first; the direct download stays as the secondary path.
+    const install = scope.getByRole('heading', { name: 'Recommended: install with one line' });
+    const direct = scope.getByRole('heading', { name: 'Direct download' });
+    expect(install.compareDocumentPosition(direct) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Download for Windows (x86_64)' })).toBeTruthy();
+    expect(scope.getByRole('note').textContent).toMatch(/SmartScreen/);
+    fireEvent.click(scope.getByRole('button', { name: 'Copy the Windows (PowerShell) command' }));
+    await waitFor(() => {
+      expect(scope.getByText('Copied')).toBeTruthy();
+    });
+    expect(writeText).toHaveBeenCalledWith(`irm ${origin}/-/gstn/install.ps1 | iex`);
+    expect(server.unmatched).toEqual([]);
+  });
+
+  it('builds the commands from the origin and knows no other target', () => {
+    expect(installCommand('windows-x86_64', 'https://git.example.internal')).toBe(
+      'irm https://git.example.internal/-/gstn/install.ps1 | iex',
+    );
+    expect(installCommand('linux-x86_64', 'http://10.0.0.5:3306')).toBe(
+      'curl -fsSL http://10.0.0.5:3306/-/gstn/install.sh | sh',
+    );
+    expect(installCommand('macos-arm64', 'https://x')).toBeNull();
+    expect(installCommand('toString', 'https://x')).toBeNull();
+    const t = (key: string) => `[${key}]`;
+    expect(installLabel('windows-x86_64', t)).toBe('[cli.installWindows]');
+    expect(installLabel('macos-arm64', t)).toBeNull();
   });
 });

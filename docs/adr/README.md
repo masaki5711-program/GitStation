@@ -45,3 +45,4 @@
 | [0039](0039-local-llm-gateway.md) | ローカル LLM のゲートウェイ — `forge-core::llm` の契約、`forge-llm` の列と調停、データの境界、助言の見せ方 | proposed（accepted は計画 19 の L5-1〜L5-3 のレビューの後） | 2026-11-23 |
 | [0040](0040-knowledge-wiki-notes-search.md) | ナレッジ — Wiki は結び付けた普通のプロジェクト、ノートは自分の非公開プロジェクト、検索はアプリ側の 2-gram と `tsvector` | proposed（accepted は K1〜K3 のレビューの後） | 2026-11-23 |
 | [0041](0041-edge-manifest-signature-waves-and-windows.md) | エッジのリリースのマニフェスト・署名の領域・波・停止の判定・保守の時間帯（`forge-edge`、計画 21 E1。0039 は計画 19 が使用）。**Amendment 2026-11-25**: 機器・展開は設定のツール。辞書・設定のスキーマ・ファームウェアは標準の機能とパターンで管理し、封筒は既定では作らない。波・停止・時間帯は退役の候補 | proposed（accepted は E1 のレビューの後） | 2026-11-24 |
+| [0042](0042-gstn-one-line-installer.md) | gstn の 1 行インストーラー — 公開のスクリプト `GET /-/gstn/install.ps1`・`install.sh`（`ClientInstallerRead`）、トークンは画面に出さず標準入力だけ、SHA-256 の照合 | proposed（accepted は `feat/web-gstn-installer` のレビューの後） | 2026-11-30 |

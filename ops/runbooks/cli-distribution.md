@@ -1,8 +1,44 @@
-# Runbook: cli-distribution（FG-WEB-0012 / FG-WEB-0013）
+# Runbook: cli-distribution（FG-WEB-0012 / FG-WEB-0013 / FG-WEB-0014）
 
 GitStation の画面（設定 → アクセストークン →「CLI（gstn）をダウンロード」）と
 `GET /api/v1/clients`・`GET /api/v1/clients/gstn/{target}/binary` で配布する `gstn` の置き場所と、
 配布できないときの調べ方。
+
+## 1 行インストーラー（ADR-0042）
+
+画面の「CLI（gstn）をダウンロード」には、まず次の 1 行が出る（`<base>` は `web.base_url`）。
+
+| 対象 | コマンド | ルート |
+|------|----------|--------|
+| Windows（PowerShell 5.1 以降、管理者権限なし） | `irm <base>/-/gstn/install.ps1 \| iex` | `GET /-/gstn/install.ps1` |
+| Linux x86_64 | `curl -fsSL <base>/-/gstn/install.sh \| sh` | `GET /-/gstn/install.sh` |
+
+- ルートは**公開**（`ClientInstallerRead`。匿名でも同じ中身）。中身はテンプレート
+  `crates/forge-web/installer/install.ps1`・`install.sh` に `web.base_url` のオリジンを書き込んだもので、秘密は入らない。
+  `text/plain; charset=utf-8`、`Cache-Control: no-store`。
+- スクリプトはトークン（`read_api`）を画面に出さずに聞き、上の `/api/v1/clients` と `.../binary` で gstn を取り、
+  一覧の `sha256`・`X-Checksum-Sha256`・ファイルの SHA-256 と大きさが一致したときだけ置く。一致しなければ何も置かない。
+- 置き場所: Windows `%LOCALAPPDATA%\Programs\gstn\gstn.exe`（ユーザーの PATH に追加）、Linux `~/.local/bin/gstn`
+  （PATH に無ければ `~/.profile` に 1 行追加）。設定は `%APPDATA%\gstn\config.toml` / `~/.config/gstn/config.toml`
+  （`http://` でループバック以外なら `allow_http = true` と警告。別のホストを指す既存の設定は `config.toml.bak-<日時>` に残す）。
+  続けて `gstn auth login --with-token`（標準入力）、`gstn auth git-credential --install`、`gstn auth status`。
+- もう一度実行すると更新になる（同じフォルダーで置き換える）。
+- ブラウザーで直接ダウンロードした `gstn.exe` は、署名がないため SmartScreen に止められることがある。
+  `Invoke-WebRequest` で取ったファイルには Mark-of-the-Web が付かないので、1 行インストーラーなら止められない。
+
+### 利用者からの「インストールできない」の調べ方
+
+スクリプトは失敗の理由を日本語で出して、0 以外で終わる（`irm | iex` ではウィンドウを閉じないよう例外で止まる）。
+
+| 出たメッセージ | 原因と対処 |
+|----------------|------------|
+| `HTTP 401` | トークンが違う・期限切れ。画面で作り直す |
+| `HTTP 403` | トークンに `read_api` が無い。`read_api` を付けて作り直す |
+| `HTTP 404` / 「配布していません」 | その対象がイメージに無い（下の FG-WEB-0012 を調べる） |
+| 「SHA-256 が一致しません」 | 途中の書き換えか、ファイルが壊れている。何も置いていない。下の FG-WEB-0013 の手順で置き場所を確かめる。`http://` の試験サーバーなら経路も疑う |
+| 「置き換えられませんでした」 | `gstn.exe` が動いている。閉じてからもう一度 |
+| 「トークンを読み取れませんでした」 | 対話のできない環境（ISE のバックグラウンド、パイプの中）。普通の PowerShell の画面で実行する |
+| `irm` 自体が `FG-WEB-0014` | サーバーにベース URL が無い（下の Trigger） |
 
 ## 置き場所
 
@@ -30,6 +66,9 @@ GitStation の画面（設定 → アクセストークン →「CLI（gstn）�
 
 - `error_code=FG-WEB-0012`（info）: 配布していない対象を求められた。利用者の操作か、イメージに対象がない。
 - `error_code=FG-WEB-0013`（warn）: マニフェストが読めない・形式が違う・ファイルの大きさがマニフェストと違う・読み取りが時間切れ。
+- `error_code=FG-WEB-0014`（warn）: インストーラーのスクリプトを作れない。`reason=base_url_unset`（web の状態にベース URL が渡っていない。
+  `forge serve` は必ず渡すので、作りの不具合）か `reason=base_url_unsafe`（`web.base_url` のオリジンに使えない文字がある）。
+  `script`（`ps1` / `sh`）が付く。`forge.toml` の `web.base_url` と起動時のログを見比べる。直すまでは画面から直接ダウンロードしてもらう。
 - ログ `forge.clients.entry_skipped`: 一覧から外した対象（`reason=file_missing` か大きさの不一致）。
 
 ## Impact
@@ -65,7 +104,10 @@ curl -fsS -H "Authorization: Bearer <read_api のトークン>" <base_url>/api/v
 
 で対象が並び、ダウンロードしたファイルの SHA-256 が `X-Checksum-Sha256` と一覧の `sha256` に一致する。
 
+インストーラーは `curl -fsS <base_url>/-/gstn/install.sh | head -n 30` で、`GSTN_BASE='<base_url>'` が入っていること
+（`Content-Type: text/plain; charset=utf-8` は `curl -fsSI <base_url>/-/gstn/install.ps1`）。
+
 ## 未対応（open）
 
-- マニフェストの署名（Ed25519）と、Windows 版の Authenticode 署名はまだない。今は HTTPS とトークンでの配布と、一覧・ヘッダーの SHA-256 の照合だけで守っている。
+- マニフェストの署名（Ed25519）と、Windows 版の Authenticode 署名はまだない（1 行インストーラーも SHA-256 の照合だけ。署名ができたらスクリプトでも確かめる）。今は HTTPS とトークンでの配布と、一覧・ヘッダーの SHA-256 の照合だけで守っている。
 - サーバーは配るときにバイトを読み直して SHA-256 を計算しない（大きさだけ照らし合わせる）。マニフェストとファイルの一致はイメージのビルド（`entry()`）と `build:image` の `ops/gitlab-trial/check-clients.sh` で確かめている。

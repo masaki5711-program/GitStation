@@ -753,6 +753,13 @@ actions! {
     /// The SPA shell (`index.html`) for namespace pages and permalinks: the
     /// same body for every path, without looking at the database (public).
     WebShell,
+    /// `GET /-/gstn/install.ps1`, `GET /-/gstn/install.sh`: the one-line
+    /// installer of `gstn` (ADR-0042). Public: it is fetched by `irm … |
+    /// iex` / `curl … | sh` before the PC holds any credential, and its body
+    /// is the same for everyone (a template with the server's public base
+    /// URL; no secret, no database). The binary itself stays
+    /// `ClientDownload` (a `read_api` token the script asks for).
+    ClientInstallerRead,
     // --- operations ---
     Health,
     Metrics,
@@ -845,7 +852,11 @@ impl Action {
     pub fn is_public(self) -> bool {
         matches!(
             self,
-            Action::Health | Action::WebShell | Action::WebLogin | Action::OidcBackchannelLogout
+            Action::Health
+                | Action::WebShell
+                | Action::ClientInstallerRead
+                | Action::WebLogin
+                | Action::OidcBackchannelLogout
         )
     }
 
@@ -1015,6 +1026,7 @@ impl Action {
             // The sign-in: public, or decided on the admission facts.
             Action::Health
             | Action::WebShell
+            | Action::ClientInstallerRead
             | Action::SessionRead
             | Action::TokenCreate
             | Action::SshKeyAdd
@@ -1393,6 +1405,7 @@ impl Action {
             | Action::OidcBackchannelLogout
             | Action::PathResolve
             | Action::WebShell
+            | Action::ClientInstallerRead
             | Action::Health
             | Action::Metrics
             // Plan 19 §8.2: no write of the LLM is acted for — no vote, no
@@ -1584,6 +1597,7 @@ impl Action {
             | Action::OidcBackchannelLogout
             | Action::PathResolve
             | Action::WebShell
+            | Action::ClientInstallerRead
             | Action::Health
             | Action::Metrics
             | Action::ProjectRead
