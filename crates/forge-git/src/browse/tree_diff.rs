@@ -31,8 +31,17 @@ use super::objects::RawEntry;
 use super::{Browser, Deadline};
 use crate::command::Git;
 
+/// A commit object larger than this is not read (a real one is far
+/// smaller).
+const MAX_COMMIT_BYTES: u64 = 1024 * 1024;
+
 /// The most tree objects one diff reads (the two roots included).
 const MAX_DIFF_TREES: usize = 256;
+
+/// The longest a prime may take: a quarter of the caller's timeout, at
+/// most this (review MEDIUM: the caller's git read after a stalled prime
+/// still has its own timeout, so a prime adds at most a quarter).
+const MAX_PRIME: Duration = Duration::from_secs(2);
 
 const TREE: u32 = 0o040_000;
 const GITLINK: u32 = 0o160_000;
@@ -249,6 +258,54 @@ impl Browser {
         Some(out.bytes)
     }
 
+    /// The parents of the commit `commit` as git's history walk sees them,
+    /// read through the long-lived process (ADR-0037 Amendment 2026-11-30
+    /// k: a one-commit head's range). `None`: not answered (no process, a
+    /// failed exchange, not a commit, a header it cannot read, the slots
+    /// busy, `timeout`) — and always for a repository with grafts or a
+    /// shallow file (`info/grafts`, `shallow`), where the walk's parents
+    /// are not the commit's. Replace refs are off for every forge git.
+    pub async fn commit_parents_kept(
+        &self,
+        repo: RepoId,
+        commit: &ObjectId,
+        timeout: Duration,
+    ) -> Option<Vec<ObjectId>> {
+        self.batch.as_ref()?;
+        let dir = self.storage.existing(repo).ok()?;
+        if dir.join("info").join("grafts").exists() || dir.join("shallow").exists() {
+            return None;
+        }
+        let deadline = Deadline::new(timeout.min(MAX_PRIME).min(self.limits.timeout));
+        let _slot = self.claim(repo, deadline).await.ok()?;
+        let contents = self
+            .batch_contents(repo, &dir, commit.as_str(), MAX_COMMIT_BYTES, deadline)
+            .await?;
+        let crate::batch::Contents::Found { kind, data } = contents else {
+            return None;
+        };
+        if kind != "commit" {
+            return None;
+        }
+        let mut lines = data.split(|b| *b == b'\n');
+        let tree = lines.next()?.strip_prefix(b"tree ")?;
+        if tree.len() != commit.as_str().len() {
+            return None;
+        }
+        let mut parents = Vec::new();
+        for line in lines {
+            let Some(hex) = line.strip_prefix(b"parent ") else {
+                break;
+            };
+            let hex = std::str::from_utf8(hex).ok()?;
+            if hex.len() != commit.as_str().len() {
+                return None;
+            }
+            parents.push(ObjectId::parse(hex).ok()?);
+        }
+        Some(parents)
+    }
+
     /// Have `git` keep the complete `diff-tree --no-renames -r -z --raw
     /// <base> <head>` of `repo` ([`crate::diff_memo`]), built through this
     /// browser's long-lived process when git has not answered it yet
@@ -256,8 +313,9 @@ impl Browser {
     /// [`Git::changed_path_entries`], [`Git::changed_paths`] or
     /// [`Git::deleted_paths`] of that pair on `git` (or a clone) then
     /// starts no git process. `true`: kept (now or before). `false`: not
-    /// answered here (module docs: the caller's read asks git, as before).
-    /// Nothing is read before `timeout`'s end or after it.
+    /// answered here (module docs: the caller's read asks git, as before;
+    /// debug `forge.git.diff_unwalked` says why). It takes at most a
+    /// quarter of `timeout` (and [`MAX_PRIME`]), the slot wait included.
     pub async fn prime_raw_diff(
         &self,
         git: &Git,
@@ -274,16 +332,29 @@ impl Browser {
         if git.diffs_known.has(&dir, base, head) {
             return true;
         }
-        let deadline = Deadline::new(timeout.min(self.limits.timeout));
+        let unwalked = |reason: &'static str| {
+            tracing::debug!(
+                target: "forge_git",
+                event = "forge.git.diff_unwalked",
+                repo_id = repo.get(),
+                base = base.as_str(),
+                head = head.as_str(),
+                reason,
+                "tree diff not built from the long-lived process; git is asked"
+            );
+            false
+        };
+        let total = (timeout / 4).min(MAX_PRIME).min(self.limits.timeout);
+        let deadline = Deadline::new(total);
         let Ok(_slot) = self.claim(repo, deadline).await else {
-            return false;
+            return unwalked("busy");
         };
         let max = crate::diff_memo::MAX_KEPT_BYTES;
         let Some(raw) = self
             .fast_raw_diff(repo, &dir, (base.as_str(), head.as_str()), max, deadline)
             .await
         else {
-            return false;
+            return unwalked("not_answered");
         };
         git.diffs_known.put(&dir, base, head, &raw);
         tracing::debug!(

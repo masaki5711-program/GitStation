@@ -741,8 +741,10 @@ async fn the_same_head_and_tip_are_read_once_and_a_new_tip_again() {
 
 /// ADR-0037 Amendment 2026-11-30 k: with a browser, the changed paths of
 /// the evaluation are built from the tree objects through its long-lived
-/// `cat-file` (git's `--raw` bytes, kept for the pair): the same report,
-/// one `diff-tree` fewer than reading git (once the process runs).
+/// `cat-file` (git's `--raw` bytes, kept for the pair), and the range of
+/// a one-commit head on the target's tip is the head alone (its parent is
+/// that tip): the same report, without the `diff-tree` and the `rev-list`
+/// (once the process runs).
 #[tokio::test]
 async fn the_changed_paths_built_through_a_browser_are_the_same_answer() {
     let mut w = world(
@@ -775,9 +777,9 @@ async fn the_changed_paths_built_through_a_browser_are_the_same_answer() {
     assert_eq!(got, plain, "the same report");
     assert_eq!(got.codeowners[0].paths, 2, "f.txt and a.txt");
     assert_eq!(
-        spawns + 1,
+        spawns + 2,
         plain_spawns,
-        "no diff-tree: {spawns} (git {plain_spawns})"
+        "no diff-tree, no rev-list: {spawns} (git {plain_spawns})"
     );
     w.t.drop_now().await;
 }
@@ -787,6 +789,8 @@ async fn the_changed_paths_built_through_a_browser_are_the_same_answer() {
 /// for the earlier tip — the same report as a fresh evaluation's (rita
 /// pushed the head: a committer). Once the target has the head's commit,
 /// the range is read again (empty: her approval counts), as git says.
+/// With a browser, the first range (the head alone on its parent) is not
+/// read either.
 #[tokio::test]
 async fn a_moved_tip_carries_the_range_only_over_none_of_its_commits() {
     let mut w = world(
@@ -817,7 +821,15 @@ async fn a_moved_tip_carries_the_range_only_over_none_of_its_commits() {
         Review::new(w.t.db.clone(), Arc::new(w.browser.clone()))
             .with_review_git(ReviewGit::new(w.git.clone(), w.storage.clone()))
     };
-    let _ = w.state_counted().await;
+    let fast = Browser::new(w.git.clone(), w.storage.clone(), BrowseLimits::default());
+    w.review = Review::new(w.t.db.clone(), Arc::new(w.browser.clone()))
+        .with_review_git(ReviewGit::new(w.git.clone(), w.storage.clone()).with_browser(fast));
+    let (seeded, _) = w.state_counted().await;
+    let plain = fresh(&w);
+    let kept = std::mem::replace(&mut w.review, plain);
+    let (want, _) = w.state_counted().await;
+    assert_eq!(seeded, want, "the head alone, as git says");
+    w.review = kept;
     w.advance_main(&[(
         "README.md",
         "next
