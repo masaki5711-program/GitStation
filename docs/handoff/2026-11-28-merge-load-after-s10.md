@@ -1118,3 +1118,37 @@ Windows のテストのスレッドのスタックあふれ（0xc00000fd、単�
 `D:/APP/GitStation-wt-s16-main` と `D:/APP/gs-target-s16-main`・`D:/APP/gs-target-s16` は最後に消す（worktree `D:/APP/GitStation-wt-s16` は
 ブランチのため残す）。結果（JSON・JSONL・serve / worker のログ・jobs の CSV）はリポジトリに入れていない（作業のスクラッチ `ab-results` の
 `s16-*`・`a-burst-s16*`・`serve-s16*`・`worker-s16*` だけ）。測定用の差分は §21 と同じ `s14-profile.diff` + `s15_prof_worker.py`（コミットしない）。
+
+## 23. ref の読みを減らす試み（ブランチ `perf/git-ref-read-spawns` 9b938b34、2026-11-30）: 入れない（得が約 10 % に届かない）
+
+**変えたこと**（コードは 9b938b34、ブランチに残し `main` には入れない）: (1) worker の mergeability の掃除（`verify_decided`）が
+バッチの target の先端を 1 行ずつ `for-each-ref` で読んでいたのを、リポジトリごとに 1 回の `read_named_refs` に、(2) prepare の
+スナップショットの無い mergeability のジョブが、target の先端と merge ref を別々に読んでいたのを 1 回の `read_ref_snapshot` に
+（merge ref の値は CAS の古い値。git が確かめ、古ければ読み直す）。実 git の試験（掃除 2 行で起動 1、確かめ直し 6 → 5）は通った。
+git-protocol のレビューは CRITICAL・HIGH なし（LOW 3: スナップショットの読みが期限切れなら先端の読みでもう 1 回待つ・失敗の
+試験が無い・ジョブの中の古い merge ref の試験が無い）。
+
+**測定**（§22 と同じ条件、待ち受け 127.0.0.1:39531、DB `forge_s17_<TAG>`。A = `main` 9e38d97d（md5 `84c3e1f6`）、B = 9b938b34
+（md5 `199fa2c8`）。名札つきの版は rustc の `STATUS_ACCESS_VIOLATION` でビルドに失敗し、p1 は無い）:
+
+| 回（順） | 版・深さ | `span_s` | `drain.per_min` | 起動 / MR | serve / worker | worker の `for-each-ref` / MR | `FG-DOC-0009` の作り直し |
+|---|---|---|---|---|---|---|---|
+| aa1 | A・1 | 92.3 | 306.7 | 19.95 | 6.46 / 13.49 | — | 0 |
+| aa2 | A・1 | 156.0 | 167.8 | 21.45 | 6.74 / 14.70 | — | 18 |
+| m1 | A・1 | 92.4 | 301.8 | 19.52 | 6.56 / 12.96 | 3.38 | 3 |
+| b1 | B・1 | 123.3 | 228.6 | 19.29 | 6.67 / 12.62 | 2.59 | 28 |
+| b2 | B・1 | 115.1 | 230.1 | 18.11 | 6.58 / 11.53 | 2.42 | 2 |
+
+全 5 回 400/400、`verdict`・`integrity` ok、エラーコード 0、作成のあきらめ 0。
+
+- 起動は A 平均 20.3（19.5〜21.5）→ B 18.7（18.1〜19.3）、**−8 %**（A の一番少ない m1 からは −1〜−7 %）。worker の `for-each-ref` は
+  約 −0.9 / MR だけで、残りの起動は確かめ直しの回数（着地ごとの target の移動）の揺れの方が大きい。
+- `span_s` は m1 92.4 → b1 123.3・b2 115.1 と B が遅い組だけ（揺れの中と読むが、良くなる証拠は無い）。
+- 指示の「最初の測定で起動の得が約 10 % に届かなければ止める」に当たるので、ABBA の残り・深さ 2・ゲートの全体は走らせずに止めた。
+
+**次の手**: 残りの起動の大きなものは確かめ直しの mergeability（着地ごとに `merge-base`・`merge-tree`・`commit-tree`・`update-ref`）と
+prepare の `merge-tree`・`commit-tree`・`update-ref`（どれも新しい答えを作る仕事）。起動の数ではなく、着地あたりの確かめ直しの数を
+減らす（列車の着地で動いた target に対し、待つ MR の merge result をまとめて作る）か、Linux で測る段階。
+
+片づけ: 各回の DB と `D:/APP/gs-ab-env-s17/<TAG>` は各回の終わりに消した。`D:/APP/GitStation-wt-s17-main`・`D:/APP/gs-target-s17`・
+`D:/APP/gs-target-s17-main` は消した。結果はスクラッチ `ab-results` の `s17-*` だけ。
