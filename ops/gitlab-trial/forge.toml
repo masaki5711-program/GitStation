@@ -111,3 +111,9 @@ ssh_key_file = "/run/forge/secrets/deploy-ssh-key"
 # News stays off: it needs an https (or loopback) registry_url.
 enabled = true
 client_id = "portal"
+
+[agent]
+# Plan 16 A5b: the server-decided hook test job of marketplace parts runs in this
+# digest-pinned image (official node:22-alpine, pinned 2026-11-30). Publishing
+# also needs a GitStation runner that can pull from docker.io.
+hook_test_image = "docker.io/library/node@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a"
