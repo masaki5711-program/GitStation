@@ -9,12 +9,13 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
 import { call } from '../../api/client';
-import { CopyButton } from '../../components/CopyButton';
 import { useApi } from '../../api/context';
 import type { components } from '../../api/schema.gen';
+import { CopyButton } from '../../components/CopyButton';
 import { Loading } from '../../components/Loading';
 import { QueryError } from '../../components/QueryError';
 import { formatBytes } from '../../features/labels';
+import { installCommand, installLabel } from './cliInstall';
 import { Section } from './common';
 import styles from './Settings.module.css';
 
@@ -24,13 +25,6 @@ type Client = components['schemas']['ClientItem'];
 const SETUP_COMMANDS = ['gstn --version', 'gstn auth login --with-token < token.txt', 'gstn auth status'].join(
   '\n',
 );
-
-/** The one-line install command of a target, or `null` when it has none. */
-export function installCommand(target: string, origin: string): string | null {
-  if (target === 'windows-x86_64') return `irm ${origin}/-/gstn/install.ps1 | iex`;
-  if (target === 'linux-x86_64') return `curl -fsSL ${origin}/-/gstn/install.sh | sh`;
-  return null;
-}
 
 function targetLabel(t: (key: string) => string, target: string): string {
   if (target === 'windows-x86_64') return t('cli.windows');
@@ -90,22 +84,22 @@ function Installers({ clients }: { clients: Client[] }) {
   const origin = window.location.origin;
   const rows = clients.flatMap((c) => {
     const command = installCommand(c.target, origin);
-    return command === null ? [] : [{ target: c.target, command }];
+    const label = installLabel(c.target, t);
+    return command === null || label === null ? [] : [{ target: c.target, command, label }];
   });
   if (rows.length === 0) return null;
   return (
     <>
       <h3 className={styles.subTitle}>{t('cli.installTitle')}</h3>
       <p className={styles.hint}>{t('cli.installExplain')}</p>
-      {rows.map(({ target, command }) => {
-        const labelId = `cli-install-${target}`;
-        const label = target === 'windows-x86_64' ? t('cli.installWindows') : t('cli.installLinux');
+      {rows.map(({ target, command, label }) => {
+        const labelId = `cli-install-label-${target}`;
         return (
-          <div key={target} className={styles.installer}>
+          <div key={target} className={styles.installer} role="group" aria-labelledby={labelId}>
             <p id={labelId} className={styles.installerLabel}>
               {label}
             </p>
-            <pre className={styles.pre} aria-labelledby={labelId}>
+            <pre className={styles.pre}>
               <code data-testid={`cli-install-${target}`}>{command}</code>
             </pre>
             <CopyButton text={command} label={t('cli.copyCommand', { target: label })} />

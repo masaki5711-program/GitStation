@@ -194,6 +194,11 @@ mod tests {
         assert!(t.contains("allow_http = true"));
         assert!(t.contains(".bak-"));
         assert!(t.contains("[System.IO.File]::Replace("));
+        // A failed request's error record holds the Authorization header:
+        // every record the run added to $Error is dropped (review HIGH).
+        assert!(t.contains("$Error.RemoveAt(0)"));
+        assert!(t.contains("[object]::ReferenceEquals($Error[0], $errorMark)"));
+        assert!(t.contains("$env:GSTN_TOKEN"));
         // Never in a session-wide scope (under `iex` that is the user's shell).
         assert!(!t.contains("$global:"));
         assert!(!t.contains("$script:"));
@@ -213,20 +218,26 @@ mod tests {
         let t = SH_TEMPLATE;
         assert!(t.starts_with("#!/bin/sh\n"));
         assert!(t.contains("stty -echo </dev/tty"));
-        assert!(t.contains("read -r GSTN_TOKEN </dev/tty"));
-        // curl reads the header from stdin (never `-H "…$GSTN_TOKEN"`).
-        assert!(t.contains("curl --config -"));
-        assert!(t.contains("printf '%s\\n' \"$GSTN_TOKEN\" | \"$exe\" auth login --with-token"));
+        assert!(t.contains("read -r gstn_tok </dev/tty"));
+        // curl reads the header from stdin (never `-H "…$gstn_tok"`), and
+        // `-q` first so no ~/.curlrc can turn redirects or TLS checks back on.
+        assert!(t.contains("curl -q --config -"));
+        assert!(t.contains("printf '%s\\n' \"$gstn_tok\" | \"$exe\" auth login --with-token"));
+        // A token in the environment is not passed on to curl / gstn.
+        assert!(t.contains("unset GSTN_TOKEN"));
+        // Other settings survive a host change.
+        assert!(t.contains("grep -Ev '^[[:space:]]*(host|allow_http)[[:space:]]*='"));
         assert!(t.contains("sha256_of"));
         assert!(t.contains("X-Checksum-Sha256") || t.contains("[Xx]-[Cc]hecksum-[Ss]ha256"));
         assert!(t.contains("/api/v1/clients"));
         assert!(t.contains("allow_http = true"));
         assert!(t.contains(".bak-"));
-        for line in t.lines().filter(|l| l.contains("GSTN_TOKEN")) {
+        for line in t.lines().filter(|l| l.contains("gstn_tok")) {
             let l = line.trim();
             assert!(!l.contains("-H ") && !l.contains("--header"), "{l}");
             assert!(!l.contains(">") || l.contains("</dev/tty"), "{l}");
-            assert!(!l.contains("echo \"$GSTN_TOKEN"), "{l}");
+            assert!(!l.contains("echo \"$gstn_tok"), "{l}");
+            assert!(!l.starts_with("export"), "{l}");
         }
         assert!(!t.contains("curl -L") && !t.contains("--location"));
     }

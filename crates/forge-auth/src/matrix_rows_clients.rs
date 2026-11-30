@@ -95,6 +95,11 @@ mod tests {
         assert!(A::ClientInstallerRead.is_public());
         assert_eq!(A::ClientInstallerRead.required_scope(), None);
         assert!(!A::ClientDownload.is_public());
+        // Never acting for a person (forge-web refuses the headers first).
+        assert_eq!(
+            A::ClientInstallerRead.act_as_rule(),
+            crate::action::ActAsRule::Denied
+        );
         assert!(CLIENT_ROWS
             .iter()
             .any(|r| r.action == A::ClientInstallerRead

@@ -6,7 +6,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { installCommand } from '../src/pages/settings/CliDownloads';
+import { installCommand, installLabel } from '../src/pages/settings/cliInstall';
 
 import { mockServer, signedIn } from './mock';
 import { json, renderApp } from './render';
@@ -90,8 +90,9 @@ describe('gstn downloads', () => {
     expect(scope.getByTestId('cli-install-linux-x86_64').textContent).toBe(
       `curl -fsSL ${origin}/-/gstn/install.sh | sh`,
     );
-    // The command block is named by its label.
-    expect(scope.getByLabelText('Windows (PowerShell)').tagName).toBe('PRE');
+    // The command and its copy button are grouped under their label.
+    const group = scope.getByRole('group', { name: 'Windows (PowerShell)' });
+    expect(within(group).getByTestId('cli-install-windows-x86_64')).toBe(ps);
     // The installer comes first; the direct download stays as the secondary path.
     const install = scope.getByRole('heading', { name: 'Recommended: install with one line' });
     const direct = scope.getByRole('heading', { name: 'Direct download' });
@@ -114,5 +115,9 @@ describe('gstn downloads', () => {
       'curl -fsSL http://10.0.0.5:3306/-/gstn/install.sh | sh',
     );
     expect(installCommand('macos-arm64', 'https://x')).toBeNull();
+    expect(installCommand('toString', 'https://x')).toBeNull();
+    const t = (key: string) => `[${key}]`;
+    expect(installLabel('windows-x86_64', t)).toBe('[cli.installWindows]');
+    expect(installLabel('macos-arm64', t)).toBeNull();
   });
 });

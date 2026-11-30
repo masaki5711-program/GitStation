@@ -21,7 +21,7 @@ set -eu
 
 GSTN_BASE='__GSTN_BASE_URL__'
 GSTN_TARGET='linux-x86_64'
-GSTN_TOKEN=''
+gstn_tok=''
 WORK=''
 TTY_SAVED=''
 
@@ -33,7 +33,7 @@ fail() {
 }
 
 cleanup() {
-    GSTN_TOKEN=''
+    gstn_tok=''
     if [ -n "$TTY_SAVED" ]; then stty "$TTY_SAVED" </dev/tty 2>/dev/null || true; fi
     if [ -n "$WORK" ] && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
 }
@@ -64,8 +64,8 @@ sha256_of() {
 # curl with the token header read from stdin: the token never appears in
 # the process list. A redirect is never followed (curl without -L).
 api() {
-    printf 'header = "Authorization: Bearer %s"\n' "$GSTN_TOKEN" |
-        curl --config - --silent --show-error --proto '=http,https' \
+    printf 'header = "Authorization: Bearer %s"\n' "$gstn_tok" |
+        curl -q --config - --silent --show-error --proto '=http,https' \
             --connect-timeout 10 --max-time 600 "$@"
 }
 
@@ -86,13 +86,13 @@ read_token() {
     printf 'トークンを貼り付けて Enter: ' >/dev/tty
     TTY_SAVED=$(stty -g </dev/tty 2>/dev/null || true)
     stty -echo </dev/tty 2>/dev/null || fail '端末の表示を止められませんでした。'
-    IFS= read -r GSTN_TOKEN </dev/tty || GSTN_TOKEN=''
+    IFS= read -r gstn_tok </dev/tty || gstn_tok=''
     stty "$TTY_SAVED" </dev/tty 2>/dev/null || stty echo </dev/tty 2>/dev/null || true
     TTY_SAVED=''
     printf '\n' >/dev/tty
-    GSTN_TOKEN=$(printf '%s' "$GSTN_TOKEN" | tr -d '[:space:]')
-    [ -n "$GSTN_TOKEN" ] || fail 'トークンが入力されませんでした。'
-    printf '%s' "$GSTN_TOKEN" | grep -Eq '^fgp_[0-9a-f]{16}_[0-9a-f]{64}$' ||
+    gstn_tok=$(printf '%s' "$gstn_tok" | tr -d '[:space:]')
+    [ -n "$gstn_tok" ] || fail 'トークンが入力されませんでした。'
+    printf '%s' "$gstn_tok" | grep -Eq '^fgp_[0-9a-f]{16}_[0-9a-f]{64}$' ||
         fail 'トークンの形が違います（fgp_ で始まる文字列をそのまま貼り付けてください）。'
 }
 
@@ -118,9 +118,15 @@ write_config() {
     fi
     tmp_cfg="$file.tmp.$$"
     {
-        echo '# gstn の設定（GitStation のインストーラーが書きました）。'
         echo "host = \"$GSTN_BASE\""
         if [ "$allow" = yes ]; then echo 'allow_http = true'; fi
+        if [ -f "$file" ]; then
+            # Keep every other setting (ca_file, timeouts, [update]); host and
+            # allow_http go first, before any table.
+            grep -Ev '^[[:space:]]*(host|allow_http)[[:space:]]*=' "$file" || true
+        else
+            echo '# gstn の設定（GitStation のインストーラーが書きました）。'
+        fi
     } >"$tmp_cfg"
     mv -f "$tmp_cfg" "$file"
     echo "設定 $file を書きました。"
@@ -150,6 +156,10 @@ main() {
     fi
     if [ -n "${GSTN_HOST:-}" ] && [ "${GSTN_HOST%/}" != "$GSTN_BASE" ]; then
         warn "環境変数 GSTN_HOST（$GSTN_HOST）が設定されています。gstn は config.toml より GSTN_HOST を優先します。"
+    fi
+    if [ -n "${GSTN_TOKEN:-}" ]; then
+        warn '環境変数 GSTN_TOKEN が設定されています。gstn は保存したトークンより GSTN_TOKEN を優先します。要らなければ消してください（このスクリプトの中では使いません）。'
+        unset GSTN_TOKEN
     fi
 
     read_token
@@ -212,9 +222,9 @@ main() {
 
     say 'ログインしています'
     # The token reaches gstn on stdin only (never an argument, never a file).
-    printf '%s\n' "$GSTN_TOKEN" | "$exe" auth login --with-token ||
+    printf '%s\n' "$gstn_tok" | "$exe" auth login --with-token ||
         fail 'gstn auth login が失敗しました。上のメッセージを確かめてください。'
-    GSTN_TOKEN=''
+    gstn_tok=''
 
     say 'git の設定をしています'
     if command -v git >/dev/null 2>&1; then

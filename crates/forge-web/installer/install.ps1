@@ -142,9 +142,9 @@
 
     function Write-GstnConfig([string]$Dir, [bool]$AllowHttp) {
         $file = Join-Path $Dir 'config.toml'
-        $lines = @('# gstn の設定（GitStation のインストーラーが書きました）。', "host = `"$GstnBase`"")
+        $lines = @("host = `"$GstnBase`"")
         if ($AllowHttp) { $lines += 'allow_http = true' }
-        $body = ($lines -join "`n") + "`n"
+        $kept = @('# gstn の設定（GitStation のインストーラーが書きました）。')
         if (Test-Path -LiteralPath $file) {
             $old = [System.IO.File]::ReadAllText($file)
             $m = [regex]::Match($old, '(?m)^\s*host\s*=\s*"([^"]*)"')
@@ -162,9 +162,22 @@
             } else {
                 Write-Host "設定 $file を書き直します。元の設定は $backup に残しました。"
             }
+            # Keep every other setting (ca_file, timeouts, [update]); host and
+            # allow_http go first, before any table.
+            $kept = @($old -split "`r?`n" | Where-Object { $_ -notmatch '^\s*(host|allow_http)\s*=' })
+            while ($kept.Count -gt 0 -and $kept[-1] -eq '') { $kept = @($kept | Select-Object -First ($kept.Count - 1)) }
         }
+        $body = ((@($lines) + @($kept)) -join "`n") + "`n"
+        # Written beside it, then renamed over it: never half a file.
+        $tmpCfg = "$file.tmp-" + [System.Guid]::NewGuid().ToString('N')
         $utf8 = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::WriteAllText($file, $body, $utf8)
+        [System.IO.File]::WriteAllText($tmpCfg, $body, $utf8)
+        if (Test-Path -LiteralPath $file) {
+            # [NullString]: a plain $null reaches .NET as "" (an illegal path).
+            [System.IO.File]::Replace($tmpCfg, $file, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [System.IO.File]::Move($tmpCfg, $file)
+        }
         Write-Host "設定 $file を書きました。"
     }
 
@@ -186,6 +199,10 @@
         }
         if (-not [string]::IsNullOrEmpty($env:GSTN_HOST) -and $env:GSTN_HOST.TrimEnd('/') -ne $GstnBase) {
             Write-GstnWarn "環境変数 GSTN_HOST（$env:GSTN_HOST）が設定されています。gstn は config.toml より GSTN_HOST を優先します。"
+        }
+
+        if (-not [string]::IsNullOrEmpty($env:GSTN_TOKEN)) {
+            Write-GstnWarn '環境変数 GSTN_TOKEN が設定されています。gstn は保存したトークンより GSTN_TOKEN を優先します。要らなければ消してください。'
         }
 
         Read-GstnToken
@@ -229,8 +246,8 @@
             }
             Write-Host "SHA-256 を確かめました: $actual"
             if (Test-Path -LiteralPath $exe) {
-                $old = "$exe.old"
-                if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
+                # A fresh name: an earlier .old may still be locked by a running gstn.
+                $old = "$exe.old-" + [System.Guid]::NewGuid().ToString('N')
                 try {
                     [System.IO.File]::Replace($tmp, $exe, $old)
                 } catch {
@@ -278,6 +295,11 @@
         Write-Host 'gstn のインストールが終わりました。新しいターミナルで gstn --help を試してください。' -ForegroundColor Green
     }
 
+    # A failed web request's error record keeps the request object, and with
+    # it the Authorization header; under `iex` $Error is the user's session.
+    # Every record added from here on is dropped before returning.
+    $errorMark = $null
+    if ($Error.Count -gt 0) { $errorMark = $Error[0] }
     $failure = $null
     try {
         Invoke-GstnInstall
@@ -285,6 +307,7 @@
         $failure = $_.Exception.Message
     } finally {
         $state.Token = $null
+        while ($Error.Count -gt 0 -and -not [object]::ReferenceEquals($Error[0], $errorMark)) { $Error.RemoveAt(0) }
         [System.GC]::Collect()
     }
     if ($null -ne $failure) {
