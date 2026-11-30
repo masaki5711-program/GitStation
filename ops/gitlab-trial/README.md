@@ -25,7 +25,7 @@ MR やブランチのパイプラインは**作られない**（`.gitlab-ci.yml`
 | 配置先 | `/srv/gitstation`（所有者 `gitstation-ci`、750） |
 | 設定 | `/srv/gitstation/forge.toml`、`compose.yml`（配置のたびにコミットのものを写す。手で直さない） |
 | サーバーの値 | `/srv/gitstation/.env`（600）: `PUBLISH_ADDR`、`PUBLISH_PORT`（3306）、`PUBLIC_URL`、`OIDC_ISSUER`。秘密は書かない |
-| 秘密 | `/srv/gitstation/secrets/`（700、中身 600）: `db-app.pw`、`cursor-keys`、`audit-seal-keys`、`web-session-keys`、`ci-secret-keys`、`webhook-secret-keys`、`oidc-client-secret`、`deploy-ssh-key`（forge-deploy の ssh の秘密鍵。公開鍵は `/srv/gitstation/deploy-ssh-key.pub`、644） |
+| 秘密 | `/srv/gitstation/secrets/`（700、中身 600）: `db-app.pw`、`cursor-keys`、`audit-seal-keys`、`web-session-keys`、`ci-secret-keys`、`webhook-secret-keys`、`oidc-client-secret`、`act-as-hmac-keys`（代理実行の鍵。`1:<base64> active` の 1 行、runbook `act-as`）、`deploy-ssh-key`（forge-deploy の ssh の秘密鍵。公開鍵は `/srv/gitstation/deploy-ssh-key.pub`、644） |
 | 特権の秘密 | `/srv/gitstation/secrets-privileged/`（700、中身 600）: `db-migrate.pw`、`db-maint.pw`、`pg-superuser.pw`。`migrate` と `db` のコンテナだけに見せる |
 | リポジトリ | `/srv/gitstation/data/repositories`（bind mount、`gitstation-ci` の持ち物） |
 | DB | コンテナ `gitstation-trial-db`（`timescale/timescaledb:2.28.1-pg16`）、ボリューム `gitstation-trial-pgdata`。**公開しない**（ネットワーク `gitstation-trial-net` の中だけ） |
@@ -154,6 +154,10 @@ systemctl enable --now gitlab-runner-gitstation
    `doctor` の FAIL が 0 であること（`auth.oidc` の warn は平文 HTTP のため。`backup.*` の warn は下の「バックアップ」）。
 
 ### この版からの更新（既存のサーバー）
+
+`forge.toml` に `auth.act_as_hmac_keys_file`（代理実行の鍵、runbook `act-as`）が入ったので、`deploy.sh` は `secrets/act-as-hmac-keys` が無いと**何も止めずに** preflight で止まる。
+この版を配置する前に、root で `sudo bash setup-server.sh` をもう一度実行する（無い鍵だけを作る。既存の秘密は変えない。鍵の値は表示しない）。
+配置の後、`docker exec gitstation-trial-serve forge doctor` の `act_as.keys` が `1 active, 0 verifying, 0 retired` で、serve の起動ログに `forge.serve.act_as_disabled` が無いこと。
 
 `forge.toml` に `[deploy]` が入ったので、`deploy.sh` は `secrets/deploy-ssh-key` が無いと**何も止めずに** preflight で止まる。
 この版を配置する前に、root で `sudo bash setup-server.sh` をもう一度実行する（鍵を作り、**公開鍵だけ**を表示する。既存の秘密は変えない）。

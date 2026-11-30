@@ -106,6 +106,8 @@ secret() { # <path> <kind: keyline|hex>
   case "$2" in
     keyline) printf '1 %s\n' "$(hex32)" > "$tmp" ;;   # <kid> <64 hex>, ADR-0013
     hex) printf '%s\n' "$(hex32)" > "$tmp" ;;
+    # <kid>:<base64 of 32 bytes> active — the act-as key file (runbook act-as).
+    actas) printf '1:%s active\n' "$(head -c 32 /dev/urandom | base64 | tr -d '\n')" > "$tmp" ;;
   esac
   chown "$GS_USER:$GS_USER" "$tmp"
   mv -n "$tmp" "$1"
@@ -116,6 +118,7 @@ for name in cursor-keys audit-seal-keys web-session-keys ci-secret-keys webhook-
   secret "$GS_DIR/secrets/$name" keyline
 done
 secret "$GS_DIR/secrets/db-app.pw" hex
+secret "$GS_DIR/secrets/act-as-hmac-keys" actas
 for name in db-migrate.pw db-maint.pw pg-superuser.pw; do
   secret "$GS_DIR/secrets-privileged/$name" hex
 done
