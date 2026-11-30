@@ -703,3 +703,115 @@ async fn merge_result_refs_are_deleted_in_one_transaction() {
     .await;
     assert_eq!((none.0.len(), none.1), (0, 0), "no merge request: no git");
 }
+
+/// ADR-0037 Amendment 2026-11-30 j: a merge ref value the caller saw is
+/// the compare-and-swap's start — one `update-ref`, no read — and the
+/// answer is exact (git checked the value). A value that is no longer the
+/// ref's (moved since it was seen) is refused by git and done again the
+/// plain way: the same end state and answer as without a seen value. A
+/// seen value with nothing to change reads the ref (as before).
+#[tokio::test]
+async fn a_seen_merge_ref_is_swapped_without_a_read_and_a_stale_one_falls_back() {
+    use crate::merge_result::MergeRefChange;
+    let f = fixture().await;
+    let a = commit(&f.path, "a", None);
+    let b = commit(&f.path, "b", None);
+    let merge = name("refs/merge-requests/7/merge");
+    let set = |seen: Option<Option<ObjectId>>, to: Option<ObjectId>| {
+        let git = f.git.clone(); // clone: Arc handles
+        let root = f.root.clone(); // clone: as git
+        let id = f.id;
+        async move {
+            crate::counting_spawns(async move {
+                let change = git
+                    .set_merge_result_ref_seen(&root, id, (7, seen), to.as_ref(), T)
+                    .await
+                    .expect("set");
+                (change, crate::scoped_git_spawns())
+            })
+            .await
+        }
+    };
+    // Seen absent, really absent: created with one process.
+    assert_eq!(
+        set(Some(None), Some(a.clone())).await,
+        (MergeRefChange::Created, 1)
+    );
+    // Seen at a, really at a: moved with one process.
+    assert_eq!(
+        set(Some(Some(a.clone())), Some(b.clone())).await,
+        (MergeRefChange::Moved { from: a.clone() }, 1)
+    );
+    // Stale: seen absent, but at b. Refused, then read and swapped.
+    let (change, spawned) = set(Some(None), Some(a.clone())).await;
+    assert_eq!(change, MergeRefChange::Moved { from: b.clone() });
+    assert_eq!(spawned, 3, "refused update-ref, for-each-ref, update-ref");
+    let at = f
+        .git
+        .read_ref(&f.root, f.id, &merge, T)
+        .await
+        .expect("read");
+    assert_eq!(at, Some(a.clone()));
+    // Stale delete: seen at b, but at a — deleted all the same.
+    let (change, _) = set(Some(Some(b.clone())), None).await;
+    assert_eq!(change, MergeRefChange::Deleted { from: a.clone() });
+    assert_eq!(
+        f.git
+            .read_ref(&f.root, f.id, &merge, T)
+            .await
+            .expect("read"),
+        None
+    );
+    // Nothing to change by the seen value, or none seen: the plain way.
+    assert_eq!(set(Some(None), None).await, (MergeRefChange::Unchanged, 1));
+    assert_eq!(
+        set(None, Some(a.clone())).await,
+        (MergeRefChange::Created, 2)
+    );
+}
+
+/// ADR-0037 Amendment 2026-11-30 j: after the version sync the snapshot
+/// stops answering for a merge request's hidden refs, but still answers
+/// for its merge ref (which the sync never writes) with the value read.
+#[tokio::test]
+async fn a_snapshot_keeps_answering_for_the_ref_it_was_told_to_keep() {
+    let f = fixture().await;
+    let a = commit(&f.path, "a", None);
+    for r in ["refs/merge-requests/3/merge", "refs/merge-requests/3/v1"] {
+        plumb(&f.path, &["update-ref", r, a.as_str()], None);
+    }
+    let prefix = name("refs/merge-requests/3");
+    let mut s = f
+        .git
+        .read_ref_snapshot(
+            &f.root,
+            f.id,
+            &[prefix.clone(), name("refs/merge-requests/4")],
+            T,
+        )
+        .await
+        .expect("read");
+    s.forget_but(&prefix, &name("refs/merge-requests/3/merge"));
+    assert_eq!(
+        s.object(&name("refs/merge-requests/3/merge")),
+        Some(Some(a.clone()))
+    );
+    assert_eq!(
+        s.object(&name("refs/merge-requests/3/v1")),
+        None,
+        "forgotten"
+    );
+    assert_eq!(s.below(&prefix), None, "the pattern is gone");
+    // A kept ref that was absent is still known absent.
+    s.forget_but(
+        &name("refs/merge-requests/4"),
+        &name("refs/merge-requests/4/merge"),
+    );
+    assert_eq!(s.object(&name("refs/merge-requests/4/merge")), Some(None));
+    // A ref the pattern did not cover is not made up.
+    s.forget_but(
+        &name("refs/heads/main"),
+        &name("refs/merge-requests/9/merge"),
+    );
+    assert_eq!(s.object(&name("refs/merge-requests/9/merge")), None);
+}

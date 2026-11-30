@@ -77,6 +77,41 @@ fn message(iid: i64, target: &ObjectId, head: &ObjectId) -> String {
     )
 }
 
+/// The compare-and-swap change from `current` to `to` of the merge ref
+/// `name`, and what it does (`None`: already there, nothing to change).
+fn planned(
+    name: &RefName,
+    current: Option<ObjectId>,
+    to: Option<&ObjectId>,
+) -> Option<(RefChange, MergeRefChange)> {
+    match (current, to) {
+        (Some(at), Some(to)) if at == *to => None,
+        (None, None) => None,
+        (None, Some(to)) => Some((
+            RefChange::Create {
+                name: name.clone(), // clone: the name is read again on a lost swap
+                new: to.clone(),    // clone: the change owns its id
+            },
+            MergeRefChange::Created,
+        )),
+        (Some(at), Some(to)) => Some((
+            RefChange::Update {
+                name: name.clone(), // clone: as above
+                new: to.clone(),    // clone: as above
+                old: at.clone(),    // clone: the answer keeps it
+            },
+            MergeRefChange::Moved { from: at },
+        )),
+        (Some(at), None) => Some((
+            RefChange::Delete {
+                name: name.clone(), // clone: as above
+                old: at.clone(),    // clone: as above
+            },
+            MergeRefChange::Deleted { from: at },
+        )),
+    }
+}
+
 impl Git {
     /// Write the merge commit of `head` into `target` with `tree` (the
     /// clean trial merge's) in repository `id`; its object id.
@@ -108,6 +143,50 @@ impl Git {
         .await
     }
 
+    /// [`Self::set_merge_result_ref`] when the caller saw the ref's value
+    /// already (`seen`: the prepare job's one ref read, ADR-0037 Amendment
+    /// 2026-11-30 j): the compare-and-swap transaction is planned on that
+    /// value without reading it again. git checks the value under the
+    /// ref's lock, so a transaction that applies proves `seen` was the
+    /// value — the answer is exact. A refused one (the ref moved since it
+    /// was seen: `FG-GIT-0003`) changed nothing and is done again the
+    /// plain way (read, then swap). A `seen` with nothing to change, or no
+    /// `seen`: the plain way.
+    pub async fn set_merge_result_ref_seen(
+        &self,
+        storage: &StorageRoot,
+        id: RepoId,
+        (iid, seen): (i64, Option<Option<ObjectId>>),
+        to: Option<&ObjectId>,
+        timeout: Duration,
+    ) -> Result<MergeRefChange, ForgeError> {
+        let name = crate::hidden_refs::merge_request_merge_ref(iid)?;
+        let Some((change, done)) = seen.and_then(|at| planned(&name, at, to)) else {
+            return self
+                .set_merge_result_ref(storage, id, iid, to, timeout)
+                .await;
+        };
+        // One budget for the swap and what follows it (review LOW).
+        let deadline = tokio::time::Instant::now() + timeout;
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        match self.update_refs(storage, id, &[change], timeout).await {
+            Ok(_) => Ok(done),
+            Err(e) if e.code() == ErrorCode::GitProcessFailed => {
+                self.set_merge_result_ref(storage, id, iid, to, left())
+                    .await
+            }
+            Err(e) => {
+                let now = self.read_ref(storage, id, &name, left()).await?;
+                if now.as_ref() == to {
+                    return Ok(MergeRefChange::Unchanged);
+                }
+                Err(e
+                    .with_context("ref", name.as_str().to_owned())
+                    .with_context("iid", iid))
+            }
+        }
+    }
+
     /// Point `refs/merge-requests/<iid>/merge` at `to`, or delete it for
     /// `None` (module docs).
     pub async fn set_merge_result_ref(
@@ -120,31 +199,8 @@ impl Git {
     ) -> Result<MergeRefChange, ForgeError> {
         let name = crate::hidden_refs::merge_request_merge_ref(iid)?;
         let current = self.read_ref(storage, id, &name, timeout).await?;
-        let (change, done) = match (current, to) {
-            (Some(at), Some(to)) if at == *to => return Ok(MergeRefChange::Unchanged),
-            (None, None) => return Ok(MergeRefChange::Unchanged),
-            (None, Some(to)) => (
-                RefChange::Create {
-                    name: name.clone(), // clone: the name is read again on a lost swap
-                    new: to.clone(),    // clone: the change owns its id
-                },
-                MergeRefChange::Created,
-            ),
-            (Some(at), Some(to)) => (
-                RefChange::Update {
-                    name: name.clone(), // clone: as above
-                    new: to.clone(),    // clone: as above
-                    old: at.clone(),    // clone: the answer keeps it
-                },
-                MergeRefChange::Moved { from: at },
-            ),
-            (Some(at), None) => (
-                RefChange::Delete {
-                    name: name.clone(), // clone: as above
-                    old: at.clone(),    // clone: as above
-                },
-                MergeRefChange::Deleted { from: at },
-            ),
+        let Some((change, done)) = planned(&name, current, to) else {
+            return Ok(MergeRefChange::Unchanged);
         };
         match self.update_refs(storage, id, &[change], timeout).await {
             Ok(_) => Ok(done),

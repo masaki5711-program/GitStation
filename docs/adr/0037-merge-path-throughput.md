@@ -1901,3 +1901,94 @@ target の先端の CODEOWNERS の `ls-tree`）を読み、`Verdict::Enqueue` �
 - 2 つの判定が同時に miss すると、両方が git を読む（2 回目の格納は何もしない）。
 - 持った答えは object より長く生きる: prune や復元で object が無くなった後も、持った答えは git が前に言ったことを答える
   （新しく読めば閉じた側に倒れる）。マージ自身は object を要るので、それで何かが着地することは無い。
+
+## 追記（2026-11-30 j、負荷試験 §20 の次の手）— prepare と MR の作成の git の起動を減らす（長く生きる `cat-file` で木と blob を読む・同じ diff を取っておく・merge ref の CAS をスナップショットの値から）
+
+上の Decision の文は変えない。新しいエラーコード・設定キー・マイグレーションは無い。
+**キューの compare-and-swap・1 版の決まり・doc-lint の判定・衝突の断り・mergeability の結果・ロックの順（project の `FOR KEY SHARE` が先）・
+git の呼び出しの timeout・引数のベクトル・利用者の ref とパスの前の `--` は変えていない**（同じ答えの git の起動を、長く生きる
+`cat-file --batch-command` の読みか、object id をキーに取っておいた答えに置き換えるだけ。答えられないときは今まで通り git を起動する）。
+
+**なぜ**（handoff §21.1）: 追記 i の後の MR あたりの起動 34.8 のうち、最大は worker の prepare（15: refresh 3・mergeability 7・checks 5）と
+serve の MR の作成（4.25: `ls-tree` 2・`cat-file` 1・`merge-base` 1）。実 git の試験で起動 1 本ずつに引数と呼び手の関数を付けて
+（測定用、コミットしない）数えると、同じ target の先端の 2 本目の文書の MR では次が「同じ答えの読み」だった:
+
+- 木の全体の一覧（`ls-tree -r -z --long --full-tree <head>`、spec の索引と文書の改訂の確かめ）と、作成の型の有無
+  （`ls-tree -r -- .forge/doctypes`）。どちらも木の object を読めば決まる。
+- 一覧にある blob の読み（`cat-file --batch` を 1 回ずつ起動。spec の索引・文書の改訂の確かめ・作成）。長く生きる `cat-file` が
+  同じ答えを返す。
+- merge result の `.forge-ci.yml` の有無（`ls-tree <tree> -- .forge-ci.yml`、prepare と確かめ直しの mergeability のたび）。
+- 衝突の予測（`conflict_scan`）の `diff-tree --name-only` と `--diff-filter=D`。mergeability の段がすぐ前に同じ (merge base, head) の
+  `diff-tree --no-renames -r -z --raw` を読んでいる。確かめ直しの mergeability も同じ diff を読み直す。
+- merge ref（`refs/merge-requests/<iid>/merge`）の書き込みの前の `for-each-ref`。prepare の refresh の段の 1 回の ref の読み（追記 d）が
+  その値を持っている（版の sync は merge ref を書かない）。
+
+### 作ったもの
+
+1. **木の全体の一覧を長く生きる `cat-file` で作る**（forge-git `browse::objects` `Browser::fast_full_tree`、`list_blobs` が使う）: commit の
+   木から深さ優先・木の中の順に object を読み、`ls-tree -r -z --long --full-tree` が出すのと**同じバイト列**を作る（正準のモード、
+   モードから型、blob の大きさは 1 回の `info` で `%7s`、submodule は `-`、木そのものは出さない）。追記 d と同じく commit の id で
+   取っておき、`blobs_under(dirs)` もそこから答える。答えないもの（`ls-tree` を起動）: プロセスが無い・やり取りの失敗（FG-GIT-0032 の
+   warn を 1 回）・木が 128 を超える・出力が 1 MiB（取っておく上限）を超える・読めない木・blob として見つからない object・期限。
+   木が大きすぎたリポジトリは 10 分の間は歩かずに `ls-tree` へ（レビューの MEDIUM。上限 1024 リポジトリ）。
+2. **一覧にある blob を長く生きる `cat-file` で読む**（`CatFilePool::blobs`、`Browser::read_blobs`）: 1 回の `info` で全部が一覧の大きさの
+   blob であることを確かめてから、1 回の `contents` のやり取りで読む（512 本・1 MiB まで）。1 本でも違えば（大きさ・型・無い）
+   そのかたまりは今まで通り `cat-file --batch` を起動する。読む途中で答えが変われば protocol の失敗（プロセスは捨てる）。
+3. **merge result の `.forge-ci.yml` の有無を長く生きる `cat-file` に聞く**（`Browser::root_entry_kept`、`Mergeability::with_probe_browser`、
+   worker の `checker` だけ。プールは小さく: 8 リポジトリ・キャッシュ 4 MiB）。答えられないときは `ls-tree`（今まで通り）。読めない木を
+   「無い」と答えることは無い（無いと答えるのは木を読み切ったときだけ）。
+4. **完全な `diff-tree --no-renames -r -z --raw <base> <head>` を取っておく**（forge-git `diff_memo`、`Git` のハンドルとその clone が共有。
+   worker のジョブはすべて `Storage` の 1 つの `Git`）: キーは (リポジトリ, base, head)。切れていない出力だけを 16 KiB まで、1024 組まで
+   （古いものから捨てる。最悪 16 MiB）。`changed_path_entries` は同じ組なら起動しない（呼び手の上限より長ければ git と同じく「切れた」）。
+   `changed_paths`・`deleted_paths` は取っておいた raw の記録からパスだけを作る（`--no-renames` なので記録 1 つにパス 1 つ。`D` だけを
+   選べば `--diff-filter=D`）。同じ順・同じ上限で切る。
+5. **merge ref の CAS をスナップショットの値から始める**（forge-git `Git::set_merge_result_ref_seen`、`RefSnapshot::forget_but`、
+   forge-review `check_asked_known`）: refresh の段は版の sync の後で merge request の隠れた ref を忘れるが、merge ref だけは読んだ値で
+   答え続ける。mergeability の段はその値を old にした 1 回の `update-ref` で書く。git が ref のロックの下で old を確かめるので、通れば
+   答え（`Created` / `Moved { from }` / `Deleted { from }`）は正確。断られたら（`FG-GIT-0003`、見た後に動いた）今まで通り読んでから
+   書く（同じ終わりの状態と答え）。変えるものが無いときと、値を見ていないときは今まで通り。3 回の git は 1 つの期限を分ける（レビューの LOW）。
+6. 試験: forge-git `a_whole_tree_walked_through_the_long_lived_process_is_the_ls_tree_listing`（入れ子・実行ファイル・symlink・submodule・
+   バイナリ・`spec` と `spec.md` と `specx` の順で `ls-tree` とバイト列が同じ、そこから答える一覧は起動 0 で git の答えと同じ、
+   木が多すぎれば `ls-tree`、そのリポジトリはしばらく歩かない）、`listed_blobs_are_read_through_the_long_lived_process`、
+   `a_root_entry_kept_is_the_ls_tree_answer`、`a_kept_raw_diff_answers_the_same_pair_without_git`（4 つの問いに起動 1 回、新しいハンドルの
+   git の答えと同じ、逆の順は別の問い）、`diff_memo` の単体 2 本、`a_seen_merge_ref_is_swapped_without_a_read_and_a_stale_one_falls_back`、
+   `a_snapshot_keeps_answering_for_the_ref_it_was_told_to_keep`。forge-checks `a_new_head_on_a_known_base_is_derived_without_starting_git`
+   （作成と版の記録の文書の改訂の確かめ: 起動 0、長く生きる `cat-file` の無いブラウザの答えと同じ）。forge-cli
+   `a_doc_mr_on_a_known_tip_prepares_and_scans_with_fewer_git_processes`（パスの集合 on、同じ先端の 2 本目: prepare 15 → 10 以下、
+   衝突の予測を含めて 18 → 11 以下、`ls-tree`・1 回きりの `cat-file` 0、答えは 1 本目と同じ）、`a_doc_mr_prepare_reads_its_refs_once` を
+   18 → 12 以下に（mergeability の `for-each-ref` 0、`ls-tree` 0）。
+
+### 結果（handoff §21、`a-burst` 400 本、A/A の後に深さ 1 と 2 の ABBA）
+
+| 指標 | `main`（6 回） | ブランチ（4 回） |
+|---|---|---|
+| MR あたりの git の起動（最初の作成→最後のマージ、serve + worker） | 34.3〜36.0（平均 35.1） | **24.8〜25.4（平均 25.1、−10.0、−28 %）** |
+| serve / worker の起動 / MR | 12.2〜12.6 / 22.0〜23.5 | **8.9〜9.1 / 15.8〜16.4** |
+| prepare 1 回の p50 | 822〜1449 ms（平均 1087） | 675〜911 ms（平均 806） |
+| `span_s` の平均 | 164.0 s | 116.1 s |
+
+- 測定用の版（名札つき）で: prepare 10.0 / MR（refresh 3.0・mergeability 5.0・checks 2.0、前は 3・7・5）、HTTP（作成と push）1.32 / MR
+  （`merge-base` 1.0、前は 4.3）、衝突の予測 1.88 / MR（前は 3.2）。
+- `span_s` は 4 組のうち 3 組でブランチが短い（−131.2・−31.6・−102.9 s）、残る 1 組は +8.9 s（A/A の差 +11.4 s の中）。
+  追記 i の A/A の揺れ（86 s）を思えば速さの差の大きさは言い切れないが、悪くならないことは確か。
+- 全 11 回 400/400・`verdict`・`integrity` ok・`summary.error_codes` は空。`FG-DOC-0009` の作り直しは `main` 0・0・0・0・64・20、
+  ブランチ 0・4・0・0（あきらめは 0）。
+
+### 決めたこと
+
+- 入れてよい（起動は全回で減り、速さは悪くならず、答えとエラーコードは同じ）。
+- 木の一覧を `ls-tree` の出力のバイト列として作るのは、取っておく形と読む側（`parse_tree`）を 1 つのままにするため（新しい型を作らない）。
+  ブラウザは追記 d より前から木の object を同じ規則で読んでいる（`objects.rs`）。
+- 取っておく diff は `--raw` の 1 つの形だけ（ほかのオプションの答えは作らない。`-M` の risk の diff、`--numstat` は今まで通り git）。
+
+### 既知の限界
+
+- 長く生きる `cat-file` が忙しい（1 リポジトリ 2 本、待ち `batch_wait`）ときは今まで通り git を起動する（減らない）。git が
+  `--batch-command` を知らない（2.36 より前。最小は 2.38）ときはプールが自分を止め、すべて今まで通りの起動。
+- 取っておいた diff と木の一覧は object より長く生きる（追記 c・d と同じ）。リポジトリを同じパスで作り直す・復元したら worker と
+  serve を起動し直す（後の git の読みが符号つきで失敗するので、隠れはしない）。
+- merge ref の値が見た後に動いていると、断られた `update-ref` の分だけ 1 回多い（3 回）。
+- worker の `checker` はハンドラーごとに別のプローブ用のブラウザを持つ（小さなプール。レビューの LOW、共有はしていない）。
+- 残り（測定用の版、MR あたり）: serve の自動マージの判定 4.8（追記 i の miss）・キューの列車 3.9、worker の確かめ直しの mergeability 3.6・
+  衝突の予測 1.9（先端の読みと target 側の diff）・prepare の残り 10（`for-each-ref`・`update-ref` 2・`merge-base`・`merge-tree`・
+  `diff-tree` 3・`commit-tree`・`grep`）。

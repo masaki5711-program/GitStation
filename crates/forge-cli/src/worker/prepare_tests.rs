@@ -727,14 +727,18 @@ async fn a_doc_mr_prepare_reads_its_refs_once() {
     };
     // Before (main 25dd15af, this fixture): 27 processes — `for-each-ref`
     // 7 (refresh 3, mergeability 2, checks 2), `ls-tree` 7, `merge-base` 2.
-    // Now one ref read in refresh, and the merge ref's read under its lock
-    // before that ref is written; no ref read in the checks.
+    // Then (Amendment d) one ref read in refresh, and the merge ref's read
+    // under its lock before that ref is written; no ref read in the checks
+    // (18). ADR-0037 Amendment 2026-11-30 j: the merge ref's swap starts
+    // from the snapshot's value (git checks it), the trees are listed and
+    // the files read through the long-lived `cat-file` processes (their
+    // `cat-file` here: each started once), the `.forge-ci.yml` probe too.
     assert_eq!(of("refresh", "for-each-ref"), 1, "{by_step:?}");
-    assert_eq!(of("mergeability", "for-each-ref"), 1, "{by_step:?}");
+    assert_eq!(of("mergeability", "for-each-ref"), 0, "{by_step:?}");
     assert_eq!(of("checks", "for-each-ref"), 0, "{by_step:?}");
     assert_eq!(of_sub(&by_step, "merge-base"), 1, "{by_step:?}");
-    assert!(of_sub(&by_step, "ls-tree") <= 4, "{by_step:?}");
-    assert!(total <= 18, "27 before: {by_step:?}");
+    assert_eq!(of_sub(&by_step, "ls-tree"), 0, "{by_step:?}");
+    assert!(total <= 12, "27, then 18 before: {by_step:?}");
     assert_eq!(w.status(&mr).await.status, MergeabilityStatus::CanBeMerged);
     assert!(!runs(&w, &head).await.is_empty());
     w.t.drop_now().await;
@@ -822,5 +826,125 @@ async fn a_stale_snapshot_of_the_hidden_refs_is_caught_by_the_compare_and_swap()
             .any(|e| e["fields"]["event"] == "forge.review.version_refs_retry"),
         "the refused transaction was logged and planned again"
     );
+    w.t.drop_now().await;
+}
+
+/// The git processes of one open-and-drain by (prepare step, or `other`
+/// for the jobs after it, subcommand), the long-lived `cat-file` starts
+/// left out (each starts once per repository and browser).
+fn one_shot_spawns(events: &[serde_json::Value]) -> Vec<((String, String), usize)> {
+    let mut counts: std::collections::BTreeMap<(String, String), usize> = Default::default();
+    for e in events {
+        if e["fields"]["message"] != "forge.git.spawn" || e["fields"]["kind"] == "batch" {
+            continue;
+        }
+        let step = e["spans"]
+            .as_array()
+            .and_then(|spans| {
+                spans
+                    .iter()
+                    .find(|s| s["name"] == "forge.review.prepare_step")
+                    .and_then(|s| s["step"].as_str())
+            })
+            .unwrap_or("other");
+        let sub = e["fields"]["subcommand"].as_str().unwrap_or("?").to_owned();
+        *counts.entry((step.to_owned(), sub)).or_default() += 1;
+    }
+    counts.into_iter().collect()
+}
+
+/// Merge load test 2026-11-30 §21 (ADR-0037 Amendment 2026-11-30 j): a
+/// document merge request on a target tip the worker already read, with
+/// the changed-path sets on (as `forge worker` runs), started 15 git
+/// processes in its prepare and 3 in its conflict scan. Now the trees are
+/// listed and the files read through the long-lived `cat-file` processes
+/// (no `ls-tree`, no `cat-file --batch`), the `.forge-ci.yml` probe of the
+/// merge result too, the merge ref's swap starts from the prepare's one
+/// ref read (no second `for-each-ref`), and the conflict scan's two diffs
+/// of (merge base, head) are the mergeability step's kept `--raw` diff.
+/// The answers are the same: mergeable, the same check runs as the first
+/// merge request's, the merge ref at the merge result.
+#[tokio::test]
+async fn a_doc_mr_on_a_known_tip_prepares_and_scans_with_fewer_git_processes() {
+    let mut w = World::with_paths(Some(2000)).await;
+    let doc = |i: usize, body: &str| {
+        format!(
+            "---\ndoctype: lt.procedure\nid: LT-{i:04}\ntitle: synthetic {i}\n\
+             owner: qa-team\nclassification: internal\n---\n\n## 目的\n\n{body}\n\n\
+             ## 手順\n\n::: step S-1 role=worker\nstep 1\n:::\n\n## 記録\n\nrecord\n"
+        )
+    };
+    let mut files: Vec<(String, String)> = (0..20)
+        .map(|i| (format!("docs/procedures/LT-{i:04}.md"), doc(i, "base")))
+        .collect();
+    files.push((
+        ".forge/doctypes/lt.procedure.yml".to_owned(),
+        "name: lt.procedure\nversion: 1\nid_pattern: '^LT-\\d{4}$'\nsections:\n  \
+         - { title: 目的 }\n  - { title: 手順, blocks: [step] }\n  - { title: 記録 }\n\
+         blocks:\n  step:\n    id_pattern: '^S-\\d{1,2}$'\n    attrs:\n      \
+         role: { type: text, required: true }\n"
+            .to_owned(),
+    ));
+    files.push(("README".to_owned(), "base\n".to_owned()));
+    let base = nested_commit(&w.path, None, &files);
+    w.push("main", Some(&base)).await;
+    w.drain().await;
+    let mut heads = Vec::new();
+    for (k, source) in ["one", "two"].iter().enumerate() {
+        let mut changed = files.clone();
+        changed[k + 3].1 = doc(k + 3, "changed");
+        let head = nested_commit(&w.path, Some(&base), &changed);
+        w.push(source, Some(&head)).await;
+        heads.push(head);
+    }
+    let mut mrs = Vec::new();
+    let mut counted = Vec::new();
+    for source in ["one", "two"] {
+        let cap = crate::worker::loop_tests::Captured::default();
+        let guard = cap.install();
+        mrs.push(w.open(source, "main").await);
+        w.drain().await;
+        drop(guard);
+        counted.push(one_shot_spawns(&cap.events()));
+    }
+    let second = &counted[1];
+    let of = |step: &str, sub: &str| {
+        second
+            .iter()
+            .find(|((st, su), _)| st == step && su == sub)
+            .map_or(0, |(_, n)| *n)
+    };
+    let all = |sub: &str| of_sub(second, sub);
+    assert_eq!(all("ls-tree"), 0, "{second:?}");
+    assert_eq!(all("cat-file"), 0, "no one-shot cat-file: {second:?}");
+    assert_eq!(of("mergeability", "for-each-ref"), 0, "{second:?}");
+    assert_eq!(of("mergeability", "diff-tree"), 2, "{second:?}");
+    assert_eq!(
+        of("other", "diff-tree"),
+        0,
+        "the scan's diffs kept: {second:?}"
+    );
+    let prepare: usize = second
+        .iter()
+        .filter(|((st, _), _)| st != "other")
+        .map(|(_, n)| *n)
+        .sum();
+    let total: usize = second.iter().map(|(_, n)| *n).sum();
+    assert!(prepare <= 10, "15 before: {second:?}");
+    assert!(total <= 11, "18 before: {second:?}");
+    for mr in &mrs {
+        assert_eq!(w.status(mr).await.status, MergeabilityStatus::CanBeMerged);
+        let at = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&w.path)
+            .args(["rev-parse", "--verify", "-q"])
+            .arg(format!("refs/merge-requests/{}/merge", mr.iid))
+            .output()
+            .expect("git");
+        assert!(at.status.success(), "the merge result's ref is written");
+    }
+    let (mine, theirs) = (runs(&w, &heads[0]).await, runs(&w, &heads[1]).await);
+    assert!(!mine.is_empty());
+    assert_eq!(mine, theirs, "the same answers");
     w.t.drop_now().await;
 }

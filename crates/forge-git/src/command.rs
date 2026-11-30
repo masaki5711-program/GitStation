@@ -60,6 +60,9 @@ pub struct Git {
     /// The merge bases this handle and its clones asked git for
     /// (`crate::merge_base_memo`).
     pub(crate) merge_bases_known: Arc<crate::merge_base_memo::MergeBaseMemo>,
+    /// The raw tree diffs this handle and its clones asked git for
+    /// (`crate::diff_memo`, ADR-0037 Amendment 2026-11-30 j).
+    pub(crate) diffs_known: Arc<crate::diff_memo::DiffMemo>,
     /// git answered `merge-tree --stdin` with its usage error (before
     /// 2.40): `crate::batched` asks one merge at a time from then on.
     pub(crate) merge_tree_stdin_missing: Arc<std::sync::atomic::AtomicBool>,
@@ -101,6 +104,7 @@ impl Git {
             slots,
             streams,
             merge_bases_known: Arc::default(),
+            diffs_known: Arc::default(),
             merge_tree_stdin_missing: Arc::default(),
         }
     }

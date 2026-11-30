@@ -208,3 +208,52 @@ async fn a_version_without_documents_records_none() {
     .await;
     assert_eq!(got, VersionRecord::Recorded(0));
 }
+
+/// Merge load test 2026-11-30 §21 (ADR-0037 Amendment 2026-11-30 j):
+/// deriving what a merge request revises (the create route's one-revision
+/// rule, and the version job's record) started `ls-tree` twice (the head's
+/// type definitions, the head's whole tree) and one `cat-file --batch` for
+/// every new head on a known base. Now the head's tree is listed and its
+/// changed files read through the long-lived `cat-file` process: no git is
+/// started, and the answer is the one of git itself (a browser without
+/// that process).
+#[tokio::test]
+async fn a_new_head_on_a_known_base_is_derived_without_starting_git() {
+    let r = repo().await;
+    let files = |two: &str| {
+        with_doctype(&[
+            ("a/QP-1.md", doc("QP-1", "v1")),
+            ("a/QP-2.md", doc("QP-2", two)),
+            ("b/QP-3.md", doc("QP-3", "v1")),
+        ])
+    };
+    let base = commit(&r.path, &files("v1"));
+    let first = commit(&r.path, &files("v2"));
+    let second = commit(&r.path, &files("v3"));
+    let limits = DocLimits::default();
+    // The first head reads the base (and starts the long-lived process).
+    revised_documents(&r.browser, r.id, Some(&base), &first, &limits)
+        .await
+        .expect("first");
+    let (got, spawned) = forge_git::counting_spawns(async {
+        let got = revised_documents(&r.browser, r.id, Some(&base), &second, &limits)
+            .await
+            .expect("second");
+        (got, forge_git::scoped_git_spawns())
+    })
+    .await;
+    assert_eq!(spawned, 0, "no ls-tree, no cat-file --batch");
+    let git = Browser::new(
+        Git::new(GitConfig::new("git", r._home.path())),
+        StorageRoot::open(r._root.path()).expect("root"),
+        BrowseLimits {
+            batch_per_repo: 0,
+            ..BrowseLimits::default()
+        },
+    );
+    let want = revised_documents(&git, r.id, Some(&base), &second, &limits)
+        .await
+        .expect("git");
+    assert_eq!(got, want);
+    assert_eq!(got.keys, vec![DocKey::original("QP-2")]);
+}

@@ -253,6 +253,10 @@ pub struct Browser {
     /// Which branches exist (`branches.rs`).
     branches: RefSnapshotCache,
     reach: Arc<reach::ReachCache>,
+    /// Repositories whose whole tree was too large to walk through the
+    /// long-lived process, and when (ADR-0037 Amendment 2026-11-30 j:
+    /// `ls-tree` is asked at once for a while, no walk is tried again).
+    walk_refused: Arc<objects::WalkRefused>,
     /// `None` when `batch_per_repo` is 0.
     batch: Option<CatFilePool>,
     objects: Arc<objects::ObjectCache>,
@@ -444,6 +448,7 @@ impl Browser {
             cache: Arc::new(RefCache::default()),
             branches: RefSnapshotCache::new(limits.refs_ttl, limits.max_cached_repos),
             reach: Arc::new(reach::ReachCache::default()),
+            walk_refused: Arc::default(),
             announce: Arc::default(),
         }
     }

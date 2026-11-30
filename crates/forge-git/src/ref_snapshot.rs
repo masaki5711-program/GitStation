@@ -99,6 +99,24 @@ impl RefSnapshot {
         self.refs.retain(|n, _| !covers(pattern, n));
     }
 
+    /// [`Self::forget`] `pattern`, but keep answering for `keep` (a ref
+    /// below it the caller did NOT write) with its value at the read
+    /// (ADR-0037 Amendment 2026-11-30 j: the version sync writes a merge
+    /// request's version refs, never its merge ref). Nothing is kept when
+    /// `keep` was not covered.
+    pub fn forget_but(&mut self, pattern: &RefName, keep: &RefName) {
+        let kept = covers(pattern, keep)
+            .then(|| self.tip(keep).map(|r| r.cloned()))
+            .flatten();
+        self.forget(pattern);
+        if let Some(value) = kept {
+            self.patterns.push(keep.clone()); // clone: the snapshot owns its patterns
+            if let Some(r) = value {
+                self.refs.insert(keep.clone(), r); // clone: as above
+            }
+        }
+    }
+
     /// Every ref below `pattern` (as [`Git::read_refs`] answers), when
     /// `pattern` is one the snapshot was read with; `None` otherwise.
     pub fn below(&self, pattern: &RefName) -> Option<BTreeMap<RefName, ObjectId>> {

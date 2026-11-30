@@ -57,6 +57,7 @@ pub mod browse;
 mod command;
 pub mod commit;
 mod config;
+mod diff_memo;
 pub mod file_commit;
 pub mod gate;
 pub mod gzip;
