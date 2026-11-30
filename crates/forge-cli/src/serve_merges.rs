@@ -441,6 +441,8 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::SelectionUnresolved
         // Plan 16 A5: the publish / promote / revoke routes' refusals.
         | ErrorCode::PartChecksNotGreen
+        // Plan 16 A5b: the server-decided hook test, a publish refusal.
+        | ErrorCode::PartHookTestNotPassed
         | ErrorCode::PartVersionRevoked
         | ErrorCode::PartVersionExists
         // Plan 16 A9: the update job's refusals, never a merge run's.

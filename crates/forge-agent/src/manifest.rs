@@ -368,7 +368,7 @@ fn hook_file_allowed(path: &str) -> bool {
         .any(|ext| key.ends_with(ext))
 }
 
-fn valid_slug(s: &str) -> bool {
+pub(crate) fn valid_slug(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= MAX_SLUG

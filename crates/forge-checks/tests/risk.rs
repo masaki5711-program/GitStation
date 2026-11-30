@@ -1352,6 +1352,7 @@ impl World {
                     capabilities: Vec::new(),
                     published_by: self.owner,
                     ci_pipeline_id: 1,
+                    hook_test_pipeline_id: None,
                     files: p
                         .files
                         .iter()

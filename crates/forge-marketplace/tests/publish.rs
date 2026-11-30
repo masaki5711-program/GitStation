@@ -26,6 +26,14 @@ use forge_marketplace::{Marketplace, MarketplaceRequest};
 const SEED: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 const SLUG: &str = "guard-rule";
 
+/// The configured hook test image (synthetic digest).
+fn hook_image() -> String {
+    format!(
+        "registry.internal/forge/hook-test@sha256:{}",
+        "e".repeat(64)
+    )
+}
+
 fn plumb(repo: &Path, args: &[&str], input: Option<&[u8]>) -> String {
     use std::io::Write as _;
     let mut child = Command::new("git")
@@ -171,6 +179,7 @@ async fn world() -> World {
         signing_keys_file: Some(key_file),
         parts_repository: "agents/parts".to_owned(),
         mcp_allowed_hosts: Vec::new(),
+        hook_test_image: Some(hook_image()),
     };
     let market = Marketplace::new(t.db.clone(), browser.clone(), config);
     World {
@@ -280,6 +289,43 @@ files = [\".claude/rules/guard.md\"]
             .await;
     }
 
+    /// A succeeded pipeline on `sha` and a passed hook test of the part
+    /// there (as the runner leaves them).
+    async fn green(&self, sha: &str) {
+        self.pipeline(sha, "succeeded").await;
+        let project = self.parts.project_id.get();
+        self.t
+            .exec_superuser(&format!(
+                "WITH p AS (INSERT INTO forge.ci_pipelines (project_id, ref, sha, source, status, \
+                 request_id, protected, copy_mark) VALUES ({project}, 'refs/heads/main', '{sha}', \
+                 'hook_test', 'succeeded', 'req-hook', false, 'undecided') RETURNING id) \
+                 INSERT INTO forge.agent_hook_tests (project_id, slug, sha, definition_hash, \
+                 pipeline_id, requested_by, request_id) SELECT {project}, '{SLUG}', '{sha}', \
+                 '{hash}', p.id, {}, 'req-hook' FROM p",
+                self.alice.get(),
+                hash = forge_agent::hook_test::definition_hash(&hook_image()).expect("hash"),
+            ))
+            .await;
+    }
+
+    /// The hook test of `sha` ends `status` (its job too, with `code`).
+    async fn hook_test_ends(&self, sha: &str, status: &str, code: Option<&str>) {
+        let code = code.map_or("NULL".to_owned(), |c| format!("'{c}'"));
+        self.t
+            .exec_superuser_tx(&[
+                format!(
+                    "UPDATE forge.ci_jobs SET status = '{status}', error_code = {code} \
+                     WHERE pipeline_id IN (SELECT id FROM forge.ci_pipelines \
+                     WHERE source = 'hook_test' AND sha = '{sha}')"
+                ),
+                format!(
+                    "UPDATE forge.ci_pipelines SET status = '{status}', finished_at = now() \
+                     WHERE source = 'hook_test' AND sha = '{sha}'"
+                ),
+            ])
+            .await;
+    }
+
     /// A commit on main, tagged `<slug>/v<version>` and pushed by bob.
     async fn tagged(&self, version: &str, body: &str, n: usize) -> String {
         let sha = self.part_commit(version, body, None);
@@ -343,7 +389,7 @@ async fn publish_refused_when_pipeline_not_green() {
     assert_reason(&err, ErrorCode::PartChecksNotGreen, "pipeline_not_green");
     assert!(w.market.part(SLUG).await.expect("read").is_none());
 
-    w.pipeline(&sha, "succeeded").await;
+    w.green(&sha).await;
     let published = w
         .market
         .publish(&request("req-pub-3"), &proof)
@@ -375,7 +421,7 @@ async fn publish_refused_when_pipeline_not_green() {
 async fn moved_tag_after_publish_has_no_effect() {
     let w = world().await;
     let first = w.tagged("1.0.0", "# Guard\n", 1).await;
-    w.pipeline(&first, "succeeded").await;
+    w.green(&first).await;
     let proof = w.publish_proof("1.0.0").await;
     let before = w
         .market
@@ -438,7 +484,7 @@ async fn promote_of_a_revoked_version_is_refused() {
     let w = world().await;
     for (n, version) in ["1.0.0", "1.1.0"].iter().enumerate() {
         let sha = w.tagged(version, &format!("# Guard {version}\n"), n).await;
-        w.pipeline(&sha, "succeeded").await;
+        w.green(&sha).await;
         let proof = w.publish_proof(version).await;
         w.market
             .publish(&request(&format!("req-pub-{n}")), &proof)
@@ -566,4 +612,232 @@ async fn a_network_part_is_decided_again_before_signing() {
         .expect_err("not an administrator");
     assert_reason(&err, ErrorCode::Forbidden, "network_capability");
     assert!(w.market.part(SLUG).await.expect("read").is_none());
+}
+
+// ── Plan 16 A5b: the server-decided hook test ──
+
+/// Plan 16 A5b: a green pipeline is not enough. The first publish of a
+/// commit queues the server's hook test (its own pipeline, one fixed job,
+/// an audit row) and is refused (`FG-AGENT-0017 started`); while it runs
+/// every publish is refused (`running`) and nothing new is queued.
+#[tokio::test]
+async fn publish_refused_without_hook_test() {
+    let w = world().await;
+    let sha = w.tagged("1.0.0", "# Guard\n", 1).await;
+    w.pipeline(&sha, "succeeded").await;
+    let proof = w.publish_proof("1.0.0").await;
+    let err = w
+        .market
+        .publish(&request("req-pub-1"), &proof)
+        .await
+        .expect_err("no hook test yet");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "started");
+    assert!(w.market.part(SLUG).await.expect("read").is_none());
+
+    let err = w
+        .market
+        .publish(&request("req-pub-2"), &proof)
+        .await
+        .expect_err("still pending");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "running");
+    let tests = w
+        .t
+        .json_rows(&format!(
+            "SELECT t.slug, t.requested_by, p.source, p.status, p.ref FROM forge.agent_hook_tests t \
+             JOIN forge.ci_pipelines p ON p.id = t.pipeline_id WHERE t.sha = '{sha}'"
+        ))
+        .await;
+    assert_eq!(tests.len(), 1, "one test per part and commit: {tests:?}");
+    assert_eq!(tests[0]["slug"], SLUG);
+    assert_eq!(tests[0]["requested_by"], w.alice.get());
+    assert_eq!(tests[0]["source"], "hook_test");
+    assert_eq!(tests[0]["ref"], "refs/heads/main");
+    let audit =
+        w.t.json_rows(
+            "SELECT action, actor_user_id, resource_type, details ->> 'slug' AS slug \
+             FROM forge.audit_log WHERE action = 'agent_part.hook_test_started'",
+        )
+        .await;
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(audit[0]["actor_user_id"], w.alice.get());
+    assert_eq!(audit[0]["resource_type"], "project");
+    assert_eq!(audit[0]["slug"], SLUG);
+
+    // Review A5b LOW: a pass under an earlier image does not stand for a
+    // new `agent.hook_test_image` — the new definition is tested anew.
+    w.hook_test_ends(&sha, "succeeded", None).await;
+    let rotated = Marketplace::new(
+        w.t.db.clone(),
+        w.browser.clone(),
+        AgentConfig {
+            signing_keys_file: None,
+            parts_repository: "agents/parts".to_owned(),
+            mcp_allowed_hosts: Vec::new(),
+            hook_test_image: Some(format!(
+                "registry.internal/forge/hook-test@sha256:{}",
+                "f".repeat(64)
+            )),
+        },
+    );
+    let err = rotated
+        .publish(&request("req-pub-rotated"), &proof)
+        .await
+        .expect_err("new image, new test");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "started");
+    w.hook_test_ends(&sha, "pending", None).await;
+
+    w.hook_test_ends(&sha, "running", None).await;
+    let err = w
+        .market
+        .publish(&request("req-pub-3"), &proof)
+        .await
+        .expect_err("running");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "running");
+    assert!(w.market.part(SLUG).await.expect("read").is_none());
+}
+
+/// The job the server queued is its own, whatever the parts repository
+/// holds: the configured digest-pinned image, the fixed name and timeout,
+/// forge-agent's definition hash, no secrets, no tags, never protected —
+/// and a succeeded hook test never stands in for the commit's pipeline.
+#[tokio::test]
+async fn author_cannot_override_hook_job() {
+    let w = world().await;
+    let sha = w.tagged("1.0.0", "# Guard\n", 1).await;
+    w.pipeline(&sha, "succeeded").await;
+    let proof = w.publish_proof("1.0.0").await;
+    let err = w
+        .market
+        .publish(&request("req-pub-1"), &proof)
+        .await
+        .expect_err("started");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "started");
+    let jobs =
+        w.t.json_rows(&format!(
+            "SELECT j.name, j.stage, j.image, j.timeout_s, j.tags, j.secrets, j.status, \
+               p.definition_hash, p.protected, p.copy_mark, p.merge_request_id \
+             FROM forge.ci_jobs j JOIN forge.ci_pipelines p ON p.id = j.pipeline_id \
+             WHERE p.source = 'hook_test' AND p.sha = '{sha}'"
+        ))
+        .await;
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    let j = &jobs[0];
+    assert_eq!(j["name"], forge_agent::hook_test::JOB_NAME);
+    assert_eq!(j["stage"], forge_agent::hook_test::STAGE);
+    assert_eq!(j["image"], hook_image());
+    assert_eq!(j["timeout_s"], 300);
+    assert_eq!(j["tags"], serde_json::json!([]));
+    assert_eq!(j["secrets"], serde_json::json!([]));
+    assert_eq!(j["status"], "pending");
+    assert_eq!(
+        j["definition_hash"],
+        forge_agent::hook_test::definition_hash(&hook_image()).expect("hash")
+    );
+    assert_eq!(j["protected"], false);
+    assert_eq!(j["copy_mark"], "undecided");
+    assert!(j["merge_request_id"].is_null());
+
+    // The commit's own pipeline goes red after the test passed: the test
+    // does not count as the commit's newest pipeline.
+    w.hook_test_ends(&sha, "succeeded", None).await;
+    w.pipeline(&sha, "failed").await;
+    let err = w
+        .market
+        .publish(&request("req-pub-2"), &proof)
+        .await
+        .expect_err("pipeline red");
+    assert_reason(&err, ErrorCode::PartChecksNotGreen, "pipeline_not_green");
+}
+
+/// A failed (a timeout: `FG-CI-0010`) or canceled hook test refuses;
+/// without `agent.hook_test_image` nothing can be published at all.
+#[tokio::test]
+async fn publish_refused_when_hook_test_failed_or_not_configured() {
+    let w = world().await;
+    let sha = w.tagged("1.0.0", "# Guard\n", 1).await;
+    w.pipeline(&sha, "succeeded").await;
+    let proof = w.publish_proof("1.0.0").await;
+    let _ = w.market.publish(&request("req-pub-1"), &proof).await;
+    w.hook_test_ends(&sha, "failed", Some("FG-CI-0010")).await;
+    let err = w
+        .market
+        .publish(&request("req-pub-2"), &proof)
+        .await
+        .expect_err("failed");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "failed");
+    let detail = format!("{err:?}");
+    assert!(detail.contains("FG-CI-0010"), "{detail}");
+    // Review A5b MEDIUM: a failed hook test is final (never retried:
+    // forge-db `pipelines::tests`, `hook_test_not_retried`).
+    w.hook_test_ends(&sha, "canceled", None).await;
+    let err = w
+        .market
+        .publish(&request("req-pub-3"), &proof)
+        .await
+        .expect_err("canceled");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "failed");
+    assert!(w.market.part(SLUG).await.expect("read").is_none());
+
+    let unconfigured = Marketplace::new(
+        w.t.db.clone(),
+        w.browser.clone(),
+        AgentConfig {
+            signing_keys_file: None,
+            parts_repository: "agents/parts".to_owned(),
+            mcp_allowed_hosts: Vec::new(),
+            hook_test_image: None,
+        },
+    );
+    let err = unconfigured
+        .publish(&request("req-pub-4"), &proof)
+        .await
+        .expect_err("not configured");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "not_configured");
+}
+
+/// Once the server's test of the part at the pinned commit succeeded, the
+/// publish goes through (and is signed) as before.
+#[tokio::test]
+async fn publish_succeeds_after_hook_test_pass() {
+    let w = world().await;
+    let sha = w.tagged("1.0.0", "# Guard\n", 1).await;
+    w.pipeline(&sha, "succeeded").await;
+    let proof = w.publish_proof("1.0.0").await;
+    let err = w
+        .market
+        .publish(&request("req-pub-1"), &proof)
+        .await
+        .expect_err("started");
+    assert_reason(&err, ErrorCode::PartHookTestNotPassed, "started");
+    w.hook_test_ends(&sha, "succeeded", None).await;
+    let published = w
+        .market
+        .publish(&request("req-pub-2"), &proof)
+        .await
+        .expect("published");
+    assert_eq!(published.version.source_sha, sha);
+    assert_eq!(published.version.state, "published");
+    // Review A5b LOW: the publication's audit row names the hook test.
+    let audit =
+        w.t.json_rows(
+            "SELECT (details ->> 'hook_test_pipeline_id')::bigint AS hook FROM forge.audit_log \
+             WHERE action = 'agent_part.version_published'",
+        )
+        .await;
+    let hook =
+        w.t.json_rows(&format!(
+            "SELECT id FROM forge.ci_pipelines WHERE sha = '{sha}' AND source = 'hook_test'"
+        ))
+        .await;
+    assert_eq!(audit[0]["hook"], hook[0]["id"]);
+    // The pipeline recorded is the commit's, not the hook test's.
+    let pipelines =
+        w.t.json_rows(&format!(
+            "SELECT id FROM forge.ci_pipelines WHERE sha = '{sha}' AND source = 'manual'"
+        ))
+        .await;
+    assert_eq!(
+        serde_json::json!(published.version.ci_pipeline_id),
+        pipelines[0]["id"]
+    );
 }

@@ -442,6 +442,8 @@ pub const KEYS: &[Key] = &[
     // step's scan (ADR-0032 Amendment A5).
     text("agent.parts_repository", "FORGE_AGENT_PARTS_REPOSITORY"),
     text("agent.mcp_allowed_hosts", "FORGE_AGENT_MCP_ALLOWED_HOSTS"),
+    // Plan 16 A5b: the server-decided hook test's digest-pinned image.
+    text("agent.hook_test_image", "FORGE_AGENT_HOOK_TEST_IMAGE"),
     // Plan 19 L5-3 (ADR-0039): the local LLM gateway.
     boolean("llm.enabled", "FORGE_LLM_ENABLED"),
     text("llm.endpoint", "FORGE_LLM_ENDPOINT"),

@@ -54,6 +54,13 @@ pub enum Source {
     /// commit, no merge request link, never protected, never deduplicated;
     /// written by `forge_db::autofix::start` only, never planned from a trigger).
     Autofix,
+    /// Plan 16 A5b (ADR-0032 Amendment A5b): the server-decided hook test of
+    /// an agent part (`ref` = the parts repository's default branch, `sha`
+    /// = the tagged commit, one fixed job from `forge_agent::hook_test`,
+    /// never protected, no merge request link, never deduplicated; written
+    /// by `forge_db::agent_marketplace::start_hook_test` only, never
+    /// planned from `.forge-ci.yml`).
+    HookTest,
 }
 
 impl Source {
@@ -65,6 +72,7 @@ impl Source {
             Self::Manual => "manual",
             Self::MergeQueue => "merge_queue",
             Self::Autofix => "autofix",
+            Self::HookTest => "hook_test",
         }
     }
 
@@ -76,6 +84,7 @@ impl Source {
             "manual" => Some(Self::Manual),
             "merge_queue" => Some(Self::MergeQueue),
             "autofix" => Some(Self::Autofix),
+            "hook_test" => Some(Self::HookTest),
             _ => None,
         }
     }
@@ -538,6 +547,30 @@ pub(crate) async fn insert_autofix(
     insert(c, new, "pipelines.create_autofix")
         .await?
         .ok_or_else(|| internal("autofix_pipeline_deduplicated"))
+}
+
+/// Plan 16 A5b: write a hook test's pipeline and its one job on `c`
+/// (inside the caller's transaction, `forge_db::agent_marketplace::
+/// start_hook_test`): its id. Source `hook_test` only, never protected, no
+/// merge request link, exactly one job, never deduplicated
+/// (`FG-SYS-0001 reason=hook_test_pipeline_shape` otherwise).
+pub(crate) async fn insert_hook_test(
+    c: &mut sqlx::PgConnection,
+    new: &NewPipeline,
+) -> Result<i64, ForgeError> {
+    let r = &new.request;
+    let one_job = matches!(&new.planned, Planned::Jobs(jobs) if jobs.len() == 1);
+    if r.source != Source::HookTest
+        || new.protected
+        || r.merge_request.is_some()
+        || !one_job
+        || new.ai_eval_job.is_some()
+    {
+        return Err(internal("hook_test_pipeline_shape"));
+    }
+    insert(c, new, "pipelines.create_hook_test")
+        .await?
+        .ok_or_else(|| internal("hook_test_pipeline_deduplicated"))
 }
 
 /// [`insert`] for another module's transaction (M4 C12: a scheduled run
@@ -1005,11 +1038,11 @@ async fn transition<P>(
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
         let decided = decide(&decided_facts(&mut tx, project, caller).await?)?;
-        let status: Option<String> = tx
+        let found: Option<(String, String)> = tx
             .step(|c| async move {
-                sqlx::query_scalar(
-                    "SELECT status FROM forge.ci_pipelines WHERE project_id = $1 AND id = $2 \
-                     FOR UPDATE",
+                sqlx::query_as(
+                    "SELECT status, source FROM forge.ci_pipelines \
+                     WHERE project_id = $1 AND id = $2 FOR UPDATE",
                 )
                 .bind(project.get())
                 .bind(pipeline)
@@ -1018,7 +1051,7 @@ async fn transition<P>(
                 .map_err(|e| query_error(QUERY, e))
             })
             .await?;
-        let status = status.ok_or_else(|| {
+        let (status, source) = found.ok_or_else(|| {
             ForgeError::new(ErrorCode::NotFound)
                 .with_context("resource", "pipeline")
                 .with_context("reason", "absent")
@@ -1026,6 +1059,17 @@ async fn transition<P>(
         })?;
         let parsed = PipelineStatus::parse(&status)
             .ok_or_else(|| unreadable("stored_status_invalid", pipeline))?;
+        // Plan 16 A5b (review MEDIUM): a part's hook test is never retried —
+        // a flaky hook must not pass by retrying until it is green. A failed
+        // test is final for its commit and definition.
+        if matches!(transition, Transition::Retry) && source == Source::HookTest.as_str() {
+            return Err(ForgeError::new(ErrorCode::PipelineStateConflict)
+                .with_context("operation", transition.as_str())
+                .with_context("reason", "hook_test_not_retried")
+                .with_context("status", parsed.as_str())
+                .with_context("pipeline_id", pipeline)
+                .with_context("project_id", project.get()));
+        }
         if !transition.allowed(parsed) {
             return Err(ForgeError::new(ErrorCode::PipelineStateConflict)
                 .with_context("operation", transition.as_str())

@@ -1,4 +1,4 @@
-# Runbook: agent-supply-chain（FG-AGENT-0002、FG-AGENT-0016。関連: FG-AGENT-0003、FG-AGENT-0005、FG-AGENT-0006、FG-AGENT-0007、FG-AGENT-0013）
+# Runbook: agent-supply-chain（FG-AGENT-0002、FG-AGENT-0016、FG-AGENT-0017。関連: FG-AGENT-0003、FG-AGENT-0005、FG-AGENT-0006、FG-AGENT-0007、FG-AGENT-0013）
 
 計画 16（ADR-0032）のエージェントの部品の署名か要約が合わないとき。リポジトリの `.claude/`・`CLAUDE.md`・`.mcp.json` は開発者の PC で
 `node` として動くので、**改ざんの疑いとして扱う**（SEV2 から始め、影響の範囲が分かってから下げる）。
@@ -21,6 +21,11 @@ Runbook に手順を足す）。
 - （A12）`forge doctor` の `agent.revoked_in_use` が `warn`: 既定の枝の先端の lock が取り消した版を使うプロジェクトの数と
   プロジェクト ID（名前・パスは出さない）。候補は取り消された版を選んだ終わったビルドのあるプロジェクトで、先端の lock で確かめる
   （手で書いた lock は候補に入らない — `forge/agent-lock` が FG-AGENT-0006 で失敗して見える）。
+
+- （A5b）`FG-AGENT-0017` PartHookTestNotPassed: 公開が、サーバーが決めたフックの試験（部品のプロジェクトの `hook_test` のパイプライン、
+  ジョブ `forge-hook-test`）の成功を待っている・試験が失敗した。`reason`: `started`（この公開が試験を積んだ）、`running`、`failed`
+  （`status`・`job_error_code`。時間切れは FG-CI-0010）、`not_configured`（`agent.hook_test_image` が無い: 何も公開できない）。
+  `failed` は**悪意か壊れたフックの疑い**として扱う（フックが 3 秒で終わらない・壊れた入力で 0 以外・ネットワークを待つ）。
 
 ## Impact
 
@@ -45,6 +50,14 @@ Runbook に手順を足す）。
 6. （A12）まだ使っているプロジェクトの数: `forge doctor` の `agent.revoked_in_use`（読むだけ、30 秒まで、候補は 200 件まで）。
    `could not be read`・`cut at`・`stopped after` が付くときは数えきれていない（`repositories.storage` も見る）。
 
+7. （A5b）フックの試験（読み取りのプール）:
+   `SELECT t.slug, t.sha, t.requested_by, p.id, p.status, j.status, j.error_code, j.runner_id FROM forge.agent_hook_tests t
+   JOIN forge.ci_pipelines p ON p.id = t.pipeline_id JOIN forge.ci_jobs j ON j.pipeline_id = p.id WHERE t.slug = '<slug>' ORDER BY t.id DESC`。
+   ジョブのログ（`gstn ci view <pipeline_id> --project <部品のプロジェクト>`）に、フックごと・場合ごとの `ok` / `FAIL <hook> [<case>]: …` と
+   最後の行 `forge hook test: N hook script(s), M failure(s)` がある。`pending` のままなら Runner が取っていない（FG-CI-0005、Runbook `ci-runner`）。
+   `FG-CI-0008 hook_test_claim_invalid` / `hash_mismatch` は Runner と forge の版の違い（同じ `forge_agent::hook_test` から作る定義の hash が合わない）か、
+   壊れた claim。`node is not in the image`（終了コード 3）はイメージの誤り。
+
 ## Mitigate（変更は人の承認のあと）
 
 1. **その作業ツリーで Claude Code を動かさない**ように開発者に伝える（既に動かしたなら、その PC を調べる対象にする）。
@@ -60,6 +73,16 @@ Runbook に手順を足す）。
    （`POST /api/v1/projects/{id}/agent-builder/update`。その人の名前で開く）。`closed_by_person` は閉じた理由を確かめ、それでも更新が要るなら
    枝 `agent-builder/<digest>` を消してから頼む。開発者には、マージまで `gstn agent verify` が通らない作業ツリーで Claude Code を動かさないよう伝える。
 
+7. （A5b）`FG-AGENT-0017`:
+   - `started` / `running`: 待って、もう一度公開する（試験は部品とコミットごとに 1 回だけ積まれる）。
+   - `failed`: ログの `FAIL` の行を作者と確かめる。部品の誤りなら直して MR → マージ → 新しいコミットに tag → 公開。失敗した試験は
+     そのコミット・そのイメージで最終で、**再実行できない**（`gstn ci retry` は FG-CI-0003 `hook_test_not_retried`: ゆらぐフックを通さない）。
+     Runner の都合（イメージを取れなかった、FG-CI-0004 で尽きた）でも新しいコミットにする。意図が疑わしいフックなら公開しない・既に公開した版は
+     5 で取り消す。
+   - `not_configured`: 運用者が `node` の入ったイメージを社内レジストリに置き、ダイジェストで `agent.hook_test_image = "<registry>/<name>@sha256:<64 hex>"`
+     （または `FORGE_AGENT_HOOK_TEST_IMAGE`）を設定して forge を再起動する。Runner の `image_registries` にそのレジストリが要る。
+     イメージを替えると、まだ公開していない版は新しいイメージで試験し直す（前の合格は数えない）。
+
 ## Verify
 
 - 開発者の作業ツリーと `main` の両方で `gstn agent verify` が終了コード 0、`problems: []`。
@@ -67,6 +90,7 @@ Runbook に手順を足す）。
 - （A9）取り消した版を使っていた各プロジェクトで、更新の MR がマージされ、`forge/agent-lock` が `main` で緑。`agent.update_merge_request` の
   `dead` のジョブが残っていない（残るものは 6 の手で頼んだ更新で置き換わっている）。
 - （A12）`forge doctor` の `agent.revoked_in_use` が `ok`。
+- （A5b）試験のパイプラインが `succeeded` で、公開が通った（`agent_part.version_published` の監査の行）。
 
 ## 関連
 

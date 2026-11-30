@@ -213,6 +213,10 @@ pub struct Container<'a> {
     /// The job's secrets as an env file (M4 C6, `--env-file`): the values
     /// never reach argv, and the file is never mounted.
     pub env_file: Option<&'a Path>,
+    /// Plan 16 A5b: a hook test — the work tree is mounted read-only and
+    /// the part directory (a checked slug) is the container's
+    /// `FORGE_HOOK_TEST_PART`.
+    pub hook_test_part: Option<&'a str>,
 }
 
 /// What one service container runs (plan 14 C5s): the image's own
@@ -295,7 +299,12 @@ impl PodmanPlan {
     pub fn create(&self, c: &Container<'_>) -> Cmd {
         let mut work = std::ffi::OsString::from("--volume=");
         work.push(c.work);
-        work.push(":/workspace:rw,Z");
+        // Plan 16 A5b: a hook test reads the part, never writes it.
+        work.push(if c.hook_test_part.is_some() {
+            ":/workspace:ro,Z"
+        } else {
+            ":/workspace:rw,Z"
+        });
         let mut script = std::ffi::OsString::from("--volume=");
         script.push(c.script_dir);
         script.push(":/forge:ro,Z");
@@ -315,6 +324,13 @@ impl PodmanPlan {
             .arg(format!("--env=FORGE_PIPELINE_ID={}", c.pipeline_id))
             .arg(format!("--env=FORGE_PROJECT_ID={}", c.project_id))
             .arg(format!("--env=FORGE_COMMIT_SHA={}", c.sha));
+        let cmd = match c.hook_test_part {
+            Some(part) => cmd.arg(format!(
+                "--env={}={part}",
+                forge_client::forge_agent::hook_test::PART_ENV
+            )),
+            None => cmd,
+        };
         let cmd = match c.env_file {
             Some(file) => {
                 let mut arg = std::ffi::OsString::from("--env-file=");
@@ -642,6 +658,7 @@ mod tests {
             sha: &"b".repeat(40),
             pod: None,
             env_file: None,
+            hook_test_part: None,
         });
         let argv = cmd.argv();
         for flag in [
@@ -688,6 +705,7 @@ mod tests {
                 sha: &"b".repeat(40),
                 pod: None,
                 env_file: None,
+                hook_test_part: None,
             })
             .argv();
         let dash = argv.iter().position(|a| a == "--").expect("--");
@@ -780,6 +798,7 @@ mod tests {
                 sha: &"b".repeat(40),
                 pod: Some("forge-job-7-1"),
                 env_file: None,
+                hook_test_part: None,
             })
             .argv();
         assert!(job.iter().any(|a| a == "--pod=forge-job-7-1"), "{job:?}");
@@ -836,6 +855,7 @@ mod tests {
             sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             pod,
             env_file: None,
+            hook_test_part: None,
         }
     }
 

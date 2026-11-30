@@ -664,6 +664,15 @@ async fn finish_steps(
         "projects.purge.finish.ci_pipeline_schedules",
     )
     .await?;
+    // Plan 16 A5b: the hook tests of the project's parts (they point at
+    // the pipelines).
+    delete_rows(
+        tx,
+        "DELETE FROM forge.agent_hook_tests WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.agent_hook_tests",
+    )
+    .await?;
     // M4 C2: the CI jobs, then their pipelines.
     delete_rows(
         tx,

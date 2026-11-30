@@ -9,6 +9,10 @@
 //!   Here the file is read for its public keys only (doctor
 //!   `agent.signing_keys`; a failure is `FG-AGENT-0014`); signing with
 //!   the seeds belongs to the marketplace crate (A5).
+//! - `agent.hook_test_image` (plan 16 A5b): the digest-pinned image
+//!   (`name@sha256:<64 hex>`, with `node`) of the server-decided hook test
+//!   job (`forge_agent::hook_test`). Optional: without it nothing can be
+//!   published (`FG-AGENT-0017 reason=not_configured`).
 
 use std::path::PathBuf;
 
@@ -25,6 +29,8 @@ pub struct AgentConfig {
     pub parts_repository: String,
     /// `agent.mcp_allowed_hosts`.
     pub mcp_allowed_hosts: Vec<String>,
+    /// `agent.hook_test_image` (A5b): digest-pinned, checked at load.
+    pub hook_test_image: Option<String>,
 }
 
 /// The default parts repository (plan 16 §9.4).
@@ -36,6 +42,7 @@ impl Default for AgentConfig {
             signing_keys_file: None,
             parts_repository: DEFAULT_PARTS_REPOSITORY.to_owned(),
             mcp_allowed_hosts: Vec::new(),
+            hook_test_image: None,
         }
     }
 }
@@ -66,10 +73,16 @@ impl AgentConfig {
             }
             mcp_allowed_hosts.push(host.to_ascii_lowercase());
         }
+        let hook_test_image = match get("agent.hook_test_image").map(str::trim) {
+            None | Some("") => None,
+            Some(i) if forge_agent::hook_test::valid_image(i) => Some(i.to_owned()),
+            Some(_) => return Err(invalid("agent.hook_test_image", "not_digest_pinned")),
+        };
         Ok(Self {
             signing_keys_file,
             parts_repository,
             mcp_allowed_hosts,
+            hook_test_image,
         })
     }
 
@@ -133,5 +146,18 @@ mod tests {
         assert!(load(&[("agent.parts_repository", "parts")]).is_err());
         assert!(load(&[("agent.parts_repository", "a/../b")]).is_err());
         assert!(load(&[("agent.mcp_allowed_hosts", "https://x")]).is_err());
+    }
+
+    #[test]
+    fn the_hook_test_image_must_be_digest_pinned() {
+        assert_eq!(load(&[]).expect("defaults").hook_test_image, None);
+        let pinned = format!(
+            "registry.internal/forge/hook-test@sha256:{}",
+            "d".repeat(64)
+        );
+        let c = load(&[("agent.hook_test_image", pinned.as_str())]).expect("pinned");
+        assert_eq!(c.hook_test_image.as_deref(), Some(pinned.as_str()));
+        assert!(load(&[("agent.hook_test_image", "registry.internal/node:22")]).is_err());
+        assert!(load(&[("agent.hook_test_image", "node@sha256:abc")]).is_err());
     }
 }

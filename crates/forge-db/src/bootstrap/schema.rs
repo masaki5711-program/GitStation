@@ -1179,6 +1179,15 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             "forge.agent_recommend_asks",
             [dml("forge_app"), ro("agent_recommend_asks")?].concat(),
         ),
+        // ── Plan 16 A5b: the server-decided hook tests (20270118100000) ──
+        (
+            "forge.agent_hook_tests",
+            [
+                plain(&["forge_app:SELECT", "forge_app:INSERT", "forge_app:DELETE"]),
+                ro("agent_hook_tests")?,
+            ]
+            .concat(),
+        ),
         // ── Plan 13 stage 4 part A: document revisions (20270105100000) ──
         ("forge.merge_request_documents", operational()),
         ("forge.document_edit_claims", operational()),
@@ -1537,6 +1546,8 @@ const LATER_TABLES: &[&str] = &[
     "user_notes",
     // ── Plan 16 A11: the recommendation's LLM asks (20270113110000) ──
     "agent_recommend_asks",
+    // ── Plan 16 A5b: the server-decided hook tests (20270118100000) ──
+    "agent_hook_tests",
     // ── Plan 19 §8.2: reruns and the gateway's pause (20270114100000) ──
     "llm_review_reruns",
     "llm_gateway",

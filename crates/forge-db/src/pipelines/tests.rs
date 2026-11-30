@@ -608,6 +608,20 @@ async fn cancelling_a_finished_pipeline_is_a_state_conflict() {
             ("test", JobStatus::Created, 3)
         ]
     );
+    // Plan 16 A5b (review MEDIUM): a part's failed hook test is never
+    // retried (a flaky hook must not pass by retrying).
+    let _ = sqlx::query("UPDATE forge.ci_pipelines SET source = 'hook_test' WHERE id = $1")
+        .bind(id)
+        .execute(&mut t.superuser().await)
+        .await
+        .expect("as a hook test");
+    force_status(&t, id, "failed", "failed").await;
+    let refused =
+        retry_pipeline_decided(&t.db, &user("req-retry-hook"), (p, id), alice, |_| Ok(()))
+            .await
+            .expect_err("a hook test is never retried");
+    assert_eq!(refused.code(), ErrorCode::PipelineStateConflict);
+    assert_reason_ctx(&refused, "reason", "hook_test_not_retried");
     // A refused decision changes nothing and writes no succeeded row.
     let denied = cancel_pipeline_decided(&t.db, &user("req-denied"), (p, id), alice, |_| {
         Err::<(), _>(ForgeError::new(ErrorCode::Forbidden))

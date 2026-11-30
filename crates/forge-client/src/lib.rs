@@ -21,6 +21,11 @@
 /// on forge-ci directly).
 pub use forge_ci;
 
+/// The pure agent part checks, re-exported for the runner binary (plan 16
+/// A5b: the server-decided hook test job is built from
+/// `forge_agent::hook_test`, never from the repository).
+pub use forge_agent;
+
 pub mod activity;
 pub mod admin;
 // Plan 16 A1 (ADR-0032): `gstn agent verify`, local only.

@@ -17,6 +17,9 @@
 //!   tree's managed files and the keys.
 //! - [`import`]: seeding the marketplace (A6) — W1 `part.json` parts and
 //!   Claude Code trees as `part.toml` parts, the two adapter parts.
+//! - [`hook_test`] (A5b): the server-decided hook test job of a part — its
+//!   fixed `.forge-ci.yml` bytes for a digest-pinned image, built the same
+//!   way by the server and the runner.
 //! - [`compile`] (A7): signed part versions → the managed files and the
 //!   lock, deterministic; [`recommend`]: the rules-only recommendation
 //!   (the base model and what it requires, the current lock's parts).
@@ -27,6 +30,7 @@
 pub mod bundle;
 mod compile;
 mod digest;
+pub mod hook_test;
 pub mod import;
 mod lock;
 mod manifest;

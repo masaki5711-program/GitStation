@@ -3295,6 +3295,17 @@
               "null"
             ]
           },
+          "hook_test": {
+            "description": "Plan 16 A5b (ADR-0032 Amendment A5b): the job is the server-decided\nhook test of an agent part: its definition is\n`forge_agent::hook_test::definition(image)` (never `.forge-ci.yml`\nat `sha`; `definition_hash` is its sha256), the work tree is\nmounted read-only and `hook_test_part` names the part directory.",
+            "type": "boolean"
+          },
+          "hook_test_part": {
+            "description": "The part directory (slug) a hook test runs in; `null` for every\nother job.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "image": {
             "description": "Pinned by digest.",
             "type": "string"
@@ -3387,7 +3398,9 @@
           "lease_until",
           "job_token",
           "job_token_expires_at",
-          "autofix"
+          "autofix",
+          "hook_test",
+          "hook_test_part"
         ],
         "type": "object"
       },

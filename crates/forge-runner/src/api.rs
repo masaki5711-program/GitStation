@@ -85,6 +85,16 @@ pub struct ClaimedJob {
     /// (`autofix.bundle`), and nothing else.
     #[serde(default)]
     pub autofix: bool,
+    /// Plan 16 A5b (ADR-0032 Amendment A5b): the job is the server-decided
+    /// hook test of an agent part. Its definition is built here from
+    /// `forge_agent::hook_test` for the claimed image — never read from the
+    /// commit — and must hash to `definition_hash`; the work tree is
+    /// mounted read-only and the container is told the part directory
+    /// `hook_test_part` (a slug, checked first).
+    #[serde(default)]
+    pub hook_test: bool,
+    #[serde(default)]
+    pub hook_test_part: Option<String>,
 }
 
 #[derive(Deserialize)]

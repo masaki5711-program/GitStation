@@ -433,6 +433,21 @@ async fn the_widget_reads_name_members_projects_and_their_newest_state() {
         .await
         .expect("pipelines");
     assert_eq!(none, vec![(a, None), (b, None)]);
+    // Plan 16 A5b: a newer hook test on the branch is not its status.
+    for (source, status) in [("push", "succeeded"), ("hook_test", "failed")] {
+        t.exec_superuser(&format!(
+            "INSERT INTO forge.ci_pipelines (project_id, ref, sha, source, status, request_id, \
+             protected, copy_mark) VALUES ({}, 'refs/heads/main', '{}', '{source}', '{status}', \
+             'req-pipe', false, 'open')",
+            a.get(),
+            "a".repeat(40)
+        ))
+        .await;
+    }
+    let shown = latest_pipelines(&t.db, &[a], "refs/heads/main")
+        .await
+        .expect("pipelines");
+    assert_eq!(shown, vec![(a, Some("succeeded".to_owned()))]);
     let deploys = latest_deployments(&t.db, &[b]).await.expect("deploys");
     assert_eq!(deploys, vec![(b, None)]);
     // The spec release's audience: the people with a role on the project.

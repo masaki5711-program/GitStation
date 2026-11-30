@@ -531,6 +531,40 @@ async fn only_the_newest_pipeline_of_a_commit_writes_its_check() {
     w.t.drop_now().await;
 }
 
+/// Plan 16 A5b: a hook test is no pipeline of the commit for its check — it
+/// never writes `ci/pipeline` and never supersedes the commit's own
+/// pipeline, even when it is newer.
+#[tokio::test]
+async fn a_hook_test_never_writes_or_supersedes_the_commit_check() {
+    let w = world().await;
+    let _own = w.pipeline('a', &["test"]).await;
+    let (job, attempt) = {
+        let c = lease::claim(&w.t.db, w.runner)
+            .await
+            .expect("claim")
+            .expect("job");
+        (c.job_id, c.attempt)
+    };
+    w.sweep_checks().await;
+    let _hook = w
+        .pipeline_of('a', Source::HookTest, None, &["test"], CopyMark::Undecided)
+        .await;
+    assert!(
+        w.sweep_checks().await.is_empty(),
+        "the hook test is never due"
+    );
+    lease::complete(&w.t.db, w.runner, job, attempt, JobResult::Succeeded)
+        .await
+        .expect("complete own");
+    let swept = w.sweep_checks().await;
+    assert!(
+        matches!(swept.as_slice(), [PipelineCheck::Written { .. }]),
+        "{swept:?}"
+    );
+    assert_eq!(w.check_of('a').await, "completed:success:system");
+    w.t.drop_now().await;
+}
+
 /// P-7: a fingerprint that failed in a merge request's pipeline is fixed by
 /// that merge request when its later pipeline succeeds; the diagnosis of
 /// the same failure elsewhere names the fix.
