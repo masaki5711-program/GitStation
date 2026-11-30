@@ -346,9 +346,8 @@ impl Mergeability {
             // objects through the long-lived `cat-file` (git's very bytes,
             // kept for this pair); not answered there, git is asked below.
             if let Some(browser) = &self.probe_browser {
-                browser
-                    .prime_raw_diff(&self.git, repo, (from, to), PATHS_TIMEOUT)
-                    .await;
+                // Boxed: the walk's state stays off the caller's stack.
+                Box::pin(browser.prime_raw_diff(&self.git, repo, (from, to), PATHS_TIMEOUT)).await;
             }
             let listed = self
                 .git

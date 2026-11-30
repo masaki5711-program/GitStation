@@ -182,7 +182,8 @@ impl ReviewGit {
         timeout: Duration,
     ) {
         if let Some(browser) = &self.browser {
-            browser.prime_raw_diff(&self.git, repo, pair, timeout).await;
+            // Boxed: the walk's state stays off the caller's stack.
+            Box::pin(browser.prime_raw_diff(&self.git, repo, pair, timeout)).await;
         }
     }
 

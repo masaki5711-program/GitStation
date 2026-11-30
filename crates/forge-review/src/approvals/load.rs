@@ -113,7 +113,9 @@ impl ReviewGit {
                 targets: SelectorTargets::default(),
             });
         };
-        let reads = self.reads(db, asker, mr, head, tip, budget).await?;
+        // Boxed: the reads' state stays off the caller's stack (the Windows
+        // test thread; mistake-memory mk-20261129-4f2dfd).
+        let reads = Box::pin(self.reads(db, asker, mr, head, tip, budget)).await?;
         facts_from(db, asker, mr, reads, budget).await
     }
 
@@ -158,7 +160,10 @@ impl ReviewGit {
                 // ADR-0037 Amendment 2026-11-30 k: the head's range on an
                 // earlier tip still answers when the target only moved
                 // forward over none of its commits; else git, as before.
-                let range = match self.carried_range(asker, mr, head, tip, budget).await {
+                // Boxed: its state stays off the caller's stack (the
+                // Windows 1 MiB test thread; mistake-memory mk-20261129-4f2dfd).
+                let carried = Box::pin(self.carried_range(asker, mr, head, tip, budget)).await;
+                let range = match carried {
                     Some(range) => range,
                     None => self.range(asker, mr, head, tip, budget).await,
                 };
@@ -827,7 +832,7 @@ impl ReviewGit {
             }
             let mut budget = Budget::until(deadline, super::JOB_CALLS);
             let Some(changed) = changed[i].take() else {
-                out[i] = Some(self.reads(db, asker, mr, head, tip, &mut budget).await);
+                out[i] = Some(Box::pin(self.reads(db, asker, mr, head, tip, &mut budget)).await);
                 continue;
             };
             let walked = graph.and_then(|g| g.range(head, tip, committers::MAX_RANGE_COMMITS));
@@ -865,7 +870,7 @@ impl ReviewGit {
         for (i, (mr, head)) in members.iter().enumerate() {
             if out[i].is_none() {
                 let mut budget = Budget::until(deadline, super::JOB_CALLS);
-                out[i] = Some(self.reads(db, asker, mr, head, tip, &mut budget).await);
+                out[i] = Some(Box::pin(self.reads(db, asker, mr, head, tip, &mut budget)).await);
             }
         }
         settle_all(out)

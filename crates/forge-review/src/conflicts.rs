@@ -484,9 +484,8 @@ impl ConflictPredictor {
         // long-lived process answers (then `deleted_paths` of the same
         // pair, right after, starts no git either).
         if let Some(browser) = &self.browser {
-            browser
-                .prime_raw_diff(&self.git, repo, (from, to), timeout)
-                .await;
+            // Boxed: the walk's state stays off the caller's stack.
+            Box::pin(browser.prime_raw_diff(&self.git, repo, (from, to), timeout)).await;
         }
         let paths = self
             .git
