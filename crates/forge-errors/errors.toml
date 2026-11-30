@@ -3987,6 +3987,20 @@ runbook = "cli-distribution"
 test = "a_size_mismatch_is_a_broken_distribution"
 
 [[error]]
+code = "FG-WEB-0014"
+name = "ClientInstallerUnavailable"
+http_status = 500
+severity = "warn"
+user_message_ja = "このサーバーでは gstn のインストールスクリプトを用意できません。設定画面の「CLI（gstn）をダウンロード」から直接ダウンロードするか、問い合わせ番号を添えて管理者に連絡してください。"
+user_message_en = "This server cannot provide the gstn install script. Download gstn directly from \"Download the CLI (gstn)\" in the settings, or contact the administrator with the request ID."
+user_message_id = "Server ini tidak dapat menyediakan skrip instalasi gstn. Unduh gstn langsung dari \"Unduh CLI (gstn)\" di pengaturan, atau hubungi administrator dengan ID permintaan."
+cause = "`GET /-/gstn/install.ps1` or `GET /-/gstn/install.sh` (ADR-0042) could not render the script: the server has no public base URL to bake in (`web.base_url` was not given to the web state, a build or wiring defect: `forge serve` always sets it), or the base URL's origin holds a character outside the safe set (`a-z A-Z 0-9 . - : [ ]` after `http://` / `https://`) and is refused rather than written into a script that runs on users' PCs."
+diagnosis = "The log event carries `reason` (`base_url_unset`, `base_url_unsafe`) and `script` (`ps1`, `sh`). Compare `web.base_url` in `forge.toml` with the startup log; `forge doctor` shows the configured base URL (runbook cli-distribution)."
+fix = "Set `web.base_url` to the URL people open GitStation at (`https://host[:port]`) and restart; until then users download gstn directly from the settings page (runbook cli-distribution)."
+runbook = "cli-distribution"
+test = "an_installer_without_a_base_url_is_unavailable"
+
+[[error]]
 code = "FG-INT-0022"
 name = "PortalNewsAttemptFailed"
 http_status = 502

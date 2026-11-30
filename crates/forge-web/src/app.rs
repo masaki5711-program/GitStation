@@ -692,6 +692,22 @@ pub(crate) fn registry_without_content() -> Registry<AppState> {
             "Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped)",
             routes::clients::binary,
         )
+        // The one-line installer (ADR-0042): public, the same body for
+        // everyone (a template with the public base URL, no secret).
+        .route(
+            Verb::Get,
+            routes::installer::PS1,
+            Action::ClientInstallerRead,
+            "The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload",
+            routes::installer::ps1,
+        )
+        .route(
+            Verb::Get,
+            routes::installer::SH,
+            Action::ClientInstallerRead,
+            "The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload",
+            routes::installer::sh,
+        )
         // M2 MR3: the browser session and its CSRF token (sessions only).
         .route(
             Verb::Get,

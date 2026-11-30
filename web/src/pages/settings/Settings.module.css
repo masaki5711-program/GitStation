@@ -305,6 +305,16 @@
   user-select: all;
 }
 
+/* The one-line installer: a label, the command, its copy button. */
+.installer {
+  margin: 0 0 var(--gs-space-3);
+}
+
+.installerLabel {
+  margin: 0 0 var(--gs-space-1);
+  font-weight: 600;
+}
+
 .steps {
   margin: 0 0 var(--gs-space-3);
   padding-left: var(--gs-space-5);

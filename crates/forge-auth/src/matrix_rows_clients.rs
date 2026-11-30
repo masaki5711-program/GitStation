@@ -5,6 +5,12 @@
 //! without `read_api`, a runner and a job are refused. Acting for a person
 //! is refused by the generated rows (`ActAsRule::Denied`), as are the
 //! portal's credential and the CI credentials on a project fixture.
+//!
+//! `ClientInstallerRead` (`GET /-/gstn/install.ps1`, `GET /-/gstn/install.sh`,
+//! ADR-0042) is public: the script is fetched before the PC holds any
+//! credential and carries no secret, so every caller — anonymous, a
+//! disabled account, a token of any scope — is answered alike. Acting for a
+//! person on it is refused by forge-web before the route runs.
 
 use forge_errors::ErrorCode as E;
 
@@ -18,6 +24,15 @@ const fn row(actor: W, expect: Expect) -> Row {
         actor,
         fixture: F::Instance,
         expect,
+    }
+}
+
+const fn installer(actor: W) -> Row {
+    Row {
+        action: A::ClientInstallerRead,
+        actor,
+        fixture: F::Instance,
+        expect: Allow,
     }
 }
 
@@ -41,6 +56,11 @@ pub(crate) const CLIENT_ROWS: &[Row] = &[
     // A runner and a job download nothing through the API.
     row(W::Runner, deny(E::Forbidden)),
     row(W::Job(J::Live), deny(E::Forbidden)),
+    // The installer script: public, the same body for everyone (ADR-0042).
+    installer(W::Anonymous),
+    installer(W::Disabled),
+    installer(W::Developer),
+    installer(W::DevTokenReadRepository),
 ];
 
 #[cfg(test)]
@@ -66,5 +86,22 @@ mod tests {
         assert!(CLIENT_ROWS
             .iter()
             .any(|r| matches!(r.actor, W::Job(_)) && r.expect == deny(E::Forbidden)));
+    }
+
+    /// The installer is public: anonymous is allowed, no scope is needed,
+    /// and the binary it fetches is still `ClientDownload` (anonymous denied).
+    #[test]
+    fn installer_is_public_but_the_binary_is_not() {
+        assert!(A::ClientInstallerRead.is_public());
+        assert_eq!(A::ClientInstallerRead.required_scope(), None);
+        assert!(!A::ClientDownload.is_public());
+        assert!(CLIENT_ROWS
+            .iter()
+            .any(|r| r.action == A::ClientInstallerRead
+                && r.actor == W::Anonymous
+                && r.expect == Allow));
+        assert!(CLIENT_ROWS.iter().any(|r| r.action == A::ClientDownload
+            && r.actor == W::Anonymous
+            && r.expect == deny(E::Unauthenticated)));
     }
 }

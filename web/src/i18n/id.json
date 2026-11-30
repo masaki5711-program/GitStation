@@ -775,7 +775,15 @@
     "setupTitle": "Langkah penyiapan",
     "stepPlace": "Letakkan berkas yang diunduh di folder yang ada di PATH (gstn.exe di Windows, gstn di Linux; di Linux jadikan dapat dijalankan dengan chmod +x gstn).",
     "stepVerify": "Pastikan SHA-256 berkas sama dengan tabel di atas (Windows: certutil -hashfile gstn.exe SHA256, Linux: sha256sum gstn).",
-    "stepLogin": "Simpan token yang dibuat dengan \"Buat token\" di atas ke berkas, lalu masuk dengan perintah di bawah."
+    "stepLogin": "Simpan token yang dibuat dengan \"Buat token\" di atas ke berkas, lalu masuk dengan perintah di bawah.",
+    "installTitle": "Disarankan: instal dengan satu baris",
+    "installExplain": "Tempel ke terminal lalu jalankan: perintah ini mengunduh gstn, memeriksa SHA-256, menambahkannya ke PATH, memasukkan Anda, dan menyiapkan git. Di tengah jalan Anda diminta token (cakupan read_api); yang Anda ketik tidak ditampilkan.",
+    "installWindows": "Windows (PowerShell)",
+    "installLinux": "Linux (terminal)",
+    "copyCommand": "Salin perintah {{target}}",
+    "smartScreen": "gstn.exe yang diunduh lewat peramban belum ditandatangani, sehingga Microsoft Defender SmartScreen dapat memblokirnya. Perintah di atas tidak diblokir. gstn adalah alat baris perintah: mengklik dua kali tidak menampilkan apa pun.",
+    "directTitle": "Unduh langsung",
+    "directExplain": "Jika tidak dapat memakai perintah, unduh berkasnya lalu siapkan dengan langkah di bawah."
   },
   "tokens": {
     "active": "Aktif",

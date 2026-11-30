@@ -162,6 +162,15 @@ caller's SSH keys: `GET|POST /api/v1/user/ssh-keys`, `DELETE
   and streamed chunk is bounded (10 s), a whole download by 10 minutes; a
   download that fails after its 200 logs `forge.clients.download_incomplete`
   once (`reason`, `sent`, `expected`).
+- Routes (`src/routes/installer.rs`, ADR-0042): `GET /-/gstn/install.ps1` and
+  `GET /-/gstn/install.sh` (`ClientInstallerRead`, **public**: the same body
+  for everyone, never act-as): the one-line installer templates
+  (`installer/install.ps1`, `installer/install.sh`) with `web.base_url`'s
+  origin (`AppState::web_origin`) written in, `text/plain; charset=utf-8`,
+  `no-store`. The origin is written only when it is `http(s)://` + host /
+  port characters; no base URL or an unsafe one is `500 FG-WEB-0014`. The
+  scripts fetch the binary through `ClientDownload` with a token they read
+  without echo and pass on stdin only.
 - Routes (M1 phase 8b MR7b, `src/routes/lists.rs`): `GET|HEAD /api/v1/projects`
   (`ProjectList`) and `/api/v1/groups` (`GroupList`), `read_api`, any active
   signed-in user. Every row is decided again by `authorize()` (projects:

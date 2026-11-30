@@ -214,6 +214,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/-/gstn/install.ps1": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload */
+        get: operations["get_gstn_install_ps1"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/-/gstn/install.sh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload */
+        get: operations["get_gstn_install_sh"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/-/marketplace": {
         parameters: {
             query?: never;
@@ -11047,6 +11081,46 @@ export interface operations {
         };
     };
     head_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_gstn_install_ps1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_gstn_install_sh: {
         parameters: {
             query?: never;
             header?: never;

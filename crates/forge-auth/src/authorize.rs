@@ -420,7 +420,11 @@ pub(crate) fn decide(
     match (action, resource) {
         // Public actions returned above; kept for exhaustiveness.
         (
-            Action::Health | Action::WebShell | Action::WebLogin | Action::OidcBackchannelLogout,
+            Action::Health
+            | Action::WebShell
+            | Action::ClientInstallerRead
+            | Action::WebLogin
+            | Action::OidcBackchannelLogout,
             _,
         ) => Ok(()),
 

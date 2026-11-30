@@ -180,6 +180,24 @@
     "word": "fixed"
   },
   {
+    "action": "ClientInstallerRead",
+    "method": "GET",
+    "path": "/-/gstn/install.ps1",
+    "people_only": false,
+    "public": true,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "ClientInstallerRead",
+    "method": "GET",
+    "path": "/-/gstn/install.sh",
+    "people_only": false,
+    "public": true,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "WebShell",
     "method": "GET",
     "path": "/-/marketplace",

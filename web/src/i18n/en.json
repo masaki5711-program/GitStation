@@ -775,7 +775,15 @@
     "setupTitle": "Setup steps",
     "stepPlace": "Put the downloaded file in a folder on your PATH (gstn.exe on Windows, gstn on Linux; on Linux make it executable with chmod +x gstn).",
     "stepVerify": "Check that the file's SHA-256 matches the table above (Windows: certutil -hashfile gstn.exe SHA256, Linux: sha256sum gstn).",
-    "stepLogin": "Save a token made with \"Create a token\" above to a file and sign in with the commands below."
+    "stepLogin": "Save a token made with \"Create a token\" above to a file and sign in with the commands below.",
+    "installTitle": "Recommended: install with one line",
+    "installExplain": "Paste it into a terminal and run it: it downloads gstn, checks the SHA-256, adds it to PATH, signs you in and sets up git. It asks for a token (read_api scope) on the way; what you type is not shown.",
+    "installWindows": "Windows (PowerShell)",
+    "installLinux": "Linux (terminal)",
+    "copyCommand": "Copy the {{target}} command",
+    "smartScreen": "A gstn.exe downloaded in the browser is not signed yet, so Microsoft Defender SmartScreen may block it. The command above is not blocked. gstn is a command-line tool: double-clicking it shows nothing.",
+    "directTitle": "Direct download",
+    "directExplain": "If you cannot use the command, download the file and set it up with the steps below."
   },
   "tokens": {
     "active": "Active",

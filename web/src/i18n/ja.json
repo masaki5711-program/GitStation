@@ -775,7 +775,15 @@
     "setupTitle": "セットアップの手順",
     "stepPlace": "ダウンロードしたファイルを PATH の通ったフォルダーに置きます（Windows は gstn.exe、Linux は gstn。Linux では chmod +x gstn で実行できるようにします）。",
     "stepVerify": "ファイルの SHA-256 が上の表と同じことを確かめます（Windows: certutil -hashfile gstn.exe SHA256、Linux: sha256sum gstn）。",
-    "stepLogin": "上の「トークンを作る」で作ったトークンをファイルに保存し、次のコマンドでログインします。"
+    "stepLogin": "上の「トークンを作る」で作ったトークンをファイルに保存し、次のコマンドでログインします。",
+    "installTitle": "おすすめ: 1 行でインストール",
+    "installExplain": "ターミナルに貼り付けて実行すると、ダウンロード、SHA-256 の確認、PATH への追加、ログイン、git の設定までを済ませます。途中でトークン（read_api のスコープ）を聞かれます。入力した文字は画面に出ません。",
+    "installWindows": "Windows（PowerShell）",
+    "installLinux": "Linux（ターミナル）",
+    "copyCommand": "{{target}} のコマンドをコピー",
+    "smartScreen": "ブラウザーでダウンロードした gstn.exe は、まだ署名がないため Microsoft Defender SmartScreen に止められることがあります。上のコマンドなら止められません。gstn はコマンドで使うツールなので、ダブルクリックしても何も表示されません。",
+    "directTitle": "直接ダウンロード",
+    "directExplain": "コマンドを使えないときは、ファイルをダウンロードして下の手順で設定します。"
   },
   "tokens": {
     "active": "有効",
