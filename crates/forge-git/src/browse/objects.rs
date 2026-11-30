@@ -467,7 +467,7 @@ impl Browser {
     }
 
     /// The entries of the tree `tree` as stored.
-    async fn fast_raw_tree(
+    pub(super) async fn fast_raw_tree(
         &self,
         repo: RepoId,
         dir: &Path,

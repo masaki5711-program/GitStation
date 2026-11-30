@@ -288,10 +288,24 @@ pub fn serve(bind: &str, cfg: &Config) -> Result<String, ForgeError> {
         .with_diffs(Arc::new(smart_http.browse.clone())) // clone: shares the caches
         // M3 R5: the approval evaluation's git reads (changed paths, the
         // range, the target's CODEOWNERS).
-        .with_review_git(forge_review::approvals::ReviewGit::new(
-            smart_http.git.clone(),     // clone: Arc handles
-            smart_http.storage.clone(), // clone: the root path
-        ))
+        .with_review_git(
+            forge_review::approvals::ReviewGit::new(
+                smart_http.git.clone(),     // clone: Arc handles
+                smart_http.storage.clone(), // clone: the root path
+            )
+            // ADR-0037 Amendment 2026-11-30 k: the changed-path diffs
+            // through a long-lived `cat-file` of its own (a small pool and
+            // cache; the routes' browser keeps its slots for the pages).
+            .with_browser(forge_git::browse::Browser::new(
+                smart_http.git.clone(),     // clone: the browser owns its handles
+                smart_http.storage.clone(), // clone: as git
+                forge_git::browse::BrowseLimits {
+                    batch_max_repos: 8,
+                    object_cache_bytes: 4 * 1024 * 1024,
+                    ..forge_git::browse::BrowseLimits::default()
+                },
+            )),
+        )
         // M3 C1 (ADR-0024 §11): the merge status reads the head's check
         // runs from the database (the request and the merge job read them
         // in the gate's transaction).

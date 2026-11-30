@@ -1992,3 +1992,92 @@ serve の MR の作成（4.25: `ls-tree` 2・`cat-file` 1・`merge-base` 1）。
 - 残り（測定用の版、MR あたり）: serve の自動マージの判定 4.8（追記 i の miss）・キューの列車 3.9、worker の確かめ直しの mergeability 3.6・
   衝突の予測 1.9（先端の読みと target 側の diff）・prepare の残り 10（`for-each-ref`・`update-ref` 2・`merge-base`・`merge-tree`・
   `diff-tree` 3・`commit-tree`・`grep`）。
+
+## 追記（2026-11-30 k、負荷試験 §21 の次の手）— 変わったパスの diff を長く生きる `cat-file` で作る・target の先端の鎖で範囲を答える
+
+上の Decision の文は変えない。新しいエラーコード・設定キー・マイグレーションは無い。
+**キューの compare-and-swap・1 版の決まり・doc-lint の判定・衝突の断り・mergeability の結果・承認と CODEOWNERS の判定・ロックの順
+（project の `FOR KEY SHARE` が先）・git の呼び出しの timeout・引数のベクトル・利用者の ref とパスの前の `--` は変えていない**
+（同じ答えの git の起動を、長く生きる `cat-file --batch-command` の読みか、git の答えから決まる答えに置き換えるだけ。答えられないときは
+今まで通り git を起動する）。git 2.38 でも動く（`--batch-command` は 2.36 から。無ければプールが止まり、すべて今まで通り）。
+
+**なぜ**（handoff §22.1）: 追記 j の後の MR あたりの起動 25.1 のうち、名札つきの版（S15 p1）で数えると、worker の prepare 10 のうち
+mergeability の段の `diff-tree` 2（(merge base, head) と (先端, 試しのマージの木) の `--raw`）、確かめ直しの mergeability 0.53・衝突の予測
+0.60 の `diff-tree`、serve の自動マージの判定 4.84 のうち `rev-list` 2.22（承認の範囲）・`diff-tree` 1.20（merge result の変わったパス）。
+`diff-tree --raw` は 2 つの木の object を読めば決まり、範囲は target の先端が前へ進んだだけなら前の先端の範囲から決まる。
+
+### 作ったもの
+
+1. **木の diff を長く生きる `cat-file` で作る**（forge-git `browse::tree_diff`、`Browser::prime_raw_diff`）: 2 つの木（commit なら
+   その木）を `tree-diff.c` と同じ歩き方で比べ、`diff-tree --no-renames -r -z --raw <a> <b>` と**同じバイト列**を作って、`Git` の
+   ハンドルの取っておく diff（追記 j の `diff_memo`）に入れる。その後の `changed_path_entries`・`changed_paths`・`deleted_paths` は
+   git を起動しない。決まり: 名前の順は `base_name_compare`（ディレクトリは `/` が続くとして比べる）、同じ（正準のモードと id）の
+   エントリーは読まずに飛ばす、同じ名前の 2 つのディレクトリは中へ、片側だけのディレクトリは中の全部が `D` / `A`、同じ名前の
+   ファイルは `M`、モードの型（`S_IFMT`）が変われば `T`、無い側は `000000` とゼロの id。
+   答えないもの（今まで通り `diff-tree`）: submodule のレコード（`.gitmodules` の `ignore` で git が隠すことがある）、git の順に
+   並んでいない木・`/` を含む名前、読めない object・木でない object（tag を含む）、読む木が 256 を超える、出力が取っておく上限
+   （16 KiB）を超える、プロセスが無い・忙しい、期限。prime は呼び手の timeout の 1/4（最大 2 s）まで（レビューの MEDIUM）。
+   debug `forge.git.diff_walked` / `forge.git.diff_unwalked`（`reason`）。
+2. **使う場所**: worker の mergeability（prepare と確かめ直し、追記 j のプローブ用のブラウザ）、衝突の予測（`ConflictPredictor::with_browser`、
+   小さなブラウザ）、serve の承認の読み（`ReviewGit::with_browser`、ルートとは別の小さなブラウザ: 8 リポジトリ・4 MiB）。
+   承認の読みは prime の後の git の timeout を評価の残りで切る（レビューの MEDIUM）。
+3. **target の先端の鎖で範囲を答える**（forge-review `approvals::tip_chain`、`ReviewGit::carried_range`、forge-git `Git::moved_since`、
+   `Browser::commit_parents_kept`）: serve の `ReviewGit` は (リポジトリ, target のブランチ) ごとに見た先端を前へ進んだ順に持ち、
+   それぞれが前の先端に足したコミット（`rev-list --parents <先端> ^<前の先端>`、新しい先端ごとに 1 回、同じブランチのすべての MR が
+   分ける）を持つ。`moved_since` は前の先端を親に持つコミットが一覧にあるときだけ答える（前へ進んだときに限る。正確）。
+   - 前の先端 `Ti` で git が答えた範囲 `R` は、`Ti` から今の先端 `Tk` までのどの先端も `R` のコミットを足していなければ、そのまま
+     `Tk` の範囲（`commits(Tk) = commits(Ti) ∪ 足したもの`、`R − 足したもの = R`。`R` のコミットへは `R` の中からしか届かないので
+     git の並びも同じ）。
+   - 親が 1 つ `P` の head は、`P` が鎖の `Tk` 以前の先端か `Tk` 以前の（最初でない）先端が足したコミットで、head をどの先端も
+     足していなければ、範囲は head だけ（`P` は `commits(Tk)` にあり、head は無い）。親は長く生きる `cat-file` で読む
+     （`info/grafts`・`shallow` のあるリポジトリでは読まない。replace ref は無効）。
+   - 前へ進まない先端（古い先端が遅れて来た・ブランチの付け替え・長すぎる移動）は、同じ先端が 2 回続けて断られたときだけ鎖を
+     作り直す（レビューの MEDIUM）。読みの失敗・期限切れは持たない。読む時間は評価の残りの 1/3 まで、評価の git の呼び出しが
+     2 回以上残るときだけ。上限: 16 の鎖・64 の先端・1 つの移動 256 コミット（古いものから捨て、新しい最初の先端の「足したもの」は
+     忘れる）。debug `forge.review.range_carried`（`how` = `kept_range` / `single_commit`）。
+4. 試験: forge-git `tree_diff_tests`（木と commit の 32 の組で git の出力とバイト列が同じ、prime した組は起動 0 で 4 つの問いに git と
+   同じ答え、submodule・木が多すぎる・上限・順でない木・無い object・プロセス無しは答えない、`base_name_compare` の順）、
+   `a_forward_move_lists_the_commits_it_added`。forge-review `tip_chain::tests`（3 本）、`kept_tests`、`approvals_git`
+   `the_changed_paths_built_through_a_browser_are_the_same_answer`（同じ報告、`diff-tree` と `rev-list` が無い）・
+   `a_moved_tip_carries_the_range_only_over_none_of_its_commits`（head だけの範囲・前へ進んだ先端・head が target に入った後は
+   git が読む、どれも新しい評価の答えと同じ）、`conflicts_git` `the_side_diffs_built_through_a_browser_are_the_same_answer`。
+   forge-cli `a_doc_mr_on_a_known_tip_prepares_and_scans_with_fewer_git_processes` を prepare 10 → 8 以下、合計 11 → 9 以下に。
+
+### 結果（handoff §22、`a-burst` 400 本、A/A の後に深さ 1 と 2 の ABBA）
+
+| 指標 | `main`（5 回、遅い aa2 を除く） | ブランチ（4 回） |
+|---|---|---|
+| MR あたりの git の起動（最初の作成→最後のマージ、serve + worker） | 24.2〜25.8（平均 25.0） | **19.1〜19.7（平均 19.4、−5.7、−23 %）** |
+| serve / worker の起動 / MR | 8.9〜9.5 / 15.3〜16.8 | **6.4〜6.9 / 12.3〜13.3** |
+| serve の `diff-tree` / `rev-list` / MR | 2.4〜2.5 / 1.5〜1.7 | 1.1〜1.2 / 0.3〜0.4 |
+| prepare 1 回の p50 | 638〜865 ms | 575〜653 ms |
+| `span_s` の平均（深さ 1 / 2） | 144.3 / 100.9 s | 93.0 / 125.2 s |
+| `drain.per_min` の平均（深さ 1 / 2） | 191.2 / 275.8 | 300.0 / 219.3 |
+
+- 測定用の版（名札つき、p1）: serve 9.11 → 6.54（自動マージの判定 4.84 → 2.49: `rev-list` 2.22 → 約 0.4（window 内）、`diff-tree` 1.20 → 0）、
+  worker の `diff-tree` は prepare の risk の 1 本だけ（mergeability・確かめ直し・衝突の予測は 0）。合計 22.4 / MR。
+- `span_s` は 4 組のうち 3 組でブランチが短い（深さ 1: −30.0・−72.5 s、深さ 2: +21.6・−27.1 s）。A/A は 125.8 → 481.0 s
+  （aa2 は機械の遅い回: worker の起動 39 / MR、作成→投入 p50 107 s。比べる組から外した）。速さの差の大きさは言い切れない。
+- 全 12 回 400/400・`verdict`・`integrity` ok・`summary.error_codes` は空。`FG-DOC-0009` の作り直しは `main` 0〜33・ブランチ 4〜40
+  （あきらめ 0）。
+
+### 決めたこと
+
+- 入れてよい（起動は全回で減り、速さは悪くならない側（4 組中 3 組で短い）、答えとエラーコードは同じ）。
+- 木の diff は `diff-tree --raw` のバイト列として作り、取っておく形と読む側（追記 j の `diff_memo`・`parse_raw`）を 1 つのままにした。
+- 範囲は (head, 前の先端) ごとの移動では分け合えなかった（1 回目の試み: 判定する先端が MR ごとに違い、serve の `rev-list` は 2.22 → 2.09
+  にしか減らなかった）。そこで先端の鎖（新しい先端ごとに 1 回）と、head 1 つの範囲を親から決める形にした。
+- 残り（測定用の版、MR あたり）: worker の prepare 8.5（refresh 3: `for-each-ref`・`update-ref`・`merge-base` / mergeability 3.4:
+  `merge-tree`・`commit-tree`・`update-ref` / checks 2: risk の `diff-tree -M --numstat`・spec の `grep`）、確かめ直しの mergeability 4.0
+  （`for-each-ref` 1.4）、衝突の予測 2.1（`merge-base` 1.1・`for-each-ref` 1.0）、名札なしの worker の `for-each-ref` 1.3、serve の
+  キューの列車 3.9・作成の `merge-base` 1.0・自動マージの判定の `merge-tree` 1.1。
+
+### 既知の限界
+
+- prime が答えられない diff（大きな木・submodule・忙しいプール）は、prime の時間（呼び手の timeout の 1/4 まで）の後に今まで通り
+  `diff-tree` を起動する（遅くなるのは最悪その分だけ）。木が 256 を超える diff は、そのたびに 256 回まで読んでから git に戻る
+  （レビューの LOW、負の答えは持たない）。
+- serve の `ReviewGit` は小さなブラウザを別に持つ（最大 8 リポジトリの長く生きる `cat-file`。容量の目安に足す）。
+- 鎖はメモリの目安（serve の再起動で消える）。範囲の答えは集合として正確。日付の狂ったコミットで git の `^先端` の早い打ち切りが
+  余分なコミットを出す場合、鎖の答えの方が小さい（正しい集合。レビューの LOW）。
+- 鎖の作り直しは同じ先端が 2 回続けて断られたとき: 付け替えの直後の 1 回は git が範囲を読む。

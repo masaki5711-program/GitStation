@@ -66,6 +66,16 @@ impl DiffMemo {
         hit
     }
 
+    /// Whether the complete output of `base` → `head` in `repo` is kept
+    /// (no event: nothing is answered from it here).
+    pub(crate) fn has(&self, repo: &Path, base: &ObjectId, head: &ObjectId) -> bool {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        // clone: the key owns its parts (a lookup builds one)
+        known
+            .outputs
+            .contains_key(&(repo.to_path_buf(), base.clone(), head.clone()))
+    }
+
     /// Keep git's complete output for `base` → `head` in `repo`.
     pub(crate) fn put(&self, repo: &Path, base: &ObjectId, head: &ObjectId, output: &[u8]) {
         if output.len() > MAX_KEPT_BYTES {

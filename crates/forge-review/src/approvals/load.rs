@@ -15,9 +15,10 @@ use forge_git::review_inputs::{ChangedPaths, CodeownersFile};
 
 use super::codeowners::{self, Codeowners, CodeownersError, Owner};
 use super::committers;
+use super::tip_chain::{ChainKey, TipChains};
 use super::{
     warn_unread, Asker, Budget, ChangedPathsFact, CodeownersFact, Committers, GitFacts, OwnerRef,
-    ReviewGit, SelectorTargets, MATCH_BUDGET, MAX_CHANGED_PATHS,
+    ReviewGit, SelectorTargets, MATCH_BUDGET, MAX_CHANGED_PATHS, READ_TIMEOUT,
 };
 
 /// The longest changed path evaluated (a CODEOWNERS line is at most 4 KiB):
@@ -62,6 +63,27 @@ fn spent(asker: Asker<'_>, mr: &StoredMergeRequest, what: &'static str, reason: 
     warn_unread(asker, mr, what, &e);
 }
 
+/// The debug line of a range answered without its `rev-list`.
+fn carried(
+    asker: Asker<'_>,
+    mr: &StoredMergeRequest,
+    (head, tip): (&ObjectId, &ObjectId),
+    how: &'static str,
+    commits: usize,
+) {
+    tracing::debug!(
+        target: "forge_review",
+        event = "forge.review.range_carried",
+        request_id = %asker.request_id,
+        merge_request_id = mr.id.get(),
+        head_sha = head.as_str(),
+        tip_sha = tip.as_str(),
+        how,
+        commits,
+        "the range answered from the target's chain of tips (no git started)"
+    );
+}
+
 impl ReviewGit {
     /// The git facts of merge request `mr` at `head` into the target tip
     /// `target_tip` (`None`: the target branch is missing), every call
@@ -91,7 +113,9 @@ impl ReviewGit {
                 targets: SelectorTargets::default(),
             });
         };
-        let reads = self.reads(db, asker, mr, head, tip, budget).await?;
+        // Boxed: the reads' state stays off the caller's stack (the Windows
+        // test thread; mistake-memory mk-20261129-4f2dfd).
+        let reads = Box::pin(self.reads(db, asker, mr, head, tip, budget)).await?;
         facts_from(db, asker, mr, reads, budget).await
     }
 
@@ -133,7 +157,16 @@ impl ReviewGit {
                 let changed = self
                     .changed(asker, mr, (head, tip), stored.as_ref(), budget)
                     .await;
-                let range = self.range(asker, mr, head, tip, budget).await;
+                // ADR-0037 Amendment 2026-11-30 k: the head's range on an
+                // earlier tip still answers when the target only moved
+                // forward over none of its commits; else git, as before.
+                // Boxed: its state stays off the caller's stack (the
+                // Windows 1 MiB test thread; mistake-memory mk-20261129-4f2dfd).
+                let carried = Box::pin(self.carried_range(asker, mr, head, tip, budget)).await;
+                let range = match carried {
+                    Some(range) => range,
+                    None => self.range(asker, mr, head, tip, budget).await,
+                };
                 self.kept().keep_pair(pair, &changed, &range);
                 (changed, range)
             }
@@ -194,6 +227,11 @@ impl ReviewGit {
                     return ChangedPathsFact::Unknown("timeout");
                 }
             };
+            // ADR-0037 Amendment 2026-11-30 k: through the long-lived
+            // process when it answers (git's bytes), else git below.
+            self.prime(asker.repo, (tip, result), timeout).await;
+            // Review MEDIUM: git's read never past the evaluation's end.
+            let timeout = timeout.min(budget.left());
             match self
                 .git
                 .changed_paths(
@@ -252,6 +290,8 @@ impl ReviewGit {
                 return ChangedPathsFact::Unknown("timeout");
             }
         };
+        self.prime(asker.repo, (tip, &tree), timeout).await;
+        let timeout = timeout.min(budget.left());
         match self
             .git
             .changed_paths(
@@ -268,6 +308,133 @@ impl ReviewGit {
             Err(e) => {
                 warn_unread(asker, mr, "changed_paths", &e);
                 ChangedPathsFact::Unknown(git_reason(&e))
+            }
+        }
+    }
+
+    /// ADR-0037 Amendment 2026-11-30 k: the range of (`head`, `tip`)
+    /// without its own `rev-list`, from the target's chain of tips
+    /// (`tip_chain`, module docs there): the range git gave for `head` on
+    /// an earlier tip of the chain, when no tip since added one of its
+    /// commits; or `head` alone, for a head of one commit whose parent is
+    /// in the chain at or before `tip` and which no tip added. A tip new
+    /// to the chain costs one `rev-list <tip> ^<last>` (shared by every
+    /// merge request on the branch). `None`: not answered (the caller reads
+    /// the range from git as before) — and nothing is kept from a failed or
+    /// timed-out read.
+    async fn carried_range(
+        &self,
+        asker: Asker<'_>,
+        mr: &StoredMergeRequest,
+        head: &ObjectId,
+        tip: &ObjectId,
+        budget: &mut Budget,
+    ) -> Option<RangeRead> {
+        let key: ChainKey = (asker.repo, mr.target_branch.as_str().to_owned());
+        // clone: the key owns its ids (the guard is dropped at the `;`: it
+        // is taken again below)
+        let latest = self.kept().latest_range(&(asker.repo, head.clone()));
+        // Review MEDIUM: no git for the chain when nothing could use it.
+        if latest.is_none() && self.browser.is_none() {
+            return None;
+        }
+        self.chain_to(asker, mr, &key, tip, budget).await?;
+        if let Some((from, commits)) = latest {
+            let added = self
+                .kept()
+                .chains
+                .added_between(&key, (&from, tip), &commits);
+            if added == Some(false) {
+                carried(asker, mr, (head, tip), "kept_range", commits.len());
+                return Some(RangeRead::Commits(commits));
+            }
+        }
+        let browser = self.browser.as_ref()?;
+        let timeout = budget.left().min(READ_TIMEOUT);
+        let parents = browser
+            .commit_parents_kept(asker.repo, head, timeout)
+            .await?;
+        let [parent] = parents.as_slice() else {
+            return None;
+        };
+        let single = self
+            .kept()
+            .chains
+            .single_commit_range(&key, (head, parent), tip);
+        if !single {
+            return None;
+        }
+        carried(asker, mr, (head, tip), "single_commit", 1);
+        Some(RangeRead::Commits(vec![head.clone()])) // clone: the range owns its ids
+    }
+
+    /// `tip` in the chain of `key` (`Some`), reading the one move from the
+    /// chain's last tip when it is new; `None` when it cannot be (git
+    /// failed, the chain moved on meanwhile, fewer than two calls left).
+    /// A tip that is no forward move of the last (a reset, an older tip,
+    /// a move too long) starts the chain again.
+    async fn chain_to(
+        &self,
+        asker: Asker<'_>,
+        mr: &StoredMergeRequest,
+        key: &ChainKey,
+        tip: &ObjectId,
+        budget: &mut Budget,
+    ) -> Option<()> {
+        let last = {
+            let kept = self.kept();
+            if kept.chains.has(key, tip) {
+                return Some(());
+            }
+            kept.chains.last(key)
+        };
+        let Some(last) = last else {
+            // clone: the chain owns its ids
+            self.kept().chains.start(key.clone(), tip.clone());
+            return self.kept().chains.has(key, tip).then_some(());
+        };
+        // The range itself still has a call if this one is spent.
+        if budget.calls_left() < 2 {
+            return None;
+        }
+        // Review MEDIUM: a third of what is left at most, so the range
+        // read after a carry that fails keeps its time.
+        let timeout = budget.next().ok()?.min(budget.left() / 3);
+        let read = self
+            .git
+            .moved_since(&self.storage, asker.repo, (&last, tip), MOVED_MAX, timeout)
+            .await;
+        match read {
+            Ok(Some(added)) => {
+                let set = added.into_iter().collect();
+                // clone: the chain owns its ids
+                let mut kept = self.kept();
+                // Review MEDIUM: another evaluation may have appended the
+                // same tip meanwhile (the same answer).
+                let appended = kept.chains.append(key, &last, tip.clone(), set);
+                (appended || kept.chains.has(key, tip)).then_some(())
+            }
+            Ok(None) => {
+                // Review MEDIUM: an older tip read late is not a reset; the
+                // chain starts again only when the same tip is refused
+                // twice in a row (a reset, or a move too long to keep).
+                let mut kept = self.kept();
+                if kept.chains.refused_again(key, tip) {
+                    kept.chains.restart(key.clone(), tip.clone()); // clone: as above
+                    return Some(());
+                }
+                None
+            }
+            Err(e) => {
+                tracing::debug!(
+                    target: "forge_review",
+                    event = "forge.review.range_move_unread",
+                    request_id = %asker.request_id,
+                    merge_request_id = mr.id.get(),
+                    error_code = e.code().id(),
+                    "the target's move could not be read; the range is read from git"
+                );
+                None
             }
         }
     }
@@ -378,6 +545,14 @@ const KEPT_PATH_BYTES_MAX: usize = 8 * 1024;
 
 /// (repository, head, target tip).
 type PairKey = (RepoId, ObjectId, ObjectId);
+/// (repository, head).
+type HeadKey = (RepoId, ObjectId);
+
+/// The most commits one target move adds that the chain of tips keeps
+/// (ADR-0037 Amendment 2026-11-30 k; a longer move starts the chain
+/// again). At most 16 chains of 64 moves: about 20 MiB in the worst case,
+/// a few KiB for the merge train's moves.
+const MOVED_MAX: usize = 256;
 /// (repository, target tip).
 type TipKey = (RepoId, ObjectId);
 
@@ -402,11 +577,20 @@ pub(crate) struct KeptReads {
     pair_order: VecDeque<PairKey>,
     tips: HashMap<TipKey, CodeownersRead>,
     tip_order: VecDeque<TipKey>,
+    /// Amendment k: each head's latest kept range and its tip.
+    heads: HashMap<HeadKey, (ObjectId, Vec<ObjectId>)>,
+    head_order: VecDeque<HeadKey>,
+    /// Amendment k: the target branches' chains of tips.
+    chains: TipChains,
 }
 
 impl KeptReads {
     fn pair(&self, key: &PairKey) -> Option<(ChangedPathsFact, RangeRead)> {
         self.pairs.get(key).cloned() // clone: the evaluation owns its facts
+    }
+
+    fn latest_range(&self, key: &HeadKey) -> Option<(ObjectId, Vec<ObjectId>)> {
+        self.heads.get(key).cloned() // clone: the evaluation owns its ids
     }
 
     fn codeowners(&self, key: &TipKey) -> Option<CodeownersRead> {
@@ -429,6 +613,21 @@ impl KeptReads {
             RangeRead::Unknown(reason) => *reason == "range_too_long",
         };
         if changed_kept && range_kept {
+            if let RangeRead::Commits(commits) = range {
+                let (repo, head, tip) = &key;
+                // clone: the head's latest range is an entry of its own
+                let head_key: HeadKey = (*repo, head.clone());
+                let latest = (tip.clone(), commits.clone());
+                match self.heads.get_mut(&head_key) {
+                    Some(entry) => *entry = latest,
+                    None => bounded_insert(
+                        (&mut self.heads, &mut self.head_order),
+                        KEPT_PAIRS,
+                        head_key,
+                        latest,
+                    ),
+                }
+            }
             bounded_insert(
                 (&mut self.pairs, &mut self.pair_order),
                 KEPT_PAIRS,
@@ -633,7 +832,7 @@ impl ReviewGit {
             }
             let mut budget = Budget::until(deadline, super::JOB_CALLS);
             let Some(changed) = changed[i].take() else {
-                out[i] = Some(self.reads(db, asker, mr, head, tip, &mut budget).await);
+                out[i] = Some(Box::pin(self.reads(db, asker, mr, head, tip, &mut budget)).await);
                 continue;
             };
             let walked = graph.and_then(|g| g.range(head, tip, committers::MAX_RANGE_COMMITS));
@@ -671,7 +870,7 @@ impl ReviewGit {
         for (i, (mr, head)) in members.iter().enumerate() {
             if out[i].is_none() {
                 let mut budget = Budget::until(deadline, super::JOB_CALLS);
-                out[i] = Some(self.reads(db, asker, mr, head, tip, &mut budget).await);
+                out[i] = Some(Box::pin(self.reads(db, asker, mr, head, tip, &mut budget)).await);
             }
         }
         settle_all(out)
@@ -1117,5 +1316,29 @@ mod kept_tests {
         assert!(kept.pair(&pair(0)).is_none(), "the oldest went first");
         let last = u8::try_from(KEPT_PAIRS / 4).expect("small");
         assert!(kept.pair(&pair(last)).is_some(), "the newest stays");
+    }
+
+    /// ADR-0037 Amendment 2026-11-30 k: a head's latest kept range is the
+    /// one of its newest tip (and only a range git answered with commits).
+    #[test]
+    fn a_heads_latest_range_is_kept() {
+        let mut kept = KeptReads::default();
+        let known = ChangedPathsFact::Known(Vec::new());
+        let head: HeadKey = (RepoId::new(1), id(1));
+        kept.keep_pair((RepoId::new(1), id(1), id(200)), &known, &commits());
+        kept.keep_pair(
+            (RepoId::new(1), id(1), id(201)),
+            &known,
+            &RangeRead::Commits(vec![id(8)]),
+        );
+        kept.keep_pair(
+            (RepoId::new(1), id(1), id(202)),
+            &known,
+            &RangeRead::Unknown("range_too_long"),
+        );
+        let (tip, range) = kept.latest_range(&head).expect("kept");
+        assert_eq!((tip, range), (id(201), vec![id(8)]));
+        assert_eq!(kept.heads.len(), 1);
+        assert!(kept.latest_range(&(RepoId::new(2), id(1))).is_none());
     }
 }

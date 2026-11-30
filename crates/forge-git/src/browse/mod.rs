@@ -88,6 +88,7 @@ mod reach;
 mod refs;
 mod scan;
 mod tree;
+mod tree_diff;
 
 pub use agent_config::AgentConfigListing;
 pub use agent_part::{PartEntry, PartListing, TagIdentities};
@@ -589,3 +590,6 @@ mod bench_tests;
 
 #[cfg(test)]
 mod objects_tests;
+
+#[cfg(test)]
+mod tree_diff_tests;

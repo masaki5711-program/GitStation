@@ -863,7 +863,10 @@ fn one_shot_spawns(events: &[serde_json::Value]) -> Vec<((String, String), usize
 /// ref read (no second `for-each-ref`), and the conflict scan's two diffs
 /// of (merge base, head) are the mergeability step's kept `--raw` diff.
 /// The answers are the same: mergeable, the same check runs as the first
-/// merge request's, the merge ref at the merge result.
+/// merge request's, the merge ref at the merge result. ADR-0037 Amendment
+/// 2026-11-30 k: the mergeability step's two `--raw` diffs (merge base →
+/// head, tip → merged tree) are built from the tree objects through the
+/// long-lived `cat-file` (no `diff-tree`; 10 → 8).
 #[tokio::test]
 async fn a_doc_mr_on_a_known_tip_prepares_and_scans_with_fewer_git_processes() {
     let mut w = World::with_paths(Some(2000)).await;
@@ -918,7 +921,7 @@ async fn a_doc_mr_on_a_known_tip_prepares_and_scans_with_fewer_git_processes() {
     assert_eq!(all("ls-tree"), 0, "{second:?}");
     assert_eq!(all("cat-file"), 0, "no one-shot cat-file: {second:?}");
     assert_eq!(of("mergeability", "for-each-ref"), 0, "{second:?}");
-    assert_eq!(of("mergeability", "diff-tree"), 2, "{second:?}");
+    assert_eq!(of("mergeability", "diff-tree"), 0, "{second:?}");
     assert_eq!(
         of("other", "diff-tree"),
         0,
@@ -930,8 +933,8 @@ async fn a_doc_mr_on_a_known_tip_prepares_and_scans_with_fewer_git_processes() {
         .map(|(_, n)| *n)
         .sum();
     let total: usize = second.iter().map(|(_, n)| *n).sum();
-    assert!(prepare <= 10, "15 before: {second:?}");
-    assert!(total <= 11, "18 before: {second:?}");
+    assert!(prepare <= 8, "15, then 10 before: {second:?}");
+    assert!(total <= 9, "18, then 11 before: {second:?}");
     for mr in &mrs {
         assert_eq!(w.status(mr).await.status, MergeabilityStatus::CanBeMerged);
         let at = std::process::Command::new("git")

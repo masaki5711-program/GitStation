@@ -864,3 +864,52 @@ async fn a_side_read_on_the_same_tip_is_not_made_again() {
     assert_eq!(w.pair(&two, &one).await.0, "no_overlap");
     w.t.drop_now().await;
 }
+
+/// ADR-0037 Amendment 2026-11-30 k: with a browser, the scan's path diffs
+/// are built from the tree objects through its long-lived `cat-file`
+/// (git's `--raw` bytes, kept for the pair): the same scan and pair
+/// answers as reading git, with fewer git processes.
+#[tokio::test]
+async fn the_side_diffs_built_through_a_browser_are_the_same_answer() {
+    let mut answers = Vec::new();
+    let mut counts = Vec::new();
+    for with_browser in [false, true] {
+        let w = world().await;
+        let base = w.base_commit.clone();
+        let (one, _) = w
+            .mr("one", &base, &[("a.txt", with_line(1, "one"))], false)
+            .await;
+        let (two, seq2) = w
+            .mr("two", &base, &[("a.txt", with_line(1, "two"))], false)
+            .await;
+        let mut predictor = w.predictor(ScanLimits::default());
+        if with_browser {
+            let b = Browser::new(w.git.clone(), w.storage.clone(), BrowseLimits::default());
+            let at = forge_core::ObjectId::parse(&base).expect("oid");
+            // Starts the long-lived process (once; the same commit: empty).
+            assert!(
+                b.prime_raw_diff(&w.git, w.repo, (&at, &at), Duration::from_secs(20))
+                    .await
+            );
+            predictor = predictor.with_browser(b);
+        }
+        let request = ConflictScanRequest {
+            merge_request: two.id,
+            scan_seq: seq2.expect("the version job requested a scan"),
+        };
+        let id = RequestId::parse("req-scan-browser").expect("id");
+        let (report, spawns) = forge_git::counting_spawns(async {
+            let report = scan(&w.t.db, &predictor, request, &id).await;
+            (report, forge_git::scoped_git_spawns())
+        })
+        .await;
+        let report = report.expect("scan");
+        assert_eq!(report.status, Some(ScanStatus::Scanned));
+        answers.push((report.pairs_tried, w.pair(&two, &one).await));
+        counts.push(spawns);
+        w.t.drop_now().await;
+    }
+    assert_eq!(answers[0], answers[1], "the same answers");
+    assert_eq!(answers[1].1 .0, "conflict", "{answers:?}");
+    assert!(counts[1] < counts[0], "fewer git processes: {counts:?}");
+}

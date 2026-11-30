@@ -143,6 +143,22 @@ impl MergeabilityHandler {
 /// target move's merge result gets the merge request pipeline only with
 /// `ci.mr_pipeline_on_target_move`. Plan 18 S6: and only when the merged
 /// tree has a `.forge-ci.yml`.
+/// A browser for the worker's few object reads of one job kind (ADR-0037
+/// Amendments 2026-11-30 j and k: the merged tree's `.forge-ci.yml`, the
+/// changed-path diffs): a small pool and cache (each handler has its own;
+/// review LOW).
+pub(crate) fn small_browser(storage: &Storage) -> forge_git::browse::Browser {
+    forge_git::browse::Browser::new(
+        storage.git.clone(),  // clone: the browser owns its handles
+        storage.root.clone(), // clone: as git
+        forge_git::browse::BrowseLimits {
+            batch_max_repos: 8,
+            object_cache_bytes: 4 * 1024 * 1024,
+            ..forge_git::browse::BrowseLimits::default()
+        },
+    )
+}
+
 pub(crate) fn checker(storage: &Storage) -> Mergeability {
     // clone: the check owns its git and storage handles
     Mergeability::new(storage.git.clone(), storage.root.clone())
@@ -150,18 +166,9 @@ pub(crate) fn checker(storage: &Storage) -> Mergeability {
         .with_pipeline_on_target_move(storage.mr_pipeline_on_target_move)
         .with_ci_definition_probe(true)
         // ADR-0037 Amendment 2026-11-30 j: the probe through a long-lived
-        // `cat-file` process. It reads one root tree per merge result: a
-        // small pool and cache (each handler has its own checker; review
-        // LOW).
-        .with_probe_browser(forge_git::browse::Browser::new(
-            storage.git.clone(),  // clone: the browser owns its handles
-            storage.root.clone(), // clone: as git
-            forge_git::browse::BrowseLimits {
-                batch_max_repos: 8,
-                object_cache_bytes: 4 * 1024 * 1024,
-                ..forge_git::browse::BrowseLimits::default()
-            },
-        ))
+        // `cat-file` process (one root tree per merge result); amendment
+        // k: the changed-path diffs too.
+        .with_probe_browser(small_browser(storage))
 }
 
 impl JobHandler for MergeabilityHandler {
@@ -239,7 +246,10 @@ impl ConflictScanHandler {
                 // Plan 18 S6: only the peers whose paths may interact
                 // (`review.path_filter`, which the stored path sets need).
                 predictor: ConflictPredictor::new(storage.git.clone(), storage.root.clone())
-                    .with_path_filter(storage.merge_paths_max.is_some()),
+                    .with_path_filter(storage.merge_paths_max.is_some())
+                    // ADR-0037 Amendment 2026-11-30 k: the path diffs through
+                    // a long-lived `cat-file` (git's bytes; else `diff-tree`).
+                    .with_browser(small_browser(storage)),
             }),
         })
     }
