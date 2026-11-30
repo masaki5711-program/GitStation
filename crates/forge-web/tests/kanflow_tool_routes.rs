@@ -635,10 +635,8 @@ async fn act_as_reaches_no_other_pipeline_or_deployment_route() {
 #[tokio::test]
 async fn a_confidential_work_item_is_an_empty_list_for_the_tool() {
     let w = world().await;
-    sqlx::query("UPDATE forge.work_items SET confidential = true WHERE ref = 'PBI-12'")
-        .execute(&mut w.t.superuser().await)
-        .await
-        .expect("mark");
+    w.t.exec_superuser("UPDATE forge.work_items SET confidential = true WHERE ref = 'PBI-12'")
+        .await;
     let uri = w.uri("merge-requests?work_item=PBI-12&state=all");
     let (status, tool) = send(w.router.clone(), &uri, w.kanflow(), Some(w.olga)).await;
     assert_eq!(status, StatusCode::OK, "{tool}");
