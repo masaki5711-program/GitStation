@@ -47,8 +47,17 @@ function run(cmd, args, opts = {}) {
   }
   return r;
 }
-const compose = (...args) =>
-  run('docker', ['compose', '-p', PROJECT, '-f', join(here, 'compose.yml'), '--env-file', f('compose.env'), ...args], { cwd: here });
+/** LAN access (compose.lan.yml): the public host name, or null. Set by GS_TEST_PUBLIC_HOST on `up` ("off" turns it off). */
+const LAN = { gitstation: 28443, keycloak: 28543 };
+function publicHost() {
+  try { return readFileSync(f('public-host'), 'utf8').trim() || null; } catch { return null; }
+}
+const compose = (...args) => {
+  const host = publicHost();
+  const files = ['-f', join(here, 'compose.yml'), ...(host ? ['-f', join(here, 'compose.lan.yml')] : [])];
+  return run('docker', ['compose', '-p', PROJECT, ...files, '--env-file', f('compose.env'), ...args],
+    { cwd: here, env: { ...process.env, GS_PUBLIC_HOST: host ?? '' } });
+};
 
 function portBusy(port) {
   // Refuse to start on top of a port someone else holds (shared host).
@@ -70,6 +79,25 @@ function init() {
   secret('cursor-keys', `1 ${hex(32)}`);
   secret('audit-seal-keys', `1 ${hex(32)}`);
   secret('web-session-keys', `1 ${hex(32)}`);
+  writeForgeToml();
+  const q = (p) => JSON.stringify(p.replaceAll(String.fromCharCode(92), '/'));
+  writeFileSync(f('forge-migrate.toml'), `[database]
+url = "postgres://forge_app@127.0.0.1:${P.gsPg}/forge"
+password_file = ${q(f('db-app.pw'))}
+migrate_url = "postgres://forge_migrator@127.0.0.1:${P.gsPg}/forge"
+migrate_password_file = ${q(f('db-migrate.pw'))}
+tls_mode = "disable"
+`);
+  mkdirSync(f('storage'), { recursive: true });
+  if (process.platform === 'win32' && process.env.USERNAME) {
+    // Only the current user (and nobody inherited) may read the generated secrets.
+    run('icacls', [local, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:(OI)(CI)F`], { allowFail: true });
+  }
+}
+
+/** forge.toml: loopback URLs, or the LAN's https URLs when a public host is set. Rewritten on every `up`. */
+function writeForgeToml() {
+  const host = publicHost();
   const q = (p) => JSON.stringify(p.replaceAll(String.fromCharCode(92), '/'));
   const common = `[database]
 url = "postgres://forge_app@127.0.0.1:${P.gsPg}/forge"
@@ -87,25 +115,13 @@ cursor_keys_file = ${q(f('cursor-keys'))}
 [audit]
 seal_keys_file = ${q(f('audit-seal-keys'))}
 [web]
-base_url = "http://127.0.0.1:${P.gitstation}"
+base_url = "${host ? `https://${host}` : `http://127.0.0.1:${P.gitstation}`}"
 session_key_file = ${q(f('web-session-keys'))}
-[auth.oidc]
-issuer = "http://127.0.0.1:${P.keycloak}/realms/${REALM}"
+${existsSync(f('act-as-hmac-keys')) ? `[auth]\nact_as_hmac_keys_file = ${q(f('act-as-hmac-keys'))}\n` : ''}[auth.oidc]
+issuer = "${host ? `https://${host}:${LAN.keycloak}` : `http://127.0.0.1:${P.keycloak}`}/realms/${REALM}"
 client_id = "gitstation"
 client_secret_file = ${q(f('oidc-client-secret'))}
-`);
-  writeFileSync(f('forge-migrate.toml'), `[database]
-url = "postgres://forge_app@127.0.0.1:${P.gsPg}/forge"
-password_file = ${q(f('db-app.pw'))}
-migrate_url = "postgres://forge_migrator@127.0.0.1:${P.gsPg}/forge"
-migrate_password_file = ${q(f('db-migrate.pw'))}
-tls_mode = "disable"
-`);
-  mkdirSync(f('storage'), { recursive: true });
-  if (process.platform === 'win32' && process.env.USERNAME) {
-    // Only the current user (and nobody inherited) may read the generated secrets.
-    run('icacls', [local, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:(OI)(CI)F`], { allowFail: true });
-  }
+${host ? `ca_file = ${q(f('lan-ca.crt'))}\n` : ''}`);
 }
 
 function psqlSuper(args, input) {
@@ -166,6 +182,54 @@ function stopForge(name) {
   rmSync(pidFile(name), { force: true });
 }
 
+/** GS_TEST_PUBLIC_HOST=<host> turns LAN access on (remembered in .local/public-host); "off" turns it off. */
+function setPublicHost() {
+  const v = process.env.GS_TEST_PUBLIC_HOST;
+  if (v === undefined) return;
+  if (v === 'off' || v === '') {
+    if (publicHost()) compose('rm', '-s', '-f', 'proxy');
+    rmSync(f('public-host'), { force: true });
+    return;
+  }
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i.test(v)) throw new Error('GS_TEST_PUBLIC_HOST is not a host name: ' + v);
+  writeFileSync(f('public-host'), `${v}\n`);
+}
+
+/** The proxy up, its CA copied for forge, the client's redirect URIs added, the realm's public test passwords replaced. */
+async function lanSetup() {
+  const host = publicHost();
+  compose('up', '-d', 'proxy');
+  let ca = '';
+  for (let i = 0; i < 30 && !ca.includes('BEGIN CERTIFICATE'); i++) {
+    ca = compose('exec', '-T', 'proxy', 'cat', '/data/caddy/pki/authorities/local/root.crt').stdout ?? '';
+    if (!ca.includes('BEGIN CERTIFICATE')) await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (!ca.includes('BEGIN CERTIFICATE')) throw new Error('the LAN proxy did not create its CA');
+  writeFileSync(f('lan-ca.crt'), ca);
+  await waitFor(`http://127.0.0.1:${P.keycloak}/realms/${REALM}/.well-known/openid-configuration`, 'Keycloak');
+  const kc = (...a) => compose('exec', '-T', 'keycloak', '/opt/keycloak/bin/kcadm.sh', ...a, '--config', '/tmp/kcadm.config');
+  const adminPw = readFileSync(f('compose.env'), 'utf8').match(/KC_ADMIN_PASSWORD=(.*)/)[1].trim();
+  kc('config', 'credentials', '--server', 'http://localhost:8080', '--realm', 'master', '--user', 'synthetic-admin', '--password', adminPw);
+  const id = kc('get', 'clients', '-r', REALM, '-q', 'clientId=gitstation', '--fields', 'id', '--format', 'csv', '--noquotes').stdout.trim();
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('gitstation client not found in the realm');
+  // forge's base_url is the default port (443): Kanflow takes host-only URLs and the browser origin must match it.
+  const base = `https://${host}`;
+  const alt = `https://${host}:${LAN.gitstation}`;
+  kc('update', `clients/${id}`, '-r', REALM,
+    '-s', `redirectUris=["http://127.0.0.1:${P.gitstation}/-/auth/callback","${base}/-/auth/callback","${alt}/-/auth/callback"]`,
+    '-s', `attributes."post.logout.redirect.uris"=http://127.0.0.1:${P.gitstation}/##${base}/##${alt}/`);
+  if (!existsSync(f('lan-users.txt'))) {
+    const lines = [];
+    for (const u of ['alice', 'bob', 'carol', 'dora', 'admin']) {
+      const pw = hex(9);
+      kc('set-password', '-r', REALM, '--username', u, '--new-password', pw);
+      lines.push(`${u} ${pw}`);
+    }
+    writeFileSync(f('lan-users.txt'), lines.join('\n') + '\n', { mode: 0o600 });
+  }
+  console.log(`LAN: ${base}  (Keycloak https://${host}:${LAN.keycloak}; CA ${f('lan-ca.crt')}; users ${f('lan-users.txt')})`);
+}
+
 async function up() {
   if (!existsSync(forgeExe)) throw new Error('forge binary not found: ' + forgeExe + ' (cargo build --release -p forge-cli --features embed-ui)');
   init();
@@ -175,10 +239,13 @@ async function up() {
     if (busy.length) throw new Error('port(s) already in use, not starting: ' + busy.map((b) => b.join('=')).join(', '));
   }
   compose('up', '-d', '--wait', 'gs-test-pg', 'kc-test-pg', 'mailpit');
+  setPublicHost();
   compose('up', '-d', 'keycloak');
   bootstrapDb();
   run(forgeExe, ['--config', f('forge-migrate.toml'), 'db', 'migrate'], { stdio: 'inherit' });
   await waitFor(`http://127.0.0.1:${P.keycloak}/realms/${REALM}/.well-known/openid-configuration`, 'Keycloak');
+  if (publicHost()) await lanSetup();
+  writeForgeToml();
   if (portBusy(P.gitstation) && !existsSync(pidFile('serve'))) throw new Error(`port ${P.gitstation} is in use by another process`);
   startForge('serve', 'serve');
   startForge('worker', 'worker');
