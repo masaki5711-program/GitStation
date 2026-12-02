@@ -46,8 +46,14 @@ pub(super) const NUM_CTX: &str = "llm.num_ctx";
 pub(super) const KANFLOW_GATE: &str = "llm.kanflow_gate";
 /// The checks without a database, in their order.
 pub(super) const NAMES: [&str; 4] = [ENDPOINT, MODEL, NUM_CTX, KANFLOW_GATE];
-/// The database check.
+/// The database checks.
 pub(super) const QUEUE_AGE: &str = "llm.queue_age";
+/// Plan 22 stage 1: the auto-merge AI risk layer over the last day.
+pub(super) const MERGE_RISK: &str = "llm.merge_risk";
+/// The window of [`MERGE_RISK`].
+const MERGE_RISK_WINDOW_SECS: i64 = 24 * 60 * 60;
+/// The availability the shadow period aims at (plan 22 §6, decision 2).
+const MERGE_RISK_TARGET_PERCENT: i64 = 90;
 
 /// Every HTTP call of these checks.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -236,6 +242,40 @@ pub(super) async fn queue_check(db: &Db, llm: &LlmConfig) -> Check {
     }
 }
 
+/// `llm.merge_risk` (plan 22 stage 1): the share of asked heads the AI
+/// layer answered in the last 24 h. Below the 90 % target of the shadow
+/// period is a `warn` naming `FG-LLM-0009` (the PC with Ollama asleep, or
+/// the queue busy): auto-merge does not read the layer yet, so nothing
+/// fails.
+pub(super) async fn merge_risk_check(db: &Db, llm: &LlmConfig) -> Check {
+    if !llm.enabled {
+        return skip(MERGE_RISK, DISABLED);
+    }
+    match forge_db::llm::merge_risk::health(db, MERGE_RISK_WINDOW_SECS).await {
+        Ok(h) => merge_risk_line(&h),
+        Err(e) => fail(MERGE_RISK, e),
+    }
+}
+
+/// `llm.merge_risk` from the outcomes.
+fn merge_risk_line(h: &forge_db::llm::merge_risk::RiskHealth) -> Check {
+    let counts = format!(
+        "24h: {} assessed, {} unavailable, {} refused, {} empty (shadow)",
+        h.assessed, h.unavailable, h.refused, h.empty
+    );
+    match h.response_percent() {
+        None => ok(MERGE_RISK, &format!("{counts}; nothing asked")),
+        Some(p) if p < MERGE_RISK_TARGET_PERCENT => warn(
+            MERGE_RISK,
+            &format!(
+                "{counts}; answered {p}% < {MERGE_RISK_TARGET_PERCENT}% [FG-LLM-0009] \
+                 (runbook auto-merge)"
+            ),
+        ),
+        Some(p) => ok(MERGE_RISK, &format!("{counts}; answered {p}%")),
+    }
+}
+
 /// `llm.queue_age` from the records.
 fn queue_line(h: &QueueHealth) -> Check {
     let overdue = h
@@ -286,6 +326,29 @@ mod tests {
     use super::super::Outcome;
     use super::*;
     use forge_core::llm::Priority;
+
+    #[test]
+    fn the_merge_risk_line_warns_below_the_target() {
+        use forge_db::llm::merge_risk::RiskHealth;
+        let quiet = merge_risk_line(&RiskHealth::default());
+        assert!(matches!(quiet.outcome, Outcome::Ok(ref d) if d.contains("nothing asked")));
+        let low = merge_risk_line(&RiskHealth {
+            assessed: 8,
+            unavailable: 2,
+            refused: 1,
+            empty: 0,
+        });
+        assert!(matches!(
+            low.outcome,
+            Outcome::Warn(ref d) if d.contains("answered 80%") && d.contains("FG-LLM-0009")
+        ));
+        let fine = merge_risk_line(&RiskHealth {
+            assessed: 19,
+            unavailable: 1,
+            ..RiskHealth::default()
+        });
+        assert!(matches!(fine.outcome, Outcome::Ok(ref d) if d.contains("answered 95%")));
+    }
 
     fn model() -> ModelRef {
         ModelRef::parse(&format!("qwen3:27b@sha256:{}", "a".repeat(64))).expect("model")

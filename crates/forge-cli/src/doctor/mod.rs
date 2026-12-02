@@ -110,7 +110,7 @@ pub struct Report {
 }
 
 /// The checks that need a connected database.
-const DB_CHECKS: [&str; 50] = [
+const DB_CHECKS: [&str; 51] = [
     "db.bootstrap",
     "db.connections",
     // Plan 18 S2: FG-DB-0023 (the server's NOTIFY queue).
@@ -193,6 +193,8 @@ const DB_CHECKS: [&str; 50] = [
     agent::REVOKED_IN_USE,
     // Plan 19 L5-11: FG-LLM-0004 (a request queued past its deadline).
     llm::QUEUE_AGE,
+    // Plan 22 stage 1: the AI merge risk layer's response rate (24 h).
+    llm::MERGE_RISK,
     // Plan 17 P17-8: FG-AIASSET-0002 (no live gpu-eval runner for a waiting
     // bench job; no passing nightly bench in 48 h).
     ai_eval::RUNNER,
@@ -372,6 +374,7 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
     let agent_keys = agent::signing_keys_check(db, cfg).await;
     let agent_revoked = agent::revoked_in_use_check(db, cfg, root).await;
     let llm_queue = llm::queue_check(db, &cfg.llm).await;
+    let llm_merge_risk = llm::merge_risk_check(db, &cfg.llm).await;
     let ai_eval_runner = ai_eval::runner_check(db).await;
     let ai_eval_baseline = ai_eval::baseline_check(db).await;
     vec![
@@ -426,6 +429,7 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
         agent_keys,
         agent_revoked,
         llm_queue,
+        llm_merge_risk,
         ai_eval_runner,
         ai_eval_baseline,
     ]

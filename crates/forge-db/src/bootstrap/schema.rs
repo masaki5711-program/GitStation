@@ -1179,6 +1179,15 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             "forge.agent_recommend_asks",
             [dml("forge_app"), ro("agent_recommend_asks")?].concat(),
         ),
+        // ── Plan 22 stage 1: the AI merge risk records (20270119100000) ──
+        (
+            "forge.llm_merge_risk",
+            [
+                plain(&["forge_app:SELECT", "forge_app:INSERT", "forge_app:DELETE"]),
+                ro("llm_merge_risk")?,
+            ]
+            .concat(),
+        ),
         // ── Plan 16 A5b: the server-decided hook tests (20270118100000) ──
         (
             "forge.agent_hook_tests",
@@ -1555,6 +1564,8 @@ const LATER_TABLES: &[&str] = &[
     "ai_bundle_releases",
     // ── Plan 17 P17-7b: release withdrawals (20270115120000) ──
     "ai_bundle_withdrawals",
+    // ── Plan 22 stage 1: the AI merge risk records (20270119100000) ──
+    "llm_merge_risk",
 ];
 
 /// Every table the first migration creates.

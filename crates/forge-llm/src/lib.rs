@@ -30,8 +30,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use forge_core::llm::{
-    generate_checked, Advice, ChatRequest, FindingSeverity, LlmProvider, ModelRef, OutputPolicy,
-    PreparedInput, Priority, Purpose, SubjectKind,
+    generate_checked, generate_checked_with, Advice, ChatRequest, FindingSeverity, LlmProvider,
+    ModelRef, OutputPolicy, PreparedInput, Priority, Purpose, SubjectKind,
 };
 use forge_core::{telemetry, ProjectId, RequestId, UserId};
 use forge_db::llm::{Ending, NewAdvice, NewRequest, Usage};
@@ -110,6 +110,14 @@ pub struct Advised {
     pub llm_request_id: i64,
     pub advice_id: i64,
     pub advice: Advice,
+    pub attempts: u8,
+}
+
+/// A checked answer of [`Gateway::submit_with`] (no advice row).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked<T> {
+    pub llm_request_id: i64,
+    pub value: T,
     pub attempts: u8,
 }
 
@@ -391,6 +399,40 @@ impl Gateway {
 
     /// Ask for an advice (module docs).
     pub async fn submit(&self, s: Submission) -> Result<Outcome, ForgeError> {
+        let Some(id) = self.admit(&s).await? else {
+            return Ok(Outcome::Paused);
+        };
+        let started = Instant::now();
+        let result = self.run(id, &s).await;
+        let advised = self.conclude(id, &s, started, result).await?;
+        Ok(Outcome::Advised(Box::new(advised)))
+    }
+
+    /// Ask with the caller's own check of the answer (the merge risk layer,
+    /// plan 22): queued, scheduled, recorded and logged like
+    /// [`Gateway::submit`], but no advice row is written — the caller
+    /// records the checked value itself. `s.policy` and `s.deep_review` are
+    /// not used. `Ok(None)`: the gateway is paused (nothing queued).
+    pub async fn submit_with<T, F>(
+        &self,
+        s: Submission,
+        check: F,
+    ) -> Result<Option<Checked<T>>, ForgeError>
+    where
+        F: Fn(&str, &PreparedInput) -> Result<T, ForgeError> + Send + Sync,
+        T: Send,
+    {
+        let Some(id) = self.admit(&s).await? else {
+            return Ok(None);
+        };
+        let started = Instant::now();
+        let result = self.run_with(id, &s, &check).await;
+        self.conclude(id, &s, started, result).await.map(Some)
+    }
+
+    /// The record and the wait for a turn. `Ok(None)`: paused (nothing
+    /// queued); an error was counted and logged (and the record ended).
+    async fn admit(&self, s: &Submission) -> Result<Option<i64>, ForgeError> {
         let priority = s.priority.unwrap_or(s.purpose.priority());
         {
             let st = lock(&self.inner.state);
@@ -402,7 +444,7 @@ impl Gateway {
                     purpose = %s.purpose,
                     "the LLM gateway is paused; nothing was queued"
                 );
-                return Ok(Outcome::Paused);
+                return Ok(None);
             }
             if st.stopped {
                 let e = digest_mismatch(&self.inner.cfg.model).with_context("reason", "stopped");
@@ -430,7 +472,7 @@ impl Gateway {
             Ok(id) => id,
             Err(e) => {
                 let e = e.with_context("step", "queue_record");
-                self.log(&e, &s, None);
+                self.log(&e, s, None);
                 return Err(e);
             }
         };
@@ -450,10 +492,10 @@ impl Gateway {
             Ok(Ok(Turn::Go)) => {}
             Ok(Ok(Turn::Stopped)) | Ok(Err(_)) => {
                 let e = digest_mismatch(&self.inner.cfg.model).with_context("reason", "stopped");
-                self.end(id, Ending::Abandoned(e.code()), Usage::default(), &s)
+                self.end(id, Ending::Abandoned(e.code()), Usage::default(), s)
                     .await;
                 self.count(s.purpose, e.code().id());
-                self.log(&e, &s, Some(id));
+                self.log(&e, s, Some(id));
                 return Err(e);
             }
             Err(_elapsed) => {
@@ -474,10 +516,10 @@ impl Gateway {
                 let e = ForgeError::new(ErrorCode::LlmQueueDeadline)
                     .with_context("priority", priority)
                     .with_context("deadline_s", priority.deadline().as_secs());
-                self.end(id, Ending::Abandoned(e.code()), Usage::default(), &s)
+                self.end(id, Ending::Abandoned(e.code()), Usage::default(), s)
                     .await;
                 self.count(s.purpose, e.code().id());
-                self.log(&e, &s, Some(id));
+                self.log(&e, s, Some(id));
                 return Err(e);
             }
         }
@@ -486,8 +528,17 @@ impl Gateway {
             label(&[("priority", priority.as_str())]),
             queued_at.elapsed(),
         );
-        let started = Instant::now();
-        let result = self.run(id, &s).await;
+        Ok(Some(id))
+    }
+
+    /// After the turn: free the slot, count, and end a failed record.
+    async fn conclude<T>(
+        &self,
+        id: i64,
+        s: &Submission,
+        started: Instant,
+        result: Result<T, (ForgeError, Usage)>,
+    ) -> Result<T, ForgeError> {
         self.release(started.elapsed(), s.purpose == Purpose::MrReview);
         self.inner.metrics.observe(
             metrics::REQUEST_DURATION,
@@ -495,9 +546,9 @@ impl Gateway {
             started.elapsed(),
         );
         match result {
-            Ok(advised) => {
+            Ok(value) => {
                 self.count(s.purpose, "ok");
-                Ok(Outcome::Advised(Box::new(advised)))
+                Ok(value)
             }
             Err((e, usage)) => {
                 if e.code() == ErrorCode::LlmOutputInvalid {
@@ -507,12 +558,97 @@ impl Gateway {
                         1,
                     );
                 }
-                self.end(id, Ending::Failed(e.code()), usage, &s).await;
+                self.end(id, Ending::Failed(e.code()), usage, s).await;
                 self.count(s.purpose, e.code().id());
-                self.log(&e, &s, Some(id));
+                self.log(&e, s, Some(id));
                 Err(e)
             }
         }
+    }
+
+    /// The turn of [`Gateway::submit_with`]: the model call with the
+    /// caller's check, and the record's end.
+    async fn run_with<T, F>(
+        &self,
+        id: i64,
+        s: &Submission,
+        check: &F,
+    ) -> Result<Checked<T>, (ForgeError, Usage)>
+    where
+        F: Fn(&str, &PreparedInput) -> Result<T, ForgeError> + Send + Sync,
+        T: Send,
+    {
+        let mut usage = Usage {
+            attempts: 1,
+            input_tokens: None,
+            output_tokens: None,
+        };
+        self.inner
+            .records
+            .running(id)
+            .await
+            .map_err(|e| (e.with_context("step", "running_record"), usage))?;
+        let chat = ChatRequest {
+            model: self.inner.cfg.model.name.clone(),
+            system: s.prompt.system.clone(),
+            user: s.input.render(),
+            num_ctx: self.inner.cfg.num_ctx,
+        };
+        let bound = self.inner.cfg.call_timeout * 2 + Duration::from_secs(5);
+        let checked = match tokio::time::timeout(
+            bound,
+            generate_checked_with(&*self.inner.provider, &chat, |raw| check(raw, &s.input)),
+        )
+        .await
+        {
+            Ok(Ok(c)) => c,
+            Ok(Err(e)) => {
+                if e.code() == ErrorCode::LlmOutputInvalid {
+                    usage.attempts = 2;
+                }
+                return Err((e, usage));
+            }
+            Err(_) => {
+                return Err((
+                    ForgeError::new(ErrorCode::LlmUnavailable)
+                        .with_context("reason", "gateway_timeout")
+                        .with_context("timeout_s", bound.as_secs()),
+                    usage,
+                ))
+            }
+        };
+        usage = Usage {
+            attempts: i16::from(checked.attempts),
+            input_tokens: i32::try_from(checked.input_tokens).ok(),
+            output_tokens: i32::try_from(checked.output_tokens).ok(),
+        };
+        self.inner.metrics.add(
+            metrics::TOKENS,
+            label(&[("direction", "input")]),
+            u64::from(checked.input_tokens),
+        );
+        self.inner.metrics.add(
+            metrics::TOKENS,
+            label(&[("direction", "output")]),
+            u64::from(checked.output_tokens),
+        );
+        self.end(id, Ending::Succeeded, usage, s).await;
+        tracing::info!(
+            target: "forge_llm",
+            event = "forge.llm.request_finished",
+            request_id = %s.request_id,
+            llm_request_id = id,
+            purpose = %s.purpose,
+            outcome = "ok",
+            attempts = checked.attempts,
+            input_class = %s.input.class(),
+            "an LLM answer was checked"
+        );
+        Ok(Checked {
+            llm_request_id: id,
+            value: checked.value,
+            attempts: checked.attempts,
+        })
     }
 
     /// The turn: the model call and the advice row.

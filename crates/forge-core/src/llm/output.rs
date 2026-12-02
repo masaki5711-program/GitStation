@@ -560,7 +560,7 @@ fn parse_edits(
 }
 
 /// A model may wrap JSON in a ```json fence.
-fn strip_fence(raw: &str) -> &str {
+pub(crate) fn strip_fence(raw: &str) -> &str {
     let t = raw.trim();
     t.strip_prefix("```json")
         .or_else(|| t.strip_prefix("```"))
@@ -620,7 +620,7 @@ fn parse_finding(f: &Map<String, Value>, policy: &OutputPolicy) -> Result<Findin
 }
 
 /// Whitespace runs as one space (a model re-indents what it quotes).
-fn squash(text: &str) -> String {
+pub(crate) fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

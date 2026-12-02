@@ -2500,6 +2500,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/merge-requests/{iid}/ai-risk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A merge request's auto-merge AI risk record by the local LLM, in shadow (auto-merge does not read it yet; the AI can only ever raise what the forge/risk rules found): the outcome (assessed, unavailable = AI 未評価 with FG-LLM-0009 and the gateway's cause code — never ok and never a stop, refused, empty), the level (ok, warn, stop) and class (leak, data_loss) with the evidence code found in the diff, dropped evidence and whether a stop without evidence was kept as warn, the hunks given and left out, model, prompt version and time; state none (no record), shown, or withheld (a confidential record read by an agent, an act-as request or Forge-Context-Audience: agent: outcome and time only); stale when made for another head (as the merge request) */
+        get: operations["get_api_v1_projects_id_merge_requests_iid_ai_risk"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/merge-requests/{iid}/approvals": {
         parameters: {
             query?: never;
@@ -4644,6 +4661,78 @@ export interface components {
              * @description Reruns left in this hour after a `queued` one (`null`: `pending`).
              */
             remaining: number | null;
+        };
+        /** @description `GET …/merge-requests/{iid}/ai-risk`. */
+        AiRiskBody: {
+            /** @description The merge request's head now. */
+            head_sha: string | null;
+            /** Format: int64 */
+            iid: number;
+            record: components["schemas"]["AiRiskRecordBody"];
+        };
+        /** @description One evidence item, found in the diff by code. */
+        AiRiskEvidenceBody: {
+            /** Format: int64 */
+            line: number | null;
+            path: string;
+            /** @description Copied from the diff (code checked it is there). */
+            quote: string;
+        };
+        /** @description The newest record. */
+        AiRiskRecordBody: {
+            /** @description The gateway's code behind `FG-LLM-0009`. */
+            cause_code: string | null;
+            /** @description `leak` or `data_loss` (`warn` and `stop` only). */
+            class: string | null;
+            /** @description UTC. */
+            created_at: string | null;
+            /** @description The model said `stop` without evidence that held: kept as `warn`. */
+            downgraded: boolean | null;
+            /**
+             * Format: int64
+             * @description Evidence items dropped by the checks (not in the diff).
+             */
+            dropped_evidence: number | null;
+            /** @description `FG-LLM-0009` (unavailable) or the code that refused the input. */
+            error_code: string | null;
+            evidence: components["schemas"]["AiRiskEvidenceBody"][];
+            head_sha: string | null;
+            /** Format: int64 */
+            hunks_left_out: number | null;
+            /**
+             * Format: int64
+             * @description Diff hunks given to the model, and left out for the context budget.
+             */
+            hunks_sent: number | null;
+            /** @description `internal` or `confidential` (people only). */
+            input_class: string | null;
+            /** @description "AI の危険の判定（影の記録） / AI risk assessment (shadow record)". */
+            label: string;
+            /** @description `ok`, `warn` or `stop` (`assessed` only). */
+            level: string | null;
+            /** @description `name:tag` (`null` when nothing was asked). */
+            model: string | null;
+            /**
+             * @description What the screen says instead of a level (`none`, `withheld`, and
+             *     every outcome but `assessed`).
+             */
+            note: string | null;
+            /**
+             * @description `assessed`, `unavailable` (AI 未評価: never `ok`, never a stop),
+             *     `refused` or `empty` (`null` for `none`).
+             */
+            outcome: string | null;
+            /** Format: int32 */
+            prompt_version: number | null;
+            /** @description Always true in stage 1: auto-merge does not read the record. */
+            shadow: boolean;
+            /** @description Made for another head than the current one. */
+            stale: boolean;
+            /**
+             * @description `none` (no record), `shown`, or `withheld` (confidential, read by an
+             *     agent: only the outcome and the time).
+             */
+            state: string;
         };
         /** @description One state name and its plain words (plan 08). */
         AiTermBody: {
@@ -16561,6 +16650,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AiReviewRerunBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_merge_requests_iid_ai_risk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                iid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiRiskBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */

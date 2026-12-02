@@ -1,4 +1,4 @@
-# Runbook: auto-merge（FG-REVIEW-0028、FG-REVIEW-0027、FG-REVIEW-0032。関連: FG-REVIEW-0026、FG-REVIEW-0023、FG-CI-0023、FG-CI-0025）
+# Runbook: auto-merge（FG-REVIEW-0028、FG-REVIEW-0027、FG-REVIEW-0032、FG-LLM-0009。関連: FG-LLM-0010、FG-REVIEW-0026、FG-REVIEW-0023、FG-CI-0023、FG-CI-0025）
 
 M4 C9（ADR-0017 Amendment 2026-11-13、計画 04 M-5 / M-6）の自動マージ（`forge serve` のタスク `auto_merge`、表
 `forge.project_auto_merge` / `forge.auto_merge_instance` / `forge.auto_merge_states`）が動かない・止まった・期待と違うとき。
@@ -90,6 +90,29 @@ M4 C9（ADR-0017 Amendment 2026-11-13、計画 04 M-5 / M-6）の自動マージ
 - 「緑になってから列に入るまでが毎回 30 秒前後」なら、イベントの起床が届いていない。上の接続の失敗を探し、無ければ開発者
   （Claude のセッション）に渡す（MR の id、チェックが終わった時刻、`forge.merge_queue.enqueued by=auto_merge` の時刻）。
 
+## AI の危険の層（計画 22。FG-LLM-0009 / FG-LLM-0010）
+
+**段 1 は影**: worker の `merge_risk` が、自動マージが動くプロジェクトの開いた MR の head ごとに 1 回、ローカル LLM に流出・データの消失を聞き、
+`forge.llm_merge_risk` に記録する。**自動マージはこの記録を読まない**（`auto.rs` は AI の層に `None` を渡したまま）。だからここでの不具合で
+自動マージが止まることも、通ることも無い。ADR-0017 Amendment 2026-12-02。
+
+- **見る**（読み取りのみ）:
+  - `forge doctor` の `llm.merge_risk`: 24 時間の `assessed` / `unavailable` / `refused` / `empty` と応答率。90 % 未満は `warn [FG-LLM-0009]`。
+  - MR ごと: `GET /api/v1/projects/{id}/merge-requests/{iid}/ai-risk`（`outcome`、`level`、`class`、`evidence`、`cause_code`、`stale`）。
+  - SQL: `SELECT outcome, cause_code, count(*) FROM forge.llm_merge_risk WHERE created_at > now() - interval '24 hours' GROUP BY 1, 2;`
+  - ログ: `event=forge.llm.merge_risk_recorded`（`request_id`、`merge_request_id`、`head_sha`、`outcome`）、`error_code=FG-LLM-0009`
+    （原因はゲートウェイの `forge.llm.request_finished` の同じ `request_id`）、`error_code=FG-LLM-0010`（根拠を捨てた・`stop` を `warn` にした）。
+- **`cause_code` ごとの読み方**:
+  - `FG-LLM-0001`（つながらない・遅い）: 夜に多いのは保守者の PC が眠っているため（想定どおり）。昼に続くなら Runbook `llm-gateway`。
+  - `FG-LLM-0002`（不正な答えが 2 回）: プロンプトかモデルを変えた後に増えたら Runbook `llm-advice-quality`（戻す、評価セットにケースを足す）。
+  - `FG-LLM-0003`（モデルのダイジェスト違い）: Runbook `llm-model-update`。
+  - `FG-LLM-0004`（30 分待って諦めた）: レビューで列が混んでいる。続くなら一括の層に下げる案を計画 22 §8 で相談。
+- **`refused`**: 入力を送れなかった（`FG-LLM-0005`、秘密を伏せきれない等）か、差分を読めなかった（読み取りのコード）。その head は聞き直さない。
+- **直す**（人の承認のあと）: 影の間は自動マージに影響が無いので、急ぐ操作は無い。応答率を上げたいときは Ollama のホストを起こしておく、
+  レビューの混雑を減らす、または `llm.paused = true`（承認された手順）で層ごと止める（止めている間は何も記録されない: doctor は `nothing asked`）。
+- **段 4 以降**（AI の層を自動マージに入れた後）: `unavailable` の head は止めずに規則だけで進み、MR に「AI 未評価」と出る。それで正しい
+  （ADR-0017 Amendment 2026-12-02）。AI の `stop` で止まった MR は、根拠の行（`evidence`）を人が読んで判断する。
+
 ## Mitigate（変更は人の承認のあと）
 
 - **通知に頼らずに動かす**: サーバーの設定を `auto_merge.safety_poll_ms = 5000`（`FORGE_AUTO_MERGE_SAFETY_POLL_MS`。計画 18 より前の
@@ -120,6 +143,6 @@ M4 C9（ADR-0017 Amendment 2026-11-13、計画 04 M-5 / M-6）の自動マージ
 
 ## 関連
 
-- ADR-0017（Amendment 2026-10-30・2026-11-03・2026-11-12・2026-11-13・2026-11-17）、ADR-0030（マージキュー、Amendment
+- ADR-0017（Amendment 2026-10-30・2026-11-03・2026-11-12・2026-11-13・2026-11-17・2026-12-02）、計画 22、ADR-0030（マージキュー、Amendment
   2026-11-17）、ADR-0037（計画 18 S3 の追記: 起床と見回り）、Runbook `merge-queue`、`config-invalid`（`auto_merge.safety_poll_ms`）、
   `merge-blocked`、計画 04 M-5 / M-6。

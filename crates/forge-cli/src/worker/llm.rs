@@ -16,7 +16,9 @@
 //!   request first pass (`forge/ai-review`, [`super::ai_review`], L5-5)
 //!   and the AI asset drafts of draft improvement merge requests
 //!   ([`super::asset_draft`], plan 17 P17-10) and the agent builder's
-//!   recommendation reasons ([`super::agent_recommend`], plan 16 A11).
+//!   recommendation reasons ([`super::agent_recommend`], plan 16 A11)
+//!   and the auto-merge AI risk layer in shadow ([`super::merge_risk`],
+//!   plan 22 stage 1).
 //!
 //! Disabled (the default, and production until a GPU host is named): no
 //! gateway, no call to any model; the features that would ask fall back
@@ -140,13 +142,23 @@ pub(crate) fn start(
                 storage.root.clone(), // clone: as git
                 BrowseLimits::default(),
             );
-            handles.push(super::ai_review::spawn(
-                gateway.clone(), // clone: the task's own handle
-                db.clone(),      // clone: the task's own pool handle
+            let review_source: Arc<dyn super::ai_review::ReviewSource> =
                 Arc::new(super::ai_review::GitSource {
                     db: db.clone(), // clone: the source's own pool handle
                     browse: review_browse,
-                }),
+                });
+            handles.push(super::ai_review::spawn(
+                gateway.clone(), // clone: the task's own handle
+                db.clone(),      // clone: the task's own pool handle
+                Arc::clone(&review_source),
+                stop.clone(), // clone: the task waits on its own receiver
+            ));
+            // Plan 22 stage 1: the auto-merge AI risk layer, in shadow
+            // (below the first pass; auto-merge does not read it yet).
+            handles.push(super::merge_risk::spawn(
+                gateway.clone(), // clone: the task's own handle
+                db.clone(),      // clone: the task's own pool handle
+                review_source,
                 stop.clone(), // clone: the task waits on its own receiver
             ));
             handles.push(background::spawn(

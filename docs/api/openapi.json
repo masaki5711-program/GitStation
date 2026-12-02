@@ -963,6 +963,216 @@
         ],
         "type": "object"
       },
+      "AiRiskBody": {
+        "additionalProperties": false,
+        "description": "`GET …/merge-requests/{iid}/ai-risk`.",
+        "properties": {
+          "head_sha": {
+            "description": "The merge request's head now.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "iid": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "record": {
+            "$ref": "#/components/schemas/AiRiskRecordBody"
+          }
+        },
+        "required": [
+          "iid",
+          "head_sha",
+          "record"
+        ],
+        "type": "object"
+      },
+      "AiRiskEvidenceBody": {
+        "additionalProperties": false,
+        "description": "One evidence item, found in the diff by code.",
+        "properties": {
+          "line": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "quote": {
+            "description": "Copied from the diff (code checked it is there).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "line",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "AiRiskRecordBody": {
+        "additionalProperties": false,
+        "description": "The newest record.",
+        "properties": {
+          "cause_code": {
+            "description": "The gateway's code behind `FG-LLM-0009`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "class": {
+            "description": "`leak` or `data_loss` (`warn` and `stop` only).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "UTC.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "downgraded": {
+            "description": "The model said `stop` without evidence that held: kept as `warn`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "dropped_evidence": {
+            "description": "Evidence items dropped by the checks (not in the diff).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error_code": {
+            "description": "`FG-LLM-0009` (unavailable) or the code that refused the input.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/AiRiskEvidenceBody"
+            },
+            "type": "array"
+          },
+          "head_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hunks_left_out": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hunks_sent": {
+            "description": "Diff hunks given to the model, and left out for the context budget.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "input_class": {
+            "description": "`internal` or `confidential` (people only).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "\"AI の危険の判定（影の記録） / AI risk assessment (shadow record)\".",
+            "type": "string"
+          },
+          "level": {
+            "description": "`ok`, `warn` or `stop` (`assessed` only).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "`name:tag` (`null` when nothing was asked).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "What the screen says instead of a level (`none`, `withheld`, and\nevery outcome but `assessed`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "description": "`assessed`, `unavailable` (AI 未評価: never `ok`, never a stop),\n`refused` or `empty` (`null` for `none`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt_version": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "shadow": {
+            "description": "Always true in stage 1: auto-merge does not read the record.",
+            "type": "boolean"
+          },
+          "stale": {
+            "description": "Made for another head than the current one.",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "`none` (no record), `shown`, or `withheld` (confidential, read by an\nagent: only the outcome and the time).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "label",
+          "shadow",
+          "outcome",
+          "note",
+          "stale",
+          "head_sha",
+          "level",
+          "class",
+          "evidence",
+          "dropped_evidence",
+          "downgraded",
+          "input_class",
+          "hunks_sent",
+          "hunks_left_out",
+          "error_code",
+          "cause_code",
+          "model",
+          "prompt_version",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "AiTermBody": {
         "additionalProperties": false,
         "description": "One state name and its plain words (plan 08).",
@@ -25543,6 +25753,55 @@
         },
         "summary": "Ask a merge request's AI first pass again on its current head (people only: Developer and above; an agent's token, a service account, a bot, act-as and Forge-Context-Audience: agent are refused, 403): queued (the worker asks again on its next pass) or pending (the head still waits: nothing counted). Closed, without a head or llm.review off: 409 FG-LLM-0008; more than 3 in an hour per merge request: 429 FG-WEB-0010 with Retry-After",
         "x-forge-action": "AiReviewRerun"
+      }
+    },
+    "/api/v1/projects/{id}/merge-requests/{iid}/ai-risk": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_merge_requests_iid_ai_risk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiRiskBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A merge request's auto-merge AI risk record by the local LLM, in shadow (auto-merge does not read it yet; the AI can only ever raise what the forge/risk rules found): the outcome (assessed, unavailable = AI 未評価 with FG-LLM-0009 and the gateway's cause code — never ok and never a stop, refused, empty), the level (ok, warn, stop) and class (leak, data_loss) with the evidence code found in the diff, dropped evidence and whether a stop without evidence was kept as warn, the hunks given and left out, model, prompt version and time; state none (no record), shown, or withheld (a confidential record read by an agent, an act-as request or Forge-Context-Audience: agent: outcome and time only); stale when made for another head (as the merge request)",
+        "x-forge-action": "MergeRequestRead"
       }
     },
     "/api/v1/projects/{id}/merge-requests/{iid}/approvals": {

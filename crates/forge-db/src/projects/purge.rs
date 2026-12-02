@@ -783,6 +783,15 @@ async fn finish_steps(
         "projects.purge.finish.project_ai_assets",
     )
     .await?;
+    // Plan 22 stage 1: the AI merge risk records of its merge requests
+    // (they reference the requests, removed below).
+    delete_rows(
+        tx,
+        "DELETE FROM forge.llm_merge_risk WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.llm_merge_risk",
+    )
+    .await?;
     // Plan 19 L5-2: the project's LLM advice (its feedback keeps its
     // verdicts, advice_id set NULL), requests and `llm.review` setting.
     delete_rows(

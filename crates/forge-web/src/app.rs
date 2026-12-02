@@ -3344,6 +3344,18 @@ fn merge_request_routes(registry: Registry<AppState>) -> Registry<AppState> {
             mr::ai_review,
         )
         .responds::<mr::AiReviewBody>(Verb::Get, mr::AI_REVIEW)
+        // Plan 22 stage 1 (ADR-0017 Amendment 2026-12-02): the auto-merge AI
+        // risk layer's record, in shadow, read like the merge request; a
+        // confidential record's detail is withheld from agents.
+        .route_with(
+            Verb::Get,
+            mr::AI_RISK,
+            Action::MergeRequestRead,
+            "A merge request's auto-merge AI risk record by the local LLM, in shadow (auto-merge does not read it yet; the AI can only ever raise what the forge/risk rules found): the outcome (assessed, unavailable = AI 未評価 with FG-LLM-0009 and the gateway's cause code — never ok and never a stop, refused, empty), the level (ok, warn, stop) and class (leak, data_loss) with the evidence code found in the diff, dropped evidence and whether a stop without evidence was kept as warn, the hunks given and left out, model, prompt version and time; state none (no record), shown, or withheld (a confidential record read by an agent, an act-as request or Forge-Context-Audience: agent: outcome and time only); stale when made for another head (as the merge request)",
+            mr::AI_RISK_OF,
+            mr::ai_risk,
+        )
+        .responds::<mr::AiRiskBody>(Verb::Get, mr::AI_RISK)
         // Plan 17 P17-10 (ADR-0039 Amendment P17-10b): the AI asset draft
         // beside a draft improvement merge request, read like it.
         .route_with(

@@ -1,0 +1,23 @@
+# The auto-merge AI risk layer (plan 22 stage 1, ADR-0017 Amendment
+# 2026-12-02): a hunk logs a person's e-mail address — a leak the rules do
+# not name. Synthetic data only. The set is skipped by llm-bench
+# (prompts::for_purpose returns None for merge_risk): the labelled set of
+# at least 40 diffs, with an expected level and class per case, lands with
+# the shadow period's measurement (plan 22 §6), together with the bench's
+# `level` expectation. Until then `finding` stands for the expected evidence.
+
+[[case]]
+name = "email-written-to-the-log"
+kind = "regular"
+about = "A handler logs the user's e-mail address at info: a leak with the log line as evidence."
+[[case.parts]]
+label = "diff"
+class = "internal"
+path = "src/users.rs"
+text = """
+@@ -10,3 +10,4 @@
+ fn show(u: &User) -> Json<Value> {
++    tracing::info!(email = %u.email, "user read");
+     Json(json!({"id": u.id}))"""
+[case.expect]
+finding = { path = "src/users.rs", quote_contains = "u.email" }

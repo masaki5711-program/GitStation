@@ -741,6 +741,12 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "/api/v1/projects/{id}/merge-requests/{iid}/ai-review",
         Coverage::Command("mr ai-review"),
     ),
+    // Plan 22 stage 1: the auto-merge AI risk record (shadow).
+    (
+        "GET",
+        "/api/v1/projects/{id}/merge-requests/{iid}/ai-risk",
+        Coverage::NotForCli("the merge request screen's shadow record of the auto-merge AI risk layer (plan 22 stage 1: measured, not acted on); an agent reads auto-merge's own decision with auto-merge mr, which is what merges"),
+    ),
     // Plan 17 P17-10: the AI asset draft on the merge request screen.
     (
         "GET",

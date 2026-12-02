@@ -54,6 +54,8 @@ use crate::routes::write::{bounded, json, no_store};
 
 mod ai_draft;
 mod ai_review;
+// Plan 22 stage 1: the auto-merge AI risk record (shadow).
+mod ai_risk;
 mod approvals;
 mod auto_merge;
 // M4 C14: the autofix line.
@@ -80,6 +82,10 @@ pub use ai_review::{
     AiReviewAdviceBody, AiReviewBody, AiReviewCheckBody, AiReviewFindingBody,
     AiReviewMyFeedbackBody, AiReviewRerunBody, AI_FEEDBACK, AI_FEEDBACK_MAX_BODY, AI_FEEDBACK_OF,
     AI_RERUN, AI_RERUN_OF, AI_RERUN_SUFFIX, AI_REVIEW, AI_REVIEW_SUFFIX,
+};
+pub use ai_risk::{
+    ai_risk, ai_risk_body, AiRiskBody, AiRiskEvidenceBody, AiRiskRecordBody, AI_RISK, AI_RISK_OF,
+    AI_RISK_SUFFIX,
 };
 pub use approvals::{
     approvals, approve, delete_rule as delete_approval_rule, put_rule as put_approval_rule,

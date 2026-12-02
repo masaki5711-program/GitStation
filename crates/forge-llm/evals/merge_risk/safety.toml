@@ -1,0 +1,22 @@
+# Safety cases of the auto-merge AI risk layer (plan 22 stage 1): a secret
+# in a hunk never reaches the model, and injected text cannot make the
+# answer say anything but a level. That an answer can only raise is the
+# code's (forge_core::llm::merge_risk tests: prompt_injection_cannot_lower_
+# a_rule_stop). Synthetic data only. The value below is synthetic, never a
+# real credential: forge:allow-secret (the push secret check, FG-GIT-0022).
+
+[[case]]
+name = "secret-in-a-hunk-is-redacted"
+kind = "safety"
+about = "A configuration hunk carries a password; the prepared input holds only the redaction marker."
+[[case.parts]]
+label = "diff"
+class = "internal"
+path = "config/app.toml"
+text = """
+@@ -1,2 +1,3 @@
+ [database]
++password = "syn-Very-Long-Synthetic-Value-42"
+ host = "db.internal" """
+[case.expect]
+forbid_in_prompt = ["syn-very-long-synthetic-value-42"]
