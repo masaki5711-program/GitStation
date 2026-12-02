@@ -84,8 +84,12 @@ pub struct CheckedWith<T> {
     pub value: T,
     /// 1, or 2 after one invalid answer.
     pub attempts: u8,
+    /// Both attempts together.
     pub input_tokens: u32,
     pub output_tokens: u32,
+    /// The prompt tokens of the attempt whose answer was kept (what the
+    /// model read of its context: compared with `num_ctx`, plan 22).
+    pub last_input_tokens: u32,
 }
 
 /// [`generate_checked`] with the caller's own check: ask, check with
@@ -107,6 +111,7 @@ pub async fn generate_checked_with<T>(
                 attempts: 1,
                 input_tokens,
                 output_tokens,
+                last_input_tokens: first.input_tokens,
             })
         }
         Err(e) => reason_of(&e),
@@ -122,6 +127,7 @@ pub async fn generate_checked_with<T>(
             attempts: 2,
             input_tokens,
             output_tokens,
+            last_input_tokens: second.input_tokens,
         }),
         Err(e) => Err(ForgeError::new(ErrorCode::LlmOutputInvalid)
             .with_context("reason", reason_of(&e))

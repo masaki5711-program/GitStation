@@ -29,8 +29,8 @@ fn log_input() -> PreparedInput {
 
 #[test]
 fn the_budget_follows_num_ctx() {
-    assert_eq!(budget_chars(12_288), 18_432);
-    assert_eq!(budget_chars(8_192), 10_240);
+    assert_eq!(budget_chars(12_288), 9_216);
+    assert_eq!(budget_chars(8_192), 5_120);
     assert_eq!(budget_chars(1_000), MIN_BUDGET_CHARS);
     assert_eq!(Purpose::MergeRisk.as_str(), "merge_risk");
     assert_eq!(Purpose::parse("merge_risk"), Some(Purpose::MergeRisk));
@@ -273,16 +273,134 @@ fn unavailable_is_recorded_not_stop() {
         .iter()
         .any(|(k, v)| *k == "cause_code" && v == "FG-LLM-0001"));
     assert_eq!(
-        RiskOutcome::Unavailable.ai_risk(None),
+        RiskOutcome::Unavailable.ai_risk(None, false),
         Some(AiRisk::Unavailable)
     );
-    assert_eq!(RiskOutcome::Refused.ai_risk(Some(AiRisk::Warn)), None);
-    assert_eq!(RiskOutcome::Empty.ai_risk(None), None);
     assert_eq!(
-        RiskOutcome::Assessed.ai_risk(Some(AiRisk::Ok)),
+        RiskOutcome::Refused.ai_risk(Some(AiRisk::Warn), false),
+        None
+    );
+    assert_eq!(RiskOutcome::Empty.ai_risk(None, false), None);
+    assert_eq!(
+        RiskOutcome::Assessed.ai_risk(Some(AiRisk::Ok), false),
         Some(AiRisk::Ok)
     );
     for o in RiskOutcome::ALL {
         assert_eq!(RiskOutcome::parse(o.as_str()), Some(o));
     }
+}
+
+/// Review HIGH: the model may have read a cut input when it reports
+/// (per attempt) as many prompt tokens as the context minus the answer's
+/// reserve; 0 (not reported) is not judged.
+#[test]
+fn context_overflow_is_detected() {
+    assert!(!context_overflowed(9_000, 12_288));
+    assert!(context_overflowed(11_264, 12_288));
+    assert!(context_overflowed(12_288, 12_288));
+    assert!(!context_overflowed(0, 12_288));
+}
+
+/// Review MEDIUM 1: one hunk larger than the budget is sent cut at a line
+/// end and marked — never `empty` — and the selection is partial.
+#[test]
+fn an_oversize_hunk_is_sent_cut_and_marked_never_empty() {
+    let big: String = std::iter::once(
+        "@@ -1,1 +1,400 @@
+"
+        .to_owned(),
+    )
+    .chain((0..400).map(|i| {
+        format!(
+            "+let email_{i} = row.email();
+"
+        )
+    }))
+    .collect();
+    let s = select(&[file("src/users.rs", &big)], 2_000);
+    assert_eq!(s.hunks_sent, 1);
+    assert!(s.cut);
+    assert!(s.partial());
+    assert_eq!(s.left_out, 0);
+    // A cut rule-adjacent hunk is not fully read.
+    assert_eq!(s.adjacent_left_out, 1);
+    let text = &s.parts[0].text;
+    assert!(text.ends_with(&format!(
+        "{CUT_MARK}
+"
+    )));
+    assert!(text.chars().count() <= 2_000);
+    assert!(risk_input(&s, 2_000).is_ok());
+}
+
+/// Review MEDIUM 1/2: an `ok` on a change whose rule-adjacent hunk was not
+/// read is a warning for the layer; a plain `ok` stays `ok`.
+#[test]
+fn an_ok_with_an_unread_rule_adjacent_hunk_is_a_warning() {
+    let filler: String = (0..20)
+        .map(|i| {
+            format!(
+                "@@ -{i}0,1 +{i}0,1 @@
++    tracing::info!(step = {i}, \"{}\");
+",
+                "x".repeat(80)
+            )
+        })
+        .collect();
+    let s = select(
+        &[
+            file("src/noise.rs", &filler),
+            file(
+                "src/zz_users.rs",
+                "@@ -1 +1 @@
++    tracing::info!(email = %u.email);
+",
+            ),
+        ],
+        1_000,
+    );
+    assert!(s.partial());
+    assert!(s.adjacent_left_out > 0);
+    assert_eq!(
+        RiskOutcome::Assessed.ai_risk(Some(AiRisk::Ok), s.adjacent_left_out > 0),
+        Some(AiRisk::Warn)
+    );
+    assert_eq!(
+        RiskOutcome::Assessed.ai_risk(Some(AiRisk::Stop(StopClass::Leak)), true),
+        Some(AiRisk::Stop(StopClass::Leak))
+    );
+}
+
+/// Review LOW: a quote from a context line, or one that is only a
+/// redaction marker, is no evidence; a quote with its `+` is read.
+#[test]
+fn a_quote_from_a_context_line_or_only_a_marker_is_no_evidence() {
+    let input = input_of(&[file(
+        "config/app.rs",
+        "@@ -1,2 +1,3 @@
+ fn show(u: &User) -> Json<Value> {
++    let password = \"syn-Very-Long-Synthetic-Value-42\";
++    tracing::info!(email = %u.email);
+",
+    )]);
+    let answer = |quote: &str| {
+        check_answer(
+            &serde_json::json!({"level": "stop", "class": "leak",
+                "evidence": [{"path": "config/app.rs", "quote": quote}]})
+            .to_string(),
+            &input,
+        )
+        .expect("checked")
+    };
+    assert!(
+        answer("fn show(u: &User) -> Json<Value>").downgraded,
+        "context line"
+    );
+    assert!(
+        answer("[REDACTED:assigned_secret]").downgraded,
+        "marker only"
+    );
+    let kept = answer("+    tracing::info!(email = %u.email);");
+    assert!(!kept.downgraded);
+    assert_eq!(kept.evidence.len(), 1);
 }

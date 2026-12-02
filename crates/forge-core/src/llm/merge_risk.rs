@@ -61,14 +61,31 @@ pub const MAX_QUOTE_CHARS: usize = 300;
 pub const PROMPT_RESERVE_TOKENS: u32 = 2_048;
 /// Tokens of the context kept for the answer.
 pub const ANSWER_RESERVE_TOKENS: u32 = 1_024;
-/// Characters per token assumed for code and Japanese (conservative: code
-/// is about 3, Japanese about 1–2).
-pub const CHARS_PER_TOKEN: usize = 2;
+/// Characters per token assumed: one (the worst case — minified code,
+/// base64, CJK text are about one token per character). Whether the input
+/// really fitted is checked after the call ([`context_overflowed`]).
+pub const CHARS_PER_TOKEN: usize = 1;
 /// The smallest budget, whatever `num_ctx` says.
 pub const MIN_BUDGET_CHARS: usize = 2_000;
+/// The line that marks a hunk cut for size (the model is told part of it
+/// is missing).
+pub const CUT_MARK: &str = "[forge: the rest of this hunk was left out for size]";
+/// Room [`risk_input`] leaves above the budget for redaction markers.
+const REDACTION_SLACK_CHARS: usize = 512;
+
+/// Whether the model read more of its context than an input may use: the
+/// prompt tokens it reports (Ollama's `prompt_eval_count`, per attempt) at
+/// or above `num_ctx` minus [`ANSWER_RESERVE_TOKENS`] mean the provider may
+/// have cut the input silently, so the answer cannot be trusted (plan 22
+/// review: recorded `unavailable`, never `assessed`). A provider that
+/// reports 0 tokens is not judged here (the budget of
+/// [`CHARS_PER_TOKEN`] already assumes the worst).
+pub fn context_overflowed(input_tokens: u32, num_ctx: u32) -> bool {
+    input_tokens >= num_ctx.saturating_sub(ANSWER_RESERVE_TOKENS)
+}
 
 /// The characters of diff one input may hold for a model run with
-/// `num_ctx` tokens (12 288 → 18 432).
+/// `num_ctx` tokens (12 288 → 9 216).
 pub fn budget_chars(num_ctx: u32) -> usize {
     let tokens = num_ctx.saturating_sub(PROMPT_RESERVE_TOKENS + ANSWER_RESERVE_TOKENS);
     usize::try_from(tokens)
@@ -287,11 +304,37 @@ pub struct Selected {
     pub left_out: usize,
     /// Of those, rule-adjacent ones (only when even they did not fit).
     pub adjacent_left_out: usize,
-    /// The adjacency of each sent hunk that had one (for the logs).
+    /// Rule-adjacent hunks sent.
     pub adjacent_sent: usize,
+    /// A hunk was sent cut to the budget (marked with [`CUT_MARK`]): only
+    /// when nothing else fitted.
+    pub cut: bool,
 }
 
-/// Choose the hunks within `budget` characters (module docs).
+impl Selected {
+    /// Part of the change was not read by the model (a hunk left out or
+    /// cut): an `ok` on it is never a complete `ok`.
+    pub fn partial(&self) -> bool {
+        self.left_out > 0 || self.cut
+    }
+}
+
+/// The first `max` characters of `text` ending at a line end (`None`: not
+/// even one line fits).
+fn cut_at_line(text: &str, max: usize) -> Option<&str> {
+    let head = match text.char_indices().nth(max) {
+        Some((at, _)) => text.get(..at)?,
+        None => return Some(text),
+    };
+    let end = head.rfind('\n')?;
+    text.get(..=end).filter(|t| !t.trim().is_empty())
+}
+
+/// Choose the hunks within `budget` characters (module docs). When not
+/// even one hunk fits whole, the first one by rank is sent cut at a line
+/// end and marked ([`CUT_MARK`]): a change is never "nothing to send"
+/// for its size alone. A cut rule-adjacent hunk counts as left out
+/// ([`Selected::adjacent_left_out`]).
 pub fn select(files: &[RiskFile], budget: usize) -> Selected {
     struct Hunk<'a> {
         order: usize,
@@ -317,10 +360,10 @@ pub fn select(files: &[RiskFile], budget: usize) -> Selected {
     // Stable: adjacent first (by their kind), then diff order.
     ranked.sort_by_key(|h| (h.adjacency.is_none(), h.adjacency, h.order));
     let mut used = 0usize;
-    let mut chosen: Vec<&Hunk<'_>> = Vec::new();
+    let mut chosen: Vec<(&Hunk<'_>, String)> = Vec::new();
     let mut left_out = 0usize;
     let mut adjacent_left_out = 0usize;
-    for h in ranked {
+    for h in &ranked {
         let chars = h.text.chars().count();
         if used + chars > budget {
             left_out += 1;
@@ -328,20 +371,34 @@ pub fn select(files: &[RiskFile], budget: usize) -> Selected {
             continue;
         }
         used += chars;
-        chosen.push(h);
+        chosen.push((h, h.text.to_owned()));
     }
-    chosen.sort_by_key(|h| h.order);
-    let adjacent_sent = chosen.iter().filter(|h| h.adjacency.is_some()).count();
+    let mut cut = false;
+    if chosen.is_empty() {
+        let room = budget.saturating_sub(CUT_MARK.chars().count() + 1);
+        if let Some(h) = ranked.first() {
+            if let Some(head) = cut_at_line(h.text, room) {
+                // Still left out in part: counted, and the hunk is sent.
+                cut = true;
+                // Sent in part: no longer left out, but a cut rule-adjacent
+                // hunk stays counted in `adjacent_left_out` (not fully read).
+                left_out = left_out.saturating_sub(1);
+                chosen.push((h, format!("{head}{CUT_MARK}\n")));
+            }
+        }
+    }
+    chosen.sort_by_key(|(h, _)| h.order);
+    let adjacent_sent = chosen.iter().filter(|(h, _)| h.adjacency.is_some()).count();
     Selected {
         parts: chosen
             .iter()
-            .map(|h| {
+            .map(|(h, text)| {
                 let class = if h.confidential {
                     InputClass::Confidential
                 } else {
                     InputClass::Internal
                 };
-                InputPart::new(DIFF_LABEL, class, h.text).with_path(h.path)
+                InputPart::new(DIFF_LABEL, class, text.as_str()).with_path(h.path)
             })
             .collect(),
         hunks_total: total,
@@ -349,17 +406,18 @@ pub fn select(files: &[RiskFile], budget: usize) -> Selected {
         left_out,
         adjacent_left_out,
         adjacent_sent,
+        cut,
     }
 }
 
 /// The prepared input of `selected` (`FG-LLM-0005` when it cannot be sent:
-/// nothing chosen is `reason=empty`). Redaction may lengthen nothing but a
-/// marker; the bound is the budget plus room for the markers.
+/// nothing chosen is `reason=empty`). The bound is the budget plus a little
+/// room for redaction markers.
 pub fn risk_input(selected: &Selected, budget: usize) -> Result<PreparedInput, ForgeError> {
     prepare(
         selected.parts.clone(), // clone: the selection is kept for the record
         &InputLimits {
-            max_chars: budget.saturating_add(4_096),
+            max_chars: budget.saturating_add(REDACTION_SLACK_CHARS),
             ..InputLimits::default()
         },
     )
@@ -508,17 +566,46 @@ fn evidence_item(item: &Value) -> Option<Evidence> {
     Some(Evidence { path, line, quote })
 }
 
-/// The quote is in a part of its path (module docs).
+/// The marker [`super::prepare`] leaves where it redacted a secret.
+const REDACTION_MARKER: &str = "[REDACTED:";
+
+/// The quote without redaction markers (`[REDACTED:<kind>]`).
+fn without_markers(quote: &str) -> String {
+    let mut out = String::new();
+    let mut rest = quote;
+    while let Some(at) = rest.find(REDACTION_MARKER) {
+        out.push_str(rest.get(..at).unwrap_or(""));
+        let after = rest.get(at..).unwrap_or("");
+        rest = match after.find(']') {
+            Some(end) => after.get(end + 1..).unwrap_or(""),
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The quote is in a **changed** line (added or removed, without its `+` /
+/// `-`) of a part of its path, and is more than a redaction marker (module
+/// docs): context lines and hunk headers are no evidence of a change.
 fn found_in_input(e: &Evidence, input: &PreparedInput) -> bool {
-    let quote = squash(&e.quote);
-    if quote.chars().count() < MIN_QUOTE_CHARS {
+    let raw = e.quote.trim();
+    let raw = raw
+        .strip_prefix('+')
+        .or_else(|| raw.strip_prefix('-'))
+        .unwrap_or(raw);
+    let quote = squash(raw);
+    if quote.chars().count() < MIN_QUOTE_CHARS
+        || squash(&without_markers(raw)).chars().count() < MIN_QUOTE_CHARS
+    {
         return false;
     }
     input
         .parts()
         .iter()
         .filter(|p| p.label == DIFF_LABEL && p.path.as_deref() == Some(e.path.as_str()))
-        .any(|p| squash(&p.text).contains(&quote))
+        .flat_map(|p| changed_lines(&p.text))
+        .any(|line| squash(line).contains(&quote))
 }
 
 /// One line without control characters, at most `max` characters.
@@ -629,11 +716,14 @@ impl RiskOutcome {
     }
 
     /// The layer a record of this outcome would give `combine` (stage 4):
-    /// `assessed` its level; `unavailable` `AiRisk::Unavailable` (the
-    /// ADR-0017 Amendment 2026-12-02: proceed with a warning, never a
-    /// stop); `refused` / `empty` nothing (the rules alone).
-    pub fn ai_risk(self, assessed: Option<AiRisk>) -> Option<AiRisk> {
+    /// `assessed` its level — except that an `ok` when a rule-adjacent hunk
+    /// was not read (`adjacent_unread`: left out or cut) is a warning, never
+    /// a complete `ok`; `unavailable` `AiRisk::Unavailable` (the ADR-0017
+    /// Amendment 2026-12-02: proceed with a warning, never a stop);
+    /// `refused` / `empty` nothing (the rules alone).
+    pub fn ai_risk(self, assessed: Option<AiRisk>, adjacent_unread: bool) -> Option<AiRisk> {
         match self {
+            Self::Assessed if adjacent_unread && assessed == Some(AiRisk::Ok) => Some(AiRisk::Warn),
             Self::Assessed => assessed,
             Self::Unavailable => Some(AiRisk::Unavailable),
             Self::Refused | Self::Empty => None,

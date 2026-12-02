@@ -48,8 +48,12 @@ fn only_readable_source_files_are_given() {
 
 #[test]
 fn every_outcome_but_assessed_says_why_there_is_no_level() {
-    assert_eq!(outcome_note(RiskOutcome::Assessed), None);
-    assert_eq!(outcome_note(RiskOutcome::Unavailable), Some("AI 未評価"));
-    assert!(outcome_note(RiskOutcome::Refused).is_some());
-    assert!(outcome_note(RiskOutcome::Empty).is_some());
+    assert_eq!(outcome_note(RiskOutcome::Assessed, false), None);
+    assert_eq!(outcome_note(RiskOutcome::Assessed, true), Some(PARTIAL_JA));
+    assert_eq!(
+        outcome_note(RiskOutcome::Unavailable, true),
+        Some("AI 未評価")
+    );
+    assert!(outcome_note(RiskOutcome::Refused, false).is_some());
+    assert!(outcome_note(RiskOutcome::Empty, false).is_some());
 }

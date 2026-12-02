@@ -592,6 +592,8 @@ async fn submit_with_checks_the_answer_with_the_callers_check() {
         .expect("checked")
         .expect("not paused");
     assert_eq!(done.attempts, 2);
+    // The kept attempt's prompt tokens, not the sum of both.
+    assert_eq!(done.input_tokens, 50);
     assert_eq!(done.value.level, AiLevel::Warn);
     assert_eq!(done.value.evidence.len(), 1);
     assert_eq!(records.states(), vec![("succeeded", None)]);

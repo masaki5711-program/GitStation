@@ -6,15 +6,18 @@
 //!   merge requests of live projects whose auto-merge **acts** (`conditional`,
 //!   or `full` — a project without a row is `full` — while the instance
 //!   allows full auto-merge), whose head's version the version job has
-//!   recorded, and whose head has no record for the prompt version yet: one
-//!   record per head, whatever its outcome (an `unavailable` head is not
-//!   asked again; the next push is). [`record`] inserts it (a second one
-//!   for the same head is ignored: `false`).
+//!   recorded, and whose head has no final record for the prompt version:
+//!   `assessed`, `refused` and `empty` are final; an `unavailable` head is
+//!   asked again after [`RETRY_AFTER_SECS`] × 2^(attempt − 1), at most
+//!   [`MAX_ATTEMPTS`] times (the PC with Ollama wakes up). [`record`]
+//!   inserts the next attempt's row (a racing second writer is ignored:
+//!   `false`).
 //! - **The reader** (`GET …/ai-risk`, forge-review): [`latest`] — the
-//!   newest record of a merge request (the route decides who reads its
-//!   detail).
-//! - **`forge doctor`** (`llm.merge_risk`): [`health`] — the outcomes over
-//!   a window (the AI layer's response rate, plan 22 §6).
+//!   newest record for the merge request's current head, else its newest
+//!   record (the route decides who reads its detail).
+//! - **`forge doctor`** (`llm.merge_risk`): [`health`] — each head's
+//!   outcome over a window (any attempt answered → `assessed`), the AI
+//!   layer's response rate (plan 22 §6).
 //!
 //! Auto-merge does not read these records in stage 1 (shadow). The input
 //! is never stored: only the evidence that was found in it.
@@ -29,6 +32,10 @@ use crate::{query_error, read_query_error, Db};
 
 /// The most merge requests one worker pass looks at.
 pub const MAX_RISK_CANDIDATES: i64 = 20;
+/// The most attempts one head gets (the table's CHECK).
+pub const MAX_ATTEMPTS: i16 = 3;
+/// The wait after a first `unavailable` attempt; doubled after each.
+pub const RETRY_AFTER_SECS: i64 = 30 * 60;
 
 /// A merge request whose head waits for its assessment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,11 +72,16 @@ pub async fn risk_candidates(
                    AND NOT EXISTS ( \
                      SELECT 1 FROM forge.llm_merge_risk r \
                      WHERE r.merge_request_id = m.id AND r.head_sha = m.head_sha \
-                       AND r.prompt_version = $2) \
+                       AND r.prompt_version = $2 \
+                       AND (r.outcome <> 'unavailable' OR r.attempt >= $3 \
+                            OR r.created_at > now() - make_interval( \
+                                 secs => $4 * power(2, r.attempt - 1)))) \
                  ORDER BY m.updated_at, m.id LIMIT $1",
             )
             .bind(limit.clamp(1, MAX_RISK_CANDIDATES))
             .bind(prompt_version)
+            .bind(MAX_ATTEMPTS)
+            .bind(RETRY_AFTER_SECS as f64)
             .fetch_all(db.pool().executor())
             .await
             .map_err(|e| read_query_error(QUERY, e))
@@ -103,6 +115,11 @@ pub struct NewRiskRecord {
     pub input_class: InputClass,
     pub hunks_sent: i32,
     pub hunks_left_out: i32,
+    /// Rule-adjacent hunks left out or cut (an `ok` then is a warning).
+    pub adjacent_left_out: i32,
+    pub hunk_cut: bool,
+    /// The model read less than the whole change.
+    pub partial: bool,
     pub error_code: Option<String>,
     pub cause_code: Option<String>,
     pub llm_request_id: Option<i64>,
@@ -110,8 +127,8 @@ pub struct NewRiskRecord {
     pub request_id: String,
 }
 
-/// Insert `r`; `false` when the head already has a record for the prompt
-/// version (nothing written).
+/// Insert `r` as the head's next attempt; `false` when another writer took
+/// that attempt (nothing written).
 pub async fn record(db: &Db, r: &NewRiskRecord) -> Result<bool, ForgeError> {
     const QUERY: &str = "llm.merge_risk_record";
     let written = db
@@ -120,10 +137,14 @@ pub async fn record(db: &Db, r: &NewRiskRecord) -> Result<bool, ForgeError> {
                 "INSERT INTO forge.llm_merge_risk (merge_request_id, project_id, head_sha, \
                    prompt_version, outcome, level, class, evidence, dropped_evidence, downgraded, \
                    input_class, hunks_sent, hunks_left_out, error_code, cause_code, \
-                   llm_request_id, model, request_id) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-                   $16, $17, $18) \
-                 ON CONFLICT ON CONSTRAINT llm_merge_risk_one_per_head DO NOTHING",
+                   llm_request_id, model, request_id, adjacent_left_out, hunk_cut, partial, \
+                   attempt) \
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+                   $16, $17, $18, $19, $20, $21, coalesce(max(attempt), 0) + 1 \
+                 FROM forge.llm_merge_risk \
+                 WHERE merge_request_id = $1 AND head_sha = $3 AND prompt_version = $4 \
+                 HAVING coalesce(max(attempt), 0) < $22 \
+                 ON CONFLICT ON CONSTRAINT llm_merge_risk_one_per_attempt DO NOTHING",
             )
             .bind(r.mr.get())
             .bind(r.project.get())
@@ -143,6 +164,10 @@ pub async fn record(db: &Db, r: &NewRiskRecord) -> Result<bool, ForgeError> {
             .bind(r.llm_request_id)
             .bind(&r.model)
             .bind(&r.request_id)
+            .bind(r.adjacent_left_out)
+            .bind(r.hunk_cut)
+            .bind(r.partial)
+            .bind(MAX_ATTEMPTS)
             .execute(db.write_pool())
             .await
             .map_err(|e| query_error(QUERY, e))
@@ -157,6 +182,7 @@ pub struct StoredRisk {
     pub id: i64,
     pub head_sha: String,
     pub prompt_version: i32,
+    pub attempt: i16,
     pub outcome: RiskOutcome,
     pub level: Option<AiLevel>,
     pub class: Option<AiClass>,
@@ -166,6 +192,9 @@ pub struct StoredRisk {
     pub input_class: InputClass,
     pub hunks_sent: i32,
     pub hunks_left_out: i32,
+    pub adjacent_left_out: i32,
+    pub hunk_cut: bool,
+    pub partial: bool,
     pub error_code: Option<String>,
     pub cause_code: Option<String>,
     pub model: Option<String>,
@@ -173,88 +202,79 @@ pub struct StoredRisk {
     pub created_at: String,
 }
 
-type StoredRow = (
-    i64,
-    String,
-    i32,
-    String,
-    Option<String>,
-    Option<String>,
-    serde_json::Value,
-    i32,
-    bool,
-    String,
-    i32,
-    i32,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    String,
-);
-
-/// The newest record of merge request `mr` (`None`: none yet).
-pub async fn latest(db: &Db, mr: MergeRequestId) -> Result<Option<StoredRisk>, ForgeError> {
-    const QUERY: &str = "llm.merge_risk_latest";
-    let row: Option<StoredRow> = db
-        .within(QUERY, async {
-            sqlx::query_as(
-                "SELECT id, head_sha, prompt_version, outcome, level, class, evidence, \
-                   dropped_evidence, downgraded, input_class, hunks_sent, hunks_left_out, \
-                   error_code, cause_code, model, \
-                   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
-                 FROM forge.llm_merge_risk WHERE merge_request_id = $1 \
-                 ORDER BY id DESC LIMIT 1",
-            )
-            .bind(mr.get())
-            .fetch_optional(db.pool().executor())
-            .await
-            .map_err(|e| read_query_error(QUERY, e))
-        })
-        .await?;
-    let Some((
-        id,
-        head_sha,
-        prompt_version,
-        outcome,
-        level,
-        class,
-        evidence,
-        dropped_evidence,
-        downgraded,
-        input_class,
-        hunks_sent,
-        hunks_left_out,
-        error_code,
-        cause_code,
-        model,
-        created_at,
-    )) = row
-    else {
-        return Ok(None);
+fn stored_of(row: &sqlx::postgres::PgRow) -> Result<StoredRisk, sqlx::Error> {
+    use sqlx::Row as _;
+    let parse = |column: &'static str| {
+        move |_: ()| sqlx::Error::ColumnDecode {
+            index: column.to_owned(),
+            source: "llm_stored_value_invalid".into(),
+        }
     };
-    Ok(Some(StoredRisk {
-        id,
-        head_sha,
-        prompt_version,
-        outcome: RiskOutcome::parse(&outcome).ok_or_else(|| stored_invalid("outcome"))?,
+    let outcome: String = row.try_get("outcome")?;
+    let level: Option<String> = row.try_get("level")?;
+    let class: Option<String> = row.try_get("class")?;
+    let input_class: String = row.try_get("input_class")?;
+    Ok(StoredRisk {
+        id: row.try_get("id")?,
+        head_sha: row.try_get("head_sha")?,
+        prompt_version: row.try_get("prompt_version")?,
+        attempt: row.try_get("attempt")?,
+        outcome: RiskOutcome::parse(&outcome)
+            .ok_or(())
+            .map_err(parse("outcome"))?,
         level: level
-            .map(|l| AiLevel::parse(&l).ok_or_else(|| stored_invalid("level")))
+            .map(|l| AiLevel::parse(&l).ok_or(()).map_err(parse("level")))
             .transpose()?,
         class: class
-            .map(|c| AiClass::parse(&c).ok_or_else(|| stored_invalid("class")))
+            .map(|c| AiClass::parse(&c).ok_or(()).map_err(parse("class")))
             .transpose()?,
-        evidence,
-        dropped_evidence,
-        downgraded,
+        evidence: row.try_get("evidence")?,
+        dropped_evidence: row.try_get("dropped_evidence")?,
+        downgraded: row.try_get("downgraded")?,
         input_class: InputClass::parse(&input_class)
-            .ok_or_else(|| stored_invalid("input_class"))?,
-        hunks_sent,
-        hunks_left_out,
-        error_code,
-        cause_code,
-        model,
-        created_at,
-    }))
+            .ok_or(())
+            .map_err(parse("input_class"))?,
+        hunks_sent: row.try_get("hunks_sent")?,
+        hunks_left_out: row.try_get("hunks_left_out")?,
+        adjacent_left_out: row.try_get("adjacent_left_out")?,
+        hunk_cut: row.try_get("hunk_cut")?,
+        partial: row.try_get("partial")?,
+        error_code: row.try_get("error_code")?,
+        cause_code: row.try_get("cause_code")?,
+        model: row.try_get("model")?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+/// The newest record of merge request `mr` for `head` (its current head),
+/// else its newest record of any head (`None`: none yet).
+pub async fn latest(
+    db: &Db,
+    mr: MergeRequestId,
+    head: Option<&str>,
+) -> Result<Option<StoredRisk>, ForgeError> {
+    const QUERY: &str = "llm.merge_risk_latest";
+    db.within(QUERY, async {
+        let row = sqlx::query(
+            "SELECT id, head_sha, prompt_version, attempt, outcome, level, class, evidence, \
+               dropped_evidence, downgraded, input_class, hunks_sent, hunks_left_out, \
+               adjacent_left_out, hunk_cut, partial, error_code, cause_code, model, \
+               to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+                 AS created_at \
+             FROM forge.llm_merge_risk WHERE merge_request_id = $1 \
+             ORDER BY (head_sha = $2) IS TRUE DESC, id DESC LIMIT 1",
+        )
+        .bind(mr.get())
+        .bind(head)
+        .fetch_optional(db.pool().executor())
+        .await
+        .map_err(|e| read_query_error(QUERY, e))?;
+        row.as_ref()
+            .map(stored_of)
+            .transpose()
+            .map_err(|e| read_query_error(QUERY, e))
+    })
+    .await
 }
 
 /// The records of a window, by outcome (`forge doctor`, plan 22 §6).
@@ -275,14 +295,23 @@ impl RiskHealth {
     }
 }
 
-/// [`RiskHealth`] of the records written in the last `window_secs`.
+/// [`RiskHealth`] of the heads whose last record was written in the last
+/// `window_secs`: a head counts once — `assessed` when any attempt
+/// answered, else its final outcome, else `unavailable`.
 pub async fn health(db: &Db, window_secs: i64) -> Result<RiskHealth, ForgeError> {
     const QUERY: &str = "llm.merge_risk_health";
     let rows: Vec<(String, i64)> = db
         .within(QUERY, async {
             sqlx::query_as(
-                "SELECT outcome, count(*) FROM forge.llm_merge_risk \
-                 WHERE created_at > now() - make_interval(secs => $1) GROUP BY outcome",
+                "SELECT o, count(*) FROM ( \
+                   SELECT CASE WHEN bool_or(outcome = 'assessed') THEN 'assessed' \
+                               WHEN bool_or(outcome = 'refused') THEN 'refused' \
+                               WHEN bool_or(outcome = 'empty') THEN 'empty' \
+                               ELSE 'unavailable' END AS o \
+                   FROM forge.llm_merge_risk \
+                   GROUP BY merge_request_id, head_sha, prompt_version \
+                   HAVING max(created_at) > now() - make_interval(secs => $1)) h \
+                 GROUP BY o",
             )
             .bind(window_secs.max(1) as f64)
             .fetch_all(db.pool().executor())

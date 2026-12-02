@@ -33,6 +33,8 @@ pub const RISK_LABEL: &str = "AI の危険の判定（影の記録） / AI risk 
 pub const NOT_ASSESSED_JA: &str = "AI 未評価";
 /// What a reader sees for a confidential record read by an agent.
 pub const WITHHELD_JA: &str = crate::ai_review::WITHHELD_JA;
+/// What a reader sees for an answer on part of the change.
+pub const PARTIAL_JA: &str = "差分の一部だけを AI に渡した判定です（全体の判定ではありません）";
 
 /// The files given to the model and how many were left out by kind.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -97,9 +99,11 @@ pub struct AiRiskView {
     pub risk: RiskState,
 }
 
-/// The note a record's outcome shows instead of a level (`None`: assessed).
-pub fn outcome_note(outcome: RiskOutcome) -> Option<&'static str> {
+/// The note a record shows beside or instead of a level (`None`: a
+/// complete assessment). `partial`: the model read part of the change.
+pub fn outcome_note(outcome: RiskOutcome, partial: bool) -> Option<&'static str> {
     match outcome {
+        RiskOutcome::Assessed if partial => Some(PARTIAL_JA),
         RiskOutcome::Assessed => None,
         RiskOutcome::Unavailable => Some(NOT_ASSESSED_JA),
         RiskOutcome::Refused => Some("AI に渡せない入力のため判定していません"),
@@ -132,7 +136,9 @@ impl crate::Review {
                 ForgeError::new(ErrorCode::Internal)
                     .with_context("reason", "decided_merge_request_missing")
             })?;
-        let Some(record) = forge_db::llm::merge_risk::latest(&self.db, mr.id).await? else {
+        let Some(record) =
+            forge_db::llm::merge_risk::latest(&self.db, mr.id, mr.head_sha.as_deref()).await?
+        else {
             return Ok(AiRiskView {
                 iid,
                 head_sha: mr.head_sha,

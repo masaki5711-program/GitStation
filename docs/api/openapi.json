@@ -1020,6 +1020,22 @@
         "additionalProperties": false,
         "description": "The newest record.",
         "properties": {
+          "adjacent_left_out": {
+            "description": "Rule-adjacent hunks (migrations, personal data, output, auth) the\nmodel did not read whole: an `ok` with any is a warning.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "attempt": {
+            "description": "The attempt for that head (an `unavailable` head is asked again, at\nmost 3 times).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cause_code": {
             "description": "The gateway's code behind `FG-LLM-0009`.",
             "type": [
@@ -1072,6 +1088,13 @@
           "head_sha": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "hunk_cut": {
+            "description": "A hunk was sent cut to the budget (marked for the model).",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -1129,6 +1152,13 @@
               "null"
             ]
           },
+          "partial": {
+            "description": "The model read only part of the change (hunks left out or cut for\nthe context budget): an `ok` is then not an `ok` of the whole change.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "prompt_version": {
             "format": "int32",
             "type": [
@@ -1157,6 +1187,10 @@
           "note",
           "stale",
           "head_sha",
+          "attempt",
+          "partial",
+          "adjacent_left_out",
+          "hunk_cut",
           "level",
           "class",
           "evidence",

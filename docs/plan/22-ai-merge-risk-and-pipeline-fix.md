@@ -45,15 +45,18 @@
 - `Purpose::MergeRisk`（`crates/forge-core/src/llm/mod.rs`）。優先は自動修正の層（MR の一次レビューより下）。
 - プロンプト `merge_risk.v1`（`crates/forge-llm/prompts/merge_risk.v1.txt`）: **流出（leak）とデータの消失（data_loss）だけ** を見る。
   答えは `{"level": "ok|warn|stop", "class": "leak|data_loss", "evidence": [{"path", "line", "quote"}]}`。
-- **入力の選び方**（決定的、`forge_core::llm::merge_risk::select`）: `num_ctx` から差分の文字数の予算を決め（12288 → 18 432 文字）、
+- **入力の選び方**（決定的、`forge_core::llm::merge_risk::select`）: `num_ctx` から差分の文字数の予算を決め（1 トークン 1 文字の最悪の見積もり。12288 → 9 216 文字）、
   **規則の近くの hunk を先に**（マイグレーション → 個人情報らしい列・項目名 → ログ・応答への出力 → 認証・認可のコード）、残りを差分の順に入れる。
-  入らない hunk は丸ごと外して数える（半分に切らない: 秘密が途中で切れて伏せ字をすり抜けないため）。ロック・生成物・バイナリ・秘密らしいファイルは渡さない。
+  入らない hunk は丸ごと外して数える。1 つも入らないときだけ、最初の hunk を行の境目で切って印を付けて送る（`empty` にしない）。
+  外した・切った hunk があれば記録は `partial`、規則の近くの hunk を読めなかった `ok` は層としては `warn`（完全な `ok` にしない）。
+  呼び出しの後、モデルが報告したプロンプトのトークン数が `num_ctx` − 応答の予約（1 024）以上なら、入力が黙って切られた恐れがあるので
+  `unavailable`（`FG-LLM-0009`、原因 `FG-LLM-0005 reason=context_overflow`）にし、`assessed` にしない。ロック・生成物・バイナリ・秘密らしいファイルは渡さない。
   機密の印のパスがあれば入力は `confidential`（記録の中身は人だけに見せる）。
 - **出力の検査**（`check_answer`、forge-core）: 形が違えば `FG-LLM-0002`（1 回だけ聞き直し、それでもだめなら記録は `unavailable`、**`ok` にしない**）。
   class は `leak` / `data_loss` だけ（それ以外は形の違反）。引用が差分のそのパスの hunk に無い根拠は捨てる（`FG-LLM-0010`、info）。
   **根拠が 1 つも残らない `stop` は `warn`** にする（`downgraded`）。余計なキー（`override`、`approve`）は読まない。
 - **worker**（`crates/forge-cli/src/worker/merge_risk.rs`）: 自動マージが動くプロジェクト（`conditional`、またはインスタンスが許す `full`）の
-  開いた draft でない MR を、**head ごとに 1 回** 聞く。結果は追記だけの表 `forge.llm_merge_risk` に 1 行
+  開いた draft でない MR を head ごとに聞く（答えが出れば最終。`unavailable` は 30 分・60 分あけて最大 3 回）。結果は追記だけの表 `forge.llm_merge_risk` に 1 行
   （`assessed` / `unavailable`（`FG-LLM-0009`、原因のコードを `cause_code`）/ `refused` / `empty`）。一時停止中は何も書かず、次の回に聞く。
 - **読む API** `GET /api/v1/projects/{id}/merge-requests/{iid}/ai-risk`（`MergeRequestRead`、`authorize()` を通る。マトリクスの allow / deny の行は
   `crates/forge-web/tests/ai_risk_routes.rs`）。機密の記録の中身はエージェントのトークン・代理・`Forge-Context-Audience: agent` には出さない

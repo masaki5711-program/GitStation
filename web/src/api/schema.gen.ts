@@ -4680,6 +4680,18 @@ export interface components {
         };
         /** @description The newest record. */
         AiRiskRecordBody: {
+            /**
+             * Format: int64
+             * @description Rule-adjacent hunks (migrations, personal data, output, auth) the
+             *     model did not read whole: an `ok` with any is a warning.
+             */
+            adjacent_left_out: number | null;
+            /**
+             * Format: int64
+             * @description The attempt for that head (an `unavailable` head is asked again, at
+             *     most 3 times).
+             */
+            attempt: number | null;
             /** @description The gateway's code behind `FG-LLM-0009`. */
             cause_code: string | null;
             /** @description `leak` or `data_loss` (`warn` and `stop` only). */
@@ -4697,6 +4709,8 @@ export interface components {
             error_code: string | null;
             evidence: components["schemas"]["AiRiskEvidenceBody"][];
             head_sha: string | null;
+            /** @description A hunk was sent cut to the budget (marked for the model). */
+            hunk_cut: boolean | null;
             /** Format: int64 */
             hunks_left_out: number | null;
             /**
@@ -4722,6 +4736,11 @@ export interface components {
              *     `refused` or `empty` (`null` for `none`).
              */
             outcome: string | null;
+            /**
+             * @description The model read only part of the change (hunks left out or cut for
+             *     the context budget): an `ok` is then not an `ok` of the whole change.
+             */
+            partial: boolean | null;
             /** Format: int32 */
             prompt_version: number | null;
             /** @description Always true in stage 1: auto-merge does not read the record. */

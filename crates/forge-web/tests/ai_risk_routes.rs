@@ -13,6 +13,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use forge_auth::{AccountKind, Credential, Principal, Role, Scope};
+use forge_core::act_as::ActAsKeys;
 use forge_core::{ProjectId, RequestId, UserId};
 use forge_db::change::{Actor, ChangeContext};
 use forge_db::projects::{self, NewProject};
@@ -22,6 +23,9 @@ use forge_web::{AppConfig, AppState, Lookups};
 use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
+
+/// The act-as keys of the synthetic kanflow integration.
+const KEYS: &str = "1:BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY= active";
 
 /// The route never looks a branch up.
 struct NoBranches;
@@ -57,6 +61,7 @@ fn read_token(user: UserId) -> Principal {
 
 struct World {
     t: FreshDb,
+    owner: UserId,
     developer: UserId,
     outsider: UserId,
     guest: UserId,
@@ -123,6 +128,7 @@ impl World {
             .expect("mr");
         Self {
             t,
+            owner: owner.user_id,
             developer: developer.user_id,
             outsider: outsider.user_id,
             guest: guest.user_id,
@@ -156,15 +162,28 @@ impl World {
     }
 
     async fn get(&self, who: Principal, header: Option<(&str, &str)>) -> (StatusCode, Value) {
+        let headers: Vec<(&str, &str)> = header.into_iter().collect();
+        self.send(Some(who), &headers).await
+    }
+
+    /// `who`: a person injected as the request's principal; `None`: the
+    /// request authenticates itself (a real bearer token in `headers`).
+    async fn send(&self, who: Option<Principal>, headers: &[(&str, &str)]) -> (StatusCode, Value) {
         let mut builder = Request::builder().method("GET").uri(format!(
             "/api/v1/projects/{}/merge-requests/1/ai-risk",
             self.web.get()
         ));
-        if let Some((k, v)) = header {
-            builder = builder.header(k, v);
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
         }
         let mut req = builder.body(Body::empty()).expect("request");
-        req.extensions_mut().insert(who);
+        if let Some(who) = who {
+            req.extensions_mut().insert(who);
+        }
+        self.call(req).await
+    }
+
+    async fn call(&self, req: Request<Body>) -> (StatusCode, Value) {
         let state = AppState::new(
             "test",
             Vec::new(),
@@ -177,6 +196,12 @@ impl World {
         .with_review(forge_review::Review::new(
             self.t.db.clone(),
             Arc::new(NoBranches),
+        ))
+        // The integration binding of the act-as case.
+        .with_hosting(forge_hosting::Hosting::new(self.t.db.clone()))
+        .with_act_as(forge_integ::ActAs::new(
+            self.t.db.clone(),
+            Some(ActAsKeys::parse(KEYS).expect("keys")),
         ));
         let res = forge_web::app(state, AppConfig::default())
             .expect("router")
@@ -287,5 +312,94 @@ async fn a_guest_an_outsider_and_anonymous_are_refused() {
     assert!(!outsider.to_string().contains("leak"));
     let (status, _) = w.get(Principal::anonymous(), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    w.t.drop_now().await;
+}
+
+/// Review MEDIUM (authz): a confidential record read through act-as (a
+/// service account acting for the developer) gives the outcome and the time
+/// only — acting for a person is a tool, not the person.
+#[tokio::test]
+async fn a_confidential_record_read_through_act_as_is_withheld() {
+    let w = World::new().await;
+    w.assessed('a', "confidential").await;
+    let sa = forge_db::service_accounts::create(
+        &w.t.db,
+        &ctx("req-sa"),
+        &forge_db::service_accounts::NewServiceAccount {
+            username: "kanflow-sync".to_owned(),
+            display_name: "kanflow".to_owned(),
+            owner: w.developer,
+            purpose: "synthetic act-as caller".to_owned(),
+        },
+        w.developer,
+    )
+    .await
+    .expect("sa")
+    .user_id;
+    let integration = forge_db::integrations::create(
+        &w.t.db,
+        &ctx("req-int"),
+        &forge_db::integrations::NewIntegration {
+            kind: forge_core::IntegrationKind::Kanflow,
+            service_account: sa,
+            event_types: None,
+        },
+        w.developer,
+    )
+    .await
+    .expect("integration");
+    // The project is bound to the integration (an unbound project is
+    // absent to act-as whoever the person is).
+    let mut bind = Request::builder()
+        .method("PUT")
+        .uri(format!(
+            "/api/v1/projects/{}/integration-bindings/{}",
+            w.web.get(),
+            integration.get()
+        ))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({"external_project_id": "KF-1"}).to_string(),
+        ))
+        .expect("bind");
+    bind.extensions_mut().insert(session(w.owner));
+    let (status, bound) = w.call(bind).await;
+    assert!(status.is_success(), "{status} {bound}");
+    let kanflow = forge_db::tokens::issue_for_service_account(
+        &w.t.db,
+        &ctx("req-token"),
+        &forge_db::tokens::NewToken {
+            user: sa,
+            name: "kanflow".to_owned(),
+            scopes: vec![Scope::ReadApi, Scope::ActAs],
+            expires_in: None,
+            is_agent: false,
+        },
+        w.developer,
+    )
+    .await
+    .expect("token")
+    .token
+    .reveal();
+    let auth = format!("Bearer {kanflow}");
+    let act_as = format!("user:{}", w.developer.get());
+    let (status, body) = w
+        .send(
+            None,
+            &[
+                ("authorization", auth.as_str()),
+                ("forge-act-as", act_as.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r = &body["record"];
+    assert_eq!(r["state"], "withheld", "{body}");
+    assert_eq!(r["outcome"], "assessed");
+    assert!(r["created_at"].is_string());
+    assert_eq!(r["level"], Value::Null);
+    assert_eq!(r["class"], Value::Null);
+    assert_eq!(r["evidence"], serde_json::json!([]));
+    assert!(!body.to_string().contains("u.email"), "{body}");
     w.t.drop_now().await;
 }

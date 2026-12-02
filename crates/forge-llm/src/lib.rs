@@ -119,6 +119,9 @@ pub struct Checked<T> {
     pub llm_request_id: i64,
     pub value: T,
     pub attempts: u8,
+    /// The prompt tokens the model reported for the kept answer (0: not
+    /// reported): the caller compares them with `num_ctx` (plan 22).
+    pub input_tokens: u32,
 }
 
 /// What [`Gateway::submit`] did.
@@ -648,6 +651,7 @@ impl Gateway {
             llm_request_id: id,
             value: checked.value,
             attempts: checked.attempts,
+            input_tokens: checked.last_input_tokens,
         })
     }
 

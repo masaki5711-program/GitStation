@@ -103,6 +103,9 @@ fn unavailable(c: &RiskCandidate) -> NewRiskRecord {
         input_class: InputClass::Internal,
         hunks_sent: 2,
         hunks_left_out: 0,
+        adjacent_left_out: 0,
+        hunk_cut: false,
+        partial: false,
         error_code: Some("FG-LLM-0009".to_owned()),
         cause_code: Some("FG-LLM-0001".to_owned()),
         llm_request_id: None,
@@ -138,25 +141,49 @@ async fn only_heads_of_projects_whose_auto_merge_acts_are_candidates() {
     w.t.drop_now().await;
 }
 
-/// One record per head and prompt version, whatever its outcome: an
-/// unavailable head is not asked again (the next head is); a second write
-/// is ignored. An unavailable record has no level.
+/// Ages every record of the test database by `secs`.
+async fn age(w: &World, secs: i64) {
+    w.t.exec_superuser(&format!(
+        "UPDATE forge.llm_merge_risk SET created_at = created_at - interval '{secs} seconds'"
+    ))
+    .await;
+}
+
+/// Review MEDIUM 3: an unavailable head is asked again after a growing
+/// wait, at most 3 attempts; an answer is final. An unavailable record has
+/// no level.
 #[tokio::test]
-async fn one_record_per_head_and_unavailable_has_no_level() {
+async fn an_unavailable_head_is_retried_with_backoff_at_most_three_times() {
     let w = world().await;
     let p = project(&w, "full", None, &[('4', false, "open")]).await;
     let found = risk_candidates(&w.t.db, 20, 1).await.expect("candidates");
     assert_eq!(found.len(), 1);
-    assert!(record(&w.t.db, &unavailable(&found[0]))
-        .await
-        .expect("written"));
-    assert!(!record(&w.t.db, &unavailable(&found[0]))
-        .await
-        .expect("ignored"));
+    for attempt in 1..=3 {
+        assert!(
+            record(&w.t.db, &unavailable(&found[0]))
+                .await
+                .expect("written"),
+            "attempt {attempt}"
+        );
+        // Not before the wait: 30 min, then 60 min.
+        assert!(risk_candidates(&w.t.db, 20, 1)
+            .await
+            .expect("candidates")
+            .is_empty());
+        age(&w, RETRY_AFTER_SECS * 2_i64.pow(attempt - 1) + 1).await;
+    }
+    // Three attempts: never asked again, and a fourth write is refused.
     assert!(risk_candidates(&w.t.db, 20, 1)
         .await
         .expect("candidates")
         .is_empty());
+    assert!(!record(&w.t.db, &unavailable(&found[0]))
+        .await
+        .expect("capped"));
+    let attempts =
+        w.t.json_rows("SELECT attempt FROM forge.llm_merge_risk ORDER BY attempt")
+            .await;
+    assert_eq!(attempts.len(), 3);
     // A new prompt version asks again.
     assert_eq!(
         risk_candidates(&w.t.db, 20, 2)
@@ -165,10 +192,11 @@ async fn one_record_per_head_and_unavailable_has_no_level() {
             .len(),
         1
     );
-    let stored = latest(&w.t.db, found[0].mr)
+    let stored = latest(&w.t.db, found[0].mr, Some(found[0].head_sha.as_str()))
         .await
         .expect("read")
         .expect("one");
+    assert_eq!(stored.attempt, 3);
     assert_eq!(stored.outcome, RiskOutcome::Unavailable);
     assert_eq!(stored.level, None);
     assert_eq!(stored.error_code.as_deref(), Some("FG-LLM-0009"));
@@ -190,7 +218,8 @@ async fn one_record_per_head_and_unavailable_has_no_level() {
             .await;
         assert!(bad.is_err(), "{outcome} with level {level}");
     }
-    let h = health(&w.t.db, 86_400).await.expect("health");
+    // One head, counted once whatever its attempts.
+    let h = health(&w.t.db, 86_400 * 2).await.expect("health");
     assert_eq!(h.unavailable, 1);
     assert_eq!(h.response_percent(), Some(0));
     w.t.drop_now().await;
@@ -201,6 +230,14 @@ async fn an_assessed_record_keeps_its_level_class_and_evidence() {
     let w = world().await;
     let _p = project(&w, "full", None, &[('4', false, "open")]).await;
     let found = risk_candidates(&w.t.db, 20, 1).await.expect("candidates");
+    assert!(record(&w.t.db, &unavailable(&found[0]))
+        .await
+        .expect("first"));
+    age(&w, RETRY_AFTER_SECS + 1).await;
+    assert_eq!(
+        risk_candidates(&w.t.db, 20, 1).await.expect("retry").len(),
+        1
+    );
     let r = NewRiskRecord {
         outcome: RiskOutcome::Assessed,
         level: Some(AiLevel::Stop),
@@ -212,14 +249,35 @@ async fn an_assessed_record_keeps_its_level_class_and_evidence() {
         ..unavailable(&found[0])
     };
     assert!(record(&w.t.db, &r).await.expect("written"));
-    let stored = latest(&w.t.db, found[0].mr)
+    // An answer is final for the head.
+    age(&w, 86_400).await;
+    assert!(risk_candidates(&w.t.db, 20, 1)
+        .await
+        .expect("final")
+        .is_empty());
+    // A record of an older head written later: the current head's wins.
+    let older = NewRiskRecord {
+        head_sha: "9".repeat(40),
+        ..unavailable(&found[0])
+    };
+    assert!(record(&w.t.db, &older).await.expect("older head"));
+    let stored = latest(&w.t.db, found[0].mr, Some(found[0].head_sha.as_str()))
         .await
         .expect("read")
         .expect("one");
+    assert_eq!(stored.attempt, 2);
     assert_eq!(stored.level, Some(AiLevel::Stop));
     assert_eq!(stored.class, Some(AiClass::Leak));
     assert_eq!(stored.evidence[0]["quote"], "info!(email)");
-    let h = health(&w.t.db, 86_400).await.expect("health");
-    assert_eq!(h.response_percent(), Some(100));
+    let any = latest(&w.t.db, found[0].mr, None)
+        .await
+        .expect("read")
+        .expect("one");
+    assert_eq!(any.head_sha, "9".repeat(40), "without a head: the newest");
+    // The answered head counts as assessed (its unavailable attempt is not
+    // a second head); the older head's lone unavailable record is one more.
+    let h = health(&w.t.db, 86_400 * 3).await.expect("health");
+    assert_eq!((h.assessed, h.unavailable), (1, 1));
+    assert_eq!(h.response_percent(), Some(50));
     w.t.drop_now().await;
 }

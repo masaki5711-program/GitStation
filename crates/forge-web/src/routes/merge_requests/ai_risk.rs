@@ -67,6 +67,21 @@ pub struct AiRiskRecordBody {
     pub stale: bool,
     #[schema(required = true)]
     pub head_sha: Option<String>,
+    /// The attempt for that head (an `unavailable` head is asked again, at
+    /// most 3 times).
+    #[schema(required = true)]
+    pub attempt: Option<i64>,
+    /// The model read only part of the change (hunks left out or cut for
+    /// the context budget): an `ok` is then not an `ok` of the whole change.
+    #[schema(required = true)]
+    pub partial: Option<bool>,
+    /// Rule-adjacent hunks (migrations, personal data, output, auth) the
+    /// model did not read whole: an `ok` with any is a warning.
+    #[schema(required = true)]
+    pub adjacent_left_out: Option<i64>,
+    /// A hunk was sent cut to the budget (marked for the model).
+    #[schema(required = true)]
+    pub hunk_cut: Option<bool>,
     /// `ok`, `warn` or `stop` (`assessed` only).
     #[schema(required = true)]
     pub level: Option<String>,
@@ -125,6 +140,10 @@ fn empty(state: &str, note: Option<&str>) -> AiRiskRecordBody {
         note: note.map(str::to_owned),
         stale: false,
         head_sha: None,
+        attempt: None,
+        partial: None,
+        adjacent_left_out: None,
+        hunk_cut: None,
         level: None,
         class: None,
         evidence: Vec::new(),
@@ -162,6 +181,7 @@ fn meta(r: &StoredRisk, state: &str, note: Option<&str>, stale: bool) -> AiRiskR
         outcome: Some(r.outcome.as_str().to_owned()),
         stale,
         head_sha: Some(r.head_sha.clone()), // clone: the body owns it
+        attempt: Some(i64::from(r.attempt)),
         input_class: Some(r.input_class.as_str().to_owned()),
         prompt_version: Some(r.prompt_version),
         created_at: Some(r.created_at.clone()), // clone: as above
@@ -186,10 +206,13 @@ pub fn ai_risk_body(view: AiRiskView) -> AiRiskBody {
                 downgraded: Some(r.downgraded),
                 hunks_sent: Some(i64::from(r.hunks_sent)),
                 hunks_left_out: Some(i64::from(r.hunks_left_out)),
+                partial: Some(r.partial),
+                adjacent_left_out: Some(i64::from(r.adjacent_left_out)),
+                hunk_cut: Some(r.hunk_cut),
                 error_code: r.error_code.clone(), // clone: the body owns it
                 cause_code: r.cause_code.clone(), // clone: as above
                 model: r.model.clone(),           // clone: as above
-                ..meta(&r, "shown", outcome_note(r.outcome), stale)
+                ..meta(&r, "shown", outcome_note(r.outcome, r.partial), stale)
             }
         }
     };

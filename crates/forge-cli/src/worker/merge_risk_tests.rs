@@ -28,13 +28,20 @@ fn rid(s: &str) -> RequestId {
 struct Scripted {
     answers: Mutex<Vec<Result<String, ErrorCode>>>,
     calls: AtomicUsize,
+    /// The prompt tokens each answer reports.
+    tokens: u32,
 }
 
 impl Scripted {
     fn new(answers: Vec<Result<String, ErrorCode>>) -> Arc<Self> {
+        Self::reporting(answers, 10)
+    }
+
+    fn reporting(answers: Vec<Result<String, ErrorCode>>, tokens: u32) -> Arc<Self> {
         Arc::new(Self {
             answers: Mutex::new(answers.into_iter().rev().collect()),
             calls: AtomicUsize::new(0),
+            tokens,
         })
     }
 }
@@ -43,11 +50,12 @@ impl LlmProvider for Scripted {
     fn chat<'a>(&'a self, _: &'a ChatRequest) -> ChatFuture<'a> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let next = self.answers.lock().expect("lock").pop();
+        let tokens = self.tokens;
         Box::pin(async move {
             match next {
                 Some(Ok(content)) => Ok(ChatReply {
                     content,
-                    input_tokens: 10,
+                    input_tokens: tokens,
                     output_tokens: 5,
                 }),
                 Some(Err(code)) => Err(ForgeError::new(code).with_context("reason", "scripted")),
@@ -345,5 +353,32 @@ async fn a_paused_gateway_writes_nothing() {
     assert_eq!(done, Assessed::Paused);
     assert!(records(&w).await.is_empty());
     assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+    w.t.drop_now().await;
+}
+
+/// Review HIGH: a model that reports as many prompt tokens as the context
+/// minus the answer's reserve may have read a cut input: its `ok` is
+/// recorded `unavailable` (cause `FG-LLM-0005`), never `assessed`.
+#[tokio::test]
+async fn an_overflowing_context_is_unavailable_never_assessed() {
+    let w = world().await;
+    let g = gateway(
+        &w.t.db,
+        Scripted::reporting(vec![Ok(r#"{"level": "ok"}"#.to_owned())], 11_300),
+        Duration::from_secs(5),
+    );
+    let done = one(
+        &w,
+        &g,
+        &OneFile {
+            confidential: false,
+        },
+    )
+    .await;
+    assert_eq!(done, Assessed::Recorded(RiskOutcome::Unavailable));
+    let rows = records(&w).await;
+    assert_eq!(rows[0]["level"], serde_json::Value::Null);
+    assert_eq!(rows[0]["error_code"], "FG-LLM-0009");
+    assert_eq!(rows[0]["cause_code"], "FG-LLM-0005");
     w.t.drop_now().await;
 }

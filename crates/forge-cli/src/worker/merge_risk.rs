@@ -17,10 +17,15 @@
 //! 3. the gateway is asked at the autofix tier (below a merge request
 //!    review) with the `merge_risk` prompt, and the answer checked by
 //!    `merge_risk::check_answer` (retried once when invalid);
-//! 4. the record is written once per head: `assessed` with its level, or
-//!    `unavailable` (`FG-LLM-0009` with the gateway's code as `cause_code`)
-//!    — never `ok` for a failure, never a stop of its own. Paused: nothing
-//!    is written; the head is asked on a later pass.
+//! 4. the record is written: `assessed` with its level (and `partial` when
+//!    a hunk was left out or cut), or `unavailable` (`FG-LLM-0009` with the
+//!    gateway's code as `cause_code`; also when the model reports as many
+//!    prompt tokens as `num_ctx` minus the answer's reserve — the input may
+//!    have been cut silently, cause `FG-LLM-0005`) — never `ok` for a
+//!    failure, never a stop of its own. An `unavailable` head is asked
+//!    again with a growing wait, at most 3 attempts
+//!    (`forge_db::llm::merge_risk`). Paused: nothing is written; the head
+//!    is asked on a later pass.
 //!
 //! Auto-merge does **not** read the record (shadow): `forge_review::merges::
 //! auto` still gives the AI layer `None`. The gateway logs its own failures;
@@ -111,6 +116,9 @@ fn bare(c: &RiskCandidate, outcome: RiskOutcome, request_id: &RequestId) -> NewR
         input_class: InputClass::Internal,
         hunks_sent: 0,
         hunks_left_out: 0,
+        adjacent_left_out: 0,
+        hunk_cut: false,
+        partial: false,
         error_code: None,
         cause_code: None,
         llm_request_id: None,
@@ -215,11 +223,28 @@ pub(crate) async fn assess_one(
         }
     };
     let given = forge_review::ai_risk::risk_files(&loaded.diff, |p| loaded.marks.contains(p));
-    let budget = risk::budget_chars(gateway.config().num_ctx);
+    let num_ctx = gateway.config().num_ctx;
+    let budget = risk::budget_chars(num_ctx);
     let selected = risk::select(&given.files, budget);
+    if selected.hunks_total == 0 {
+        return write(db, c, request_id, &bare(c, RiskOutcome::Empty, request_id)).await;
+    }
     if selected.hunks_sent == 0 {
-        let mut r = bare(c, RiskOutcome::Empty, request_id);
+        // Not even one line of the first hunk fits (a minified line): the
+        // input cannot be sent — `refused`, never `empty`.
+        let e = logged(
+            ForgeError::new(ErrorCode::LlmInputRefused)
+                .with_context("reason", "too_large")
+                .with_context("budget_chars", budget),
+            c,
+            request_id,
+            "select",
+        );
+        let mut r = bare(c, RiskOutcome::Refused, request_id);
+        r.error_code = Some(e.code().id().to_owned());
         r.hunks_left_out = count(selected.left_out);
+        r.adjacent_left_out = count(selected.adjacent_left_out);
+        r.partial = true;
         return write(db, c, request_id, &r).await;
     }
     let input = match risk::risk_input(&selected, budget) {
@@ -257,6 +282,9 @@ pub(crate) async fn assess_one(
         input_class,
         hunks_sent: count(selected.hunks_sent),
         hunks_left_out: count(selected.left_out),
+        adjacent_left_out: count(selected.adjacent_left_out),
+        hunk_cut: selected.cut,
+        partial: selected.partial(),
         model: Some(gateway.config().model.name.clone()), // clone: the record owns it
         ..bare(c, RiskOutcome::Assessed, request_id)
     };
@@ -271,6 +299,28 @@ pub(crate) async fn assess_one(
                 "the LLM gateway is paused; the head is asked on a later pass"
             );
             Ok(Assessed::Paused)
+        }
+        Ok(Some(checked)) if risk::context_overflowed(checked.input_tokens, num_ctx) => {
+            // The provider may have cut the input silently: the answer is
+            // not trusted (never `assessed`, never `ok`).
+            let cause = ForgeError::new(ErrorCode::LlmInputRefused)
+                .with_context("reason", "context_overflow")
+                .with_context("input_tokens", checked.input_tokens)
+                .with_context("num_ctx", num_ctx);
+            let e = risk::unavailable(&cause)
+                .with_context("task", NAME)
+                .with_context("reason", "context_overflow")
+                .with_context("input_tokens", checked.input_tokens)
+                .with_context("num_ctx", num_ctx)
+                .with_context("merge_request_id", c.mr.get())
+                .with_context("head_sha", &c.head_sha)
+                .with_context("llm_request_id", checked.llm_request_id);
+            telemetry::log_failure(&e, request_id);
+            r.outcome = RiskOutcome::Unavailable;
+            r.error_code = Some(e.code().id().to_owned());
+            r.cause_code = Some(cause.code().id().to_owned());
+            r.llm_request_id = Some(checked.llm_request_id);
+            write(db, c, request_id, &r).await
         }
         Ok(Some(checked)) => {
             let a: &Assessment = &checked.value;

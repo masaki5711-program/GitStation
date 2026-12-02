@@ -4,8 +4,11 @@
 -- 1. The gateway's records gain the purpose `merge_risk` (the constraints
 --    are replaced at once; the tables are derived records, small).
 -- 2. forge.llm_merge_risk (derived, append-only: rows are inserted and
---    never updated; deleted only with the project by the purge) — at most
---    one row per merge request, head and prompt version:
+--    never updated; deleted only with the project by the purge) — per
+--    merge request, head and prompt version one row per attempt: a head is
+--    asked again only after an `unavailable` row (at most 3 attempts, with
+--    a growing wait); any other outcome is final for the head:
+--      attempt          1..3
 --      outcome          assessed | unavailable | refused | empty
 --      level / class    the checked answer (`assessed` only): ok | warn |
 --                       stop, and leak | data_loss for warn / stop
@@ -16,8 +19,11 @@
 --                       stop became a warn for lack of evidence
 --      input_class      the input's class (confidential: the detail is
 --                       withheld from agents)
---      hunks_sent / hunks_left_out
---                       the input selection within the context budget
+--      hunks_sent / hunks_left_out / adjacent_left_out / hunk_cut / partial
+--                       the input selection within the context budget:
+--                       hunks left out (of them rule-adjacent ones), a hunk
+--                       sent cut, and whether the model read less than the
+--                       whole change (an `ok` then is never complete)
 --      error_code       FG-LLM-0009 (unavailable) or FG-LLM-0005 (refused)
 --      cause_code       the gateway's own code behind FG-LLM-0009
 --      llm_request_id   the gateway's record (kept 90 days: SET NULL)
@@ -44,6 +50,8 @@ CREATE TABLE forge.llm_merge_risk (
         CHECK (head_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'),
     prompt_version   integer NOT NULL CONSTRAINT llm_merge_risk_prompt_version
         CHECK (prompt_version >= 1),
+    attempt          smallint NOT NULL DEFAULT 1 CONSTRAINT llm_merge_risk_attempt
+        CHECK (attempt BETWEEN 1 AND 3),
     outcome          text NOT NULL CONSTRAINT llm_merge_risk_outcome
         CHECK (outcome IN ('assessed', 'unavailable', 'refused', 'empty')),
     level            text CONSTRAINT llm_merge_risk_level
@@ -61,6 +69,10 @@ CREATE TABLE forge.llm_merge_risk (
         CHECK (hunks_sent >= 0),
     hunks_left_out   integer NOT NULL DEFAULT 0 CONSTRAINT llm_merge_risk_hunks_left_out
         CHECK (hunks_left_out >= 0),
+    adjacent_left_out integer NOT NULL DEFAULT 0 CONSTRAINT llm_merge_risk_adjacent_left_out
+        CHECK (adjacent_left_out >= 0),
+    hunk_cut         boolean NOT NULL DEFAULT false,
+    partial          boolean NOT NULL DEFAULT false,
     error_code       text CONSTRAINT llm_merge_risk_error_code
         CHECK (error_code ~ '^FG-[A-Z]+-[0-9]{4}$'),
     cause_code       text CONSTRAINT llm_merge_risk_cause_code
@@ -78,8 +90,10 @@ CREATE TABLE forge.llm_merge_risk (
                OR (level IS NULL AND class IS NULL)),
     CONSTRAINT llm_merge_risk_unavailable_has_code
         CHECK (outcome <> 'unavailable' OR error_code IS NOT NULL),
-    CONSTRAINT llm_merge_risk_one_per_head
-        UNIQUE (merge_request_id, head_sha, prompt_version)
+    CONSTRAINT llm_merge_risk_partial_when_unread
+        CHECK (partial OR (hunks_left_out = 0 AND NOT hunk_cut)),
+    CONSTRAINT llm_merge_risk_one_per_attempt
+        UNIQUE (merge_request_id, head_sha, prompt_version, attempt)
 );
 CREATE INDEX llm_merge_risk_project ON forge.llm_merge_risk (project_id);
 CREATE INDEX llm_merge_risk_created_at ON forge.llm_merge_risk (created_at);
