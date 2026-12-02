@@ -269,6 +269,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::AccessTokenInvalid
         | ErrorCode::PortalTokenInvalid
         | ErrorCode::PortalUserNotLinked
+        | ErrorCode::DirectorySyncFailed
         | ErrorCode::OrgClaimsInvalid
         | ErrorCode::OrgBindingInvalid
         | ErrorCode::OrgUnitNotInMaster

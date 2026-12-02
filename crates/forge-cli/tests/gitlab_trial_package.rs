@@ -114,6 +114,14 @@ fn the_trial_configuration_loads_for_serve_worker_and_migrate() {
     assert!(base.is_plain_http(), "the trial is plain http");
     let oidc = serve.auth.oidc.as_ref().expect("auth.oidc configured");
     assert!(oidc.allow_insecure_issuer);
+    // ADR-0021 amendment 2026-12-02: the directory sync stays off until
+    // the PFS identity-api MR is deployed, and points at the identity-api
+    // container on the portal's network (never the LAN).
+    assert!(!serve.auth.directory.enabled);
+    assert_eq!(
+        serve.auth.directory.members_url.as_deref(),
+        Some("http://identity-api:8080")
+    );
     assert!(serve.web.session_keys().expect("session keys").is_some());
     // Acting for a person (the Kanflow integration): without the key every
     // Forge-Act-As call is FG-AUTH-0003 act_as_not_configured.
@@ -595,4 +603,27 @@ fn the_image_ships_gstn_at_the_default_clients_dir() {
     ] {
         assert!(check.contains(file), "{file}");
     }
+}
+
+/// Only the worker joins the PFS portal's Docker network (external), so
+/// the directory sync reaches `identity-api` by name on this host; serve
+/// and the database stay on the project's own network.
+#[test]
+fn only_the_worker_joins_the_portal_network() {
+    let compose = code_lines(&read("ops/gitlab-trial/compose.yml"));
+    assert!(
+        compose.contains("networks: [gitstation, iotpf-portal]"),
+        "the worker joins both networks"
+    );
+    assert_eq!(
+        compose.matches("iotpf-portal]").count(),
+        1,
+        "only one service joins the portal network"
+    );
+    let defs = compose
+        .split("\nnetworks:")
+        .nth(1)
+        .expect("top-level networks");
+    assert!(defs.contains("name: iotpf-portal_ui-net"), "{defs}");
+    assert!(defs.contains("external: true"), "{defs}");
 }

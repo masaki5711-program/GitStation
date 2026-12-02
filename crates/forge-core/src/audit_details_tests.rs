@@ -820,11 +820,30 @@ fn login_details_are_audit_only_and_carry_no_claims() {
         IdentityLinkVia::EmployeeNumber,
         IdentityLinkVia::FirstLogin,
         IdentityLinkVia::Operator,
+        IdentityLinkVia::Directory,
     ]
     .iter()
     .map(|v| v.as_str())
     .collect();
-    assert_eq!(names, ["employee_number", "first_login", "operator"]);
+    assert_eq!(
+        names,
+        ["employee_number", "first_login", "operator", "directory"]
+    );
+    // ADR-0021 amendment 2026-12-02: the synced display name is not stored.
+    let synced = AuditDetails::UserDisplayNameSynced;
+    assert_eq!(synced.action(), "user.display_name_synced");
+    assert_eq!(synced.event_type(), None);
+    assert_eq!(synced.to_value(), json!({"source": "directory"}));
+    let verified = AuditDetails::UserIdentityVerified {
+        issuer: "http://127.0.0.1:58080/realms/iotpf".to_owned(),
+        email_updated: true,
+    };
+    assert_eq!(verified.action(), "user.identity_verified");
+    assert_eq!(verified.event_type(), None);
+    assert_eq!(
+        verified.to_value(),
+        json!({"issuer": "http://127.0.0.1:58080/realms/iotpf", "email_updated": true})
+    );
 }
 
 /// M2 MR6: the session purge's per-user row is audit-only, counts only.

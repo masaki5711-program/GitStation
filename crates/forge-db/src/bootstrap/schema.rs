@@ -745,7 +745,11 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             "forge.user_identities",
             [
                 plain(&["forge_app:SELECT", "forge_app:INSERT"]),
-                columns("forge_app", "UPDATE", &["last_login_at"]),
+                columns(
+                    "forge_app",
+                    "UPDATE",
+                    &["last_login_at", "directory_unverified"],
+                ),
                 ro("user_identities")?,
             ]
             .concat(),
@@ -1258,6 +1262,15 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             ]
             .concat(),
         ),
+        // ── ADR-0021 amendment 2026-12-02: directory sync (20270119143000) ──
+        (
+            "forge.directory_sync_state",
+            [
+                plain(&["forge_app:SELECT", "forge_app:INSERT", "forge_app:UPDATE"]),
+                ro("directory_sync_state")?,
+            ]
+            .concat(),
+        ),
     ])
 }
 
@@ -1555,6 +1568,8 @@ const LATER_TABLES: &[&str] = &[
     "ai_bundle_releases",
     // ── Plan 17 P17-7b: release withdrawals (20270115120000) ──
     "ai_bundle_withdrawals",
+    // ── ADR-0021 amendment 2026-12-02: directory sync (20270119143000) ──
+    "directory_sync_state",
 ];
 
 /// Every table the first migration creates.

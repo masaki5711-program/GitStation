@@ -86,9 +86,20 @@ impl HttpMasterTransport {
     /// `ca_pem`: `portal.ca_file`'s content (`None`: no root is trusted;
     /// the configuration requires it for an https registry).
     pub fn new(ca_pem: Option<&[u8]>, timeout: Duration) -> Result<Self, ForgeError> {
+        Self::with_ca_key(ca_pem, timeout, "portal.ca_file")
+    }
+
+    /// [`HttpMasterTransport::new`] for another list whose roots come from
+    /// `ca_key` (named by a refusal of the PEM): the PFS identity-api's
+    /// members (ADR-0021 amendment 2026-12-02, `auth.directory.ca_file`).
+    pub fn with_ca_key(
+        ca_pem: Option<&[u8]>,
+        timeout: Duration,
+        ca_key: &'static str,
+    ) -> Result<Self, ForgeError> {
         let invalid = |reason: &'static str| {
             ForgeError::new(ErrorCode::ConfigInvalid)
-                .with_context("config_key", "portal.ca_file")
+                .with_context("config_key", ca_key)
                 .with_context("reason", reason)
         };
         let mut builder = reqwest::Client::builder()

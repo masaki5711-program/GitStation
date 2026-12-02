@@ -15,15 +15,22 @@
 //!   (ADR-0038 §1; the same token, registry and CA as the news), with
 //!   `org.master_sync_enabled`; without `auth.oidc` the start stops
 //!   (`FG-SYS-0002 config_key=org.master_sync_enabled reason=needs_auth_oidc`).
+//! - [`directory_sync`]: the `directory_sync` task of `forge worker`
+//!   (ADR-0021 amendment 2026-12-02; the same client-credentials token,
+//!   the identity-api's base and CA of `auth.directory`), with
+//!   `auth.directory.enabled`; the configuration already requires
+//!   `auth.oidc` with `claims_source = access_token`.
 
 use std::sync::Arc;
 
 use forge_core::config::Config;
 use forge_core::portal::PortalAuthenticator;
+use forge_db::identities::{LinkAuthSources, LinkPolicy, LinkRules};
 use forge_db::portal::NewsPolicy;
 use forge_db::Db;
 use forge_errors::{ErrorCode, ForgeError};
 use forge_integ::org_master::{HttpMasterTransport, OrgMasterSync};
+use forge_integ::portal_members::{MembersSource, MembersSync};
 use forge_integ::portal_news::{HttpNewsTransport, NewsSender};
 use forge_oidc::{Oidc, OidcSettings, PortalWidgets, ServiceTokens};
 
@@ -125,6 +132,58 @@ pub(crate) fn org_master_sync(cfg: &Config, db: &Db) -> Result<Option<OrgMasterS
         forge_db::org_master::ReplacePolicy {
             allow_large_shrink: cfg.org.allow_large_shrink,
         },
+    )))
+}
+
+/// The portal members' sync of `forge worker`, or `None` when it is off.
+pub(crate) fn directory_sync(cfg: &Config, db: &Db) -> Result<Option<MembersSync>, ForgeError> {
+    let dir = &cfg.auth.directory;
+    if !dir.enabled {
+        return Ok(None);
+    }
+    let needs = |key: &'static str, reason: &'static str| {
+        ForgeError::new(ErrorCode::ConfigInvalid)
+            .with_context("config_key", key)
+            .with_context("reason", reason)
+    };
+    // The configuration requires both with the sync on (validate_across).
+    let oidc = cfg
+        .auth
+        .oidc
+        .as_ref()
+        .ok_or_else(|| needs("auth.directory.enabled", "needs_auth_oidc"))?;
+    let members_url = dir
+        .members_url
+        .as_deref()
+        .ok_or_else(|| needs("auth.directory.members_url", "missing"))?;
+    let settings =
+        OidcSettings::from_config(oidc, "", cfg.web.session_idle, cfg.web.session_absolute)?;
+    let tokens = Arc::new(ServiceTokens::new(&settings)?);
+    let ca = dir.ca_pem()?;
+    let transport = Arc::new(HttpMasterTransport::with_ca_key(
+        ca.as_deref(),
+        dir.timeout,
+        "auth.directory.ca_file",
+    )?);
+    // The sign-in's own link rules (forge-oidc `Oidc::callback`).
+    let policy = LinkPolicy {
+        auto_link: oidc.auto_link,
+        rules: LinkRules::EmployeeNumberOnly {
+            auth_sources: LinkAuthSources::from_names(&oidc.link_auth_sources),
+        },
+    };
+    Ok(Some(MembersSync::new(
+        db,
+        MembersSource {
+            members_url,
+            app_code: dir.app_code_or(&oidc.client_id),
+            issuer: &oidc.issuer,
+            policy,
+            // One run never outlasts the period to the next.
+            deadline: dir.interval,
+        },
+        tokens,
+        transport,
     )))
 }
 
