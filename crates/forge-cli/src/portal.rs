@@ -179,6 +179,8 @@ pub(crate) fn directory_sync(cfg: &Config, db: &Db) -> Result<Option<MembersSync
             app_code: dir.app_code_or(&oidc.client_id),
             issuer: &oidc.issuer,
             policy,
+            // One run never outlasts the period to the next.
+            deadline: dir.interval,
         },
         tokens,
         transport,

@@ -745,7 +745,11 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             "forge.user_identities",
             [
                 plain(&["forge_app:SELECT", "forge_app:INSERT"]),
-                columns("forge_app", "UPDATE", &["last_login_at"]),
+                columns(
+                    "forge_app",
+                    "UPDATE",
+                    &["last_login_at", "directory_unverified"],
+                ),
                 ro("user_identities")?,
             ]
             .concat(),

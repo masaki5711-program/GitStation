@@ -185,6 +185,7 @@ fn make_sync(
                     auth_sources: LinkAuthSources::ALL,
                 },
             },
+            deadline: std::time::Duration::from_secs(60),
         },
         Arc::clone(&tokens) as Arc<dyn ServiceTokenSource>,
         Arc::clone(&transport) as Arc<dyn MasterTransport>,

@@ -874,3 +874,16 @@ identity-api の新しいエンドポイント（PFS 側で並行して作る）
 
 **残る幅。** ポータルで許可してから候補に出るまで最長 `interval_secs`（既定 10 分）。PFS の identity-api のエンドポイントが
 入るまでは `enabled = false` のまま（試験サーバーの `ops/gitlab-trial/forge.toml` は無効の雛形だけ）。
+
+**レビューで変えた点（2026-12-02、独立レビュー: HIGH 2・MEDIUM 6）。** 上の 2・3・5・6 を次のとおり改める。
+
+| # | 重さ | 指摘 | 変えたこと |
+|---|---|---|---|
+| 1 | HIGH | 一覧の社員番号は署名が無いのに、それで既存の利用者に `(issuer, sub)` を結び、後のサインインがその結び付きを `Existing` として信じる（別人の取り違え） | 同期は**既存の利用者に決して結ばない**。社員番号を持つ利用者がいれば飛ばす（FG-AUTH-0014 の数え方で `existing_user_signs_in_first`）。その人は今までどおり自分のサインイン（署名されたトークン）で結ばれる。同期が作った身元は `user_identities.directory_unverified = true`（マイグレーション `20270119143100`、監査しない列）。最初のサインインはトークンの社員番号が利用者の社員番号と同じとき（大文字小文字を問わない）だけ受け入れ、`directory_unverified` を外して監査 `user.identity_verified`（`{"issuer","email_updated"}`）を書く。違う・無いときは FG-AUTH-0014 `directory_link_mismatch` で拒み、結び付きは信じない（未確認のまま）。ポータルのウィジェットの照合（`portal_user`）も同じ検査をする（FG-AUTH-0027 `directory_link_mismatch`） |
+| 2 | HIGH | LAN の平文 http（`allow_insecure_http`） | `allow_insecure_http` は削除。http はループバックか**ドットの無い 1 語のホスト名**（同じホストの共有の Docker ネットワークのコンテナ名）だけ。ほかは https（`ca_file`）。試験サーバーでは **worker だけ**が外部ネットワーク `iotpf-portal_ui-net` に入り、identity-api のコンテナを `http://identity-api:8080` で読む（BankMasalah と同じ形。`ops/gitlab-trial/compose.yml`、`forge.toml` は `enabled = false` のまま） |
+| 3 | MEDIUM | 一覧の中で同じ社員番号が 2 人 | その社員番号の人は全員飛ばす（`staff_id_duplicate`） |
+| 4 | MEDIUM | 一覧のメールを作った利用者に保存する | **一部だけ対応**: 人間の利用者はメールが必須（`users_human_email` の CHECK、通知が前提にする）なので、作るときは一覧のメール（Keycloak の利用者のメールと同じ出どころ）を入れる。最初のサインインの確認で、トークンのメールが違い、ほかの誰も使っていなければトークンのメールに置き換える（`email_updated`）。CHECK を緩める変更はこの MR ではしない |
+| 5 | MEDIUM | `upper(employee_number)` の比較に索引が無い | `users_employee_number_upper`（`upper(employee_number)`、一意ではない: 今の一意の索引は大文字小文字を区別し、違いだけの 2 件はサインインが `employee_number_ambiguous` で拒む） |
+| 6 | MEDIUM | 実行全体の期限と、結び付いた身元の読み出しの上限が無い | 1 回の実行は `interval_secs` まで（FG-AUTH-0032 `reason=deadline`）。結び付いた身元は一覧の subject だけを 1 000 件ずつ読む |
+| 7 | MEDIUM | 複数の worker が同時に同期する | セッションの勧告ロック（`pg_try_advisory_lock`、プールから外した接続。閉じれば必ず外れる）。取れなければ info `forge.auth.directory_sync_busy` で飛ばす |
+| 8 | MEDIUM | 失敗した回でもそれまでの人は書かれている | runbook に明記（1 人 1 変更、次の回は同じ結果に収束する） |

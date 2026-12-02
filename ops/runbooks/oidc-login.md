@@ -298,17 +298,27 @@ ADR-0021 Amendment 2026-12-02。worker の `directory_sync` が、PFS のポー�
 GitStation のクライアント（`auth.oidc.client_id`）の client credentials のトークンで読み、**サインインと同じ規則**で
 利用者を作る・結ぶ。これで、まだ一度もサインインしていない人もメンバーの追加の検索に出る。
 
-- 設定（`[auth.directory]`）: `enabled`（既定 false）、`members_url`（identity-api の基底。https か、ループバックの http、
-  または `allow_insecure_http = true` のときの LAN の http）、`ca_file`（https のとき必須）、`app_code`（既定は
+- 設定（`[auth.directory]`）: `enabled`（既定 false）、`members_url`（identity-api の基底。https か、http はループバックか
+  ドットの無い 1 語のコンテナ名だけ — 試験サーバーは `http://identity-api:8080`。worker だけが PFS の Docker ネットワーク
+  `iotpf-portal_ui-net` に入る）、`ca_file`（https のとき必須）、`app_code`（既定は
   `auth.oidc.client_id`）、`interval_secs`（既定 600）、`timeout_ms`（既定 5000）。`auth.oidc` と
   `claims_source = access_token` が無いと起動しない（FG-SYS-0002 `needs_auth_oidc` / `needs_access_token_claims`）。
 - PFS 側の前提: identity-api に `/api/v1/apps/{appCode}/members` があり、gitstation のクライアントのトークンを受け付けること。
 - 規則: `(issuer, sub)` が結び付いていればその利用者（表示名だけポータルに合わせる。監査 `user.display_name_synced`）。
-  そうでなければ社員番号（`staffId`）だけで既存の利用者に結ぶか、社員番号の小文字の名前で新しく作る（管理者にはしない。
-  監査 `user.created` / `user.identity_linked` の `via = directory`）。`enabled = false` の人は作らない。
+  そうでなければ、社員番号（`staffId`）を持つ利用者がいれば**結ばずに飛ばす**（`existing_user_signs_in_first`: その人は
+  自分のサインインで結ばれる）。いなければ社員番号の小文字の名前で新しく作る（管理者にはしない。監査 `user.created` /
+  `user.identity_linked` の `via = directory`）。`enabled = false` の人、同じ社員番号が一覧に 2 人以上いる人
+  （`staff_id_duplicate`）は作らない。
+- 作った身元は `directory_unverified`。最初のサインインはトークンの社員番号が同じときだけ受け入れて確認する（監査
+  `user.identity_verified`、トークンのメールに置き換え）。違えば FG-AUTH-0014 `directory_link_mismatch`（ポータルの
+  ウィジェットは FG-AUTH-0027 `directory_link_mismatch`）。直し方は runbook `oidc-identity-link`。
+- worker は 1 つずつ（勧告ロック。取れなければ `forge.auth.directory_sync_busy`）。1 回は `interval_secs` まで
+  （`reason=deadline`）。
 - **消さない・切らない**: 一覧から消えた人・切られた人の利用者はそのまま（サインインは `access` のロールで拒まれる）。
   後始末は runbook `user-offboarding`。
 - 1 ページでも読めなければ **何も書かない**。次の試行は 1 分、2 分、… と倍にして `interval_secs` まで待つ。
+- 一覧を読んだあとの書き込みは 1 人ずつの変更なので、途中で失敗（DB の失敗、`deadline`）した回でも、それまでの人は
+  書かれたまま残る。次の回は同じ規則で同じ結果に収束する（もう作った人は結び付き済みとして扱う）ので、手で戻す必要は無い。
 
 ### 見分け方（読み取りだけ）
 

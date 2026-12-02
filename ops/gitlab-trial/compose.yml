@@ -135,10 +135,18 @@ services:
     command: ["worker"]
     mem_limit: 1g
     cpus: 1.5
+    # The worker only also joins the PFS portal's network: the directory
+    # sync (auth.directory, ADR-0021 amendment 2026-12-02) reaches the
+    # identity-api by its container name (http://identity-api:8080) on the
+    # same host, like BankMasalah. serve and migrate stay off it.
+    networks: [gitstation, iotpf-portal]
 
 networks:
   gitstation:
     name: gitstation-trial-net
+  iotpf-portal:
+    name: iotpf-portal_ui-net
+    external: true
 
 volumes:
   gitstation-trial-pgdata:

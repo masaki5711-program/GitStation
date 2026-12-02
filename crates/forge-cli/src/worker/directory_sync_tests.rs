@@ -151,6 +151,10 @@ struct World {
 
 impl World {
     async fn new() -> Self {
+        Self::with_deadline(Duration::from_secs(60)).await
+    }
+
+    async fn with_deadline(deadline: Duration) -> Self {
         let t = FreshDb::migrated().await;
         let api = IdentityApi::start().await;
         let tokens = Arc::new(Tokens::default());
@@ -174,6 +178,7 @@ impl World {
                         auth_sources: LinkAuthSources::ALL,
                     },
                 },
+                deadline,
             },
             Arc::clone(&tokens) as Arc<dyn ServiceTokenSource>,
             transport,
@@ -316,4 +321,20 @@ fn the_task_exists_only_when_enabled() {
     .expect_err("needs auth.oidc");
     assert_eq!(refused.code(), ErrorCode::ConfigInvalid);
     assert!(refused.to_string().contains("needs_auth_oidc"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_run_never_outlasts_its_deadline() {
+    // The transport's own timeout (800 ms) is longer than the run's bound.
+    let w = World::with_deadline(Duration::from_millis(300)).await;
+    w.api.answer(Answer::Hang);
+    let e = w
+        .sync
+        .run_once(&RequestId::generate())
+        .await
+        .expect_err("deadline");
+    assert_eq!(e.code(), ErrorCode::DirectorySyncFailed);
+    assert!(e.to_string().contains("reason=deadline"), "{e}");
+    assert_eq!(w.users().await, 0);
+    w.t.drop_now().await;
 }

@@ -8,8 +8,7 @@
 //! | key | default | rule |
 //! |---|---|---|
 //! | `auth.directory.enabled` | `false` | the worker runs the task; needs `auth.oidc` with `claims_source = access_token` (the link is by the employee number alone, as at the sign-in) |
-//! | `auth.directory.members_url` | — | required when enabled; the identity-api's base `https://host[:port][/path]` (no query, user or fragment); `http` only on a loopback host or with `auth.directory.allow_insecure_http` |
-//! | `auth.directory.allow_insecure_http` | `false` | an `http` base off the loopback (a trial identity-api on the LAN, like `auth.oidc.allow_insecure_issuer`) |
+//! | `auth.directory.members_url` | — | required when enabled; the identity-api's base `https://host[:port][/path]` (no query, user or fragment); `http` only to a loopback host or a single-label host name (a container on a Docker network shared on the same host, e.g. `http://identity-api:8080`) — never a dotted name or another address (`insecure_http`) |
 //! | `auth.directory.ca_file` | — | absolute path of the PEM roots that verify an `https` base; required for it, refused for `http` (no public roots) |
 //! | `auth.directory.app_code` | `auth.oidc.client_id` | the portal's app code whose members are read; `[A-Za-z0-9._-]{1,64}` |
 //! | `auth.directory.interval_secs` | 600 | between two runs; 60 ..= 86 400 |
@@ -26,7 +25,6 @@ use super::{invalid, unsigned};
 
 pub(super) const ENABLED_KEY: &str = "auth.directory.enabled";
 const URL_KEY: &str = "auth.directory.members_url";
-const INSECURE_KEY: &str = "auth.directory.allow_insecure_http";
 const CA_KEY: &str = "auth.directory.ca_file";
 const APP_KEY: &str = "auth.directory.app_code";
 const INTERVAL_KEY: &str = "auth.directory.interval_secs";
@@ -38,7 +36,6 @@ pub struct DirectoryConfig {
     pub enabled: bool,
     /// The base without a trailing slash (`Some` whenever `enabled`).
     pub members_url: Option<String>,
-    pub allow_insecure_http: bool,
     pub ca_file: Option<PathBuf>,
     /// `None`: `auth.oidc.client_id` ([`DirectoryConfig::app_code_or`]).
     pub app_code: Option<String>,
@@ -51,7 +48,6 @@ impl Default for DirectoryConfig {
         Self {
             enabled: false,
             members_url: None,
-            allow_insecure_http: false,
             ca_file: None,
             app_code: None,
             interval: Duration::from_secs(600),
@@ -102,15 +98,32 @@ fn valid_app_code(code: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// The identity-api's base: `https://host[:port][/path]` (or `http` on a
-/// loopback host, or anywhere with `allow_insecure`); no query, fragment
+/// Where plain `http` is allowed: a loopback address, or a single-label
+/// host name — a container reached by its name on a Docker network shared
+/// on the same host (the traffic never leaves the host). A dotted name or
+/// any other address is a network hop and needs `https`.
+fn http_allowed(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+        url::Host::Domain(name) => {
+            !name.is_empty()
+                && !name.contains('.')
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !name.bytes().all(|b| b.is_ascii_digit())
+        }
+    }
+}
+
+/// The identity-api's base: `https://host[:port][/path]` (or `http` to a
+/// loopback or single-label host, [`http_allowed`]); no query, fragment
 /// or user info. Returned without a trailing slash; `true` for `https`.
-fn members_base(raw: &str, allow_insecure: bool) -> Result<(String, bool), &'static str> {
+fn members_base(raw: &str) -> Result<(String, bool), &'static str> {
     if raw.len() > 512 {
         return Err("invalid");
     }
     let url = url::Url::parse(raw).map_err(|_| "invalid")?;
-    let host = url.host_str().ok_or("invalid")?;
+    let host = url.host().ok_or("invalid")?;
     if !url.username().is_empty() || url.password().is_some() {
         return Err("has_user_info");
     }
@@ -119,7 +132,7 @@ fn members_base(raw: &str, allow_insecure: bool) -> Result<(String, bool), &'sta
     }
     let https = match url.scheme() {
         "https" => true,
-        "http" if allow_insecure || matches!(host, "localhost" | "127.0.0.1" | "[::1]") => false,
+        "http" if http_allowed(&host) => false,
         "http" => return Err("insecure_http"),
         _ => return Err("scheme"),
     };
@@ -130,11 +143,8 @@ fn members_base(raw: &str, allow_insecure: bool) -> Result<(String, bool), &'sta
 impl DirectoryConfig {
     pub(super) fn load<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Result<Self, ForgeError> {
         let enabled = flag(&get, ENABLED_KEY)?;
-        let allow_insecure_http = flag(&get, INSECURE_KEY)?;
         let base = text(&get, URL_KEY)?
-            .map(|raw| {
-                members_base(raw, allow_insecure_http).map_err(|reason| invalid(URL_KEY, reason))
-            })
+            .map(|raw| members_base(raw).map_err(|reason| invalid(URL_KEY, reason)))
             .transpose()?;
         let ca_file = match text(&get, CA_KEY)? {
             Some(p) if !std::path::Path::new(p).is_absolute() => {
@@ -162,7 +172,6 @@ impl DirectoryConfig {
         Ok(Self {
             enabled,
             members_url: base.map(|(url, _)| url),
-            allow_insecure_http,
             ca_file,
             app_code,
             interval,
@@ -283,18 +292,28 @@ mod tests {
             (URL_KEY, "https://identity.example.test")
         ])
         .contains("ca_required"));
-        // Plain http: loopback, or the explicit trial opt-in only.
-        let local =
-            load(&[(ENABLED_KEY, "true"), (URL_KEY, "http://127.0.0.1:4200")]).expect("loopback");
-        assert_eq!(local.members_url.as_deref(), Some("http://127.0.0.1:4200"));
-        assert!(reason(&[(URL_KEY, "http://identity.example.test:4200")]).contains("insecure_http"));
-        let trial = load(&[
-            (ENABLED_KEY, "true"),
-            (URL_KEY, "http://identity.example.test:4200"),
-            (INSECURE_KEY, "true"),
-        ])
-        .expect("trial");
-        assert!(trial.allow_insecure_http);
+        // Plain http: a loopback address, or a single-label container name
+        // on a Docker network shared on the same host (the trial).
+        for ok in [
+            "http://127.0.0.1:4200",
+            "http://[::1]:4200",
+            "http://localhost:4200",
+            "http://identity-api:8080",
+        ] {
+            let cfg = load(&[(ENABLED_KEY, "true"), (URL_KEY, ok)]).expect(ok);
+            assert_eq!(cfg.members_url.as_deref(), Some(ok));
+        }
+        // Anything that leaves the host needs https: a dotted name, a LAN
+        // or public address (the old opt-in key is gone: an unknown key).
+        for bad in [
+            "http://identity.example.test:4200",
+            "http://identity-api.local:8080",
+            "http://192.0.2.10:4200",
+            "http://10.0.0.5",
+            "http://[2001:db8::1]:4200",
+        ] {
+            assert!(reason(&[(URL_KEY, bad)]).contains("insecure_http"), "{bad}");
+        }
         assert!(
             reason(&[(URL_KEY, "http://127.0.0.1:4200"), (CA_KEY, ca_path())])
                 .contains("ca_not_allowed")

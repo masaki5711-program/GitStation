@@ -302,7 +302,9 @@ ro_columns = ["id", "user_id", "issuer", "linked_at", "last_login_at"]
 # user.identity_linked (MR4) is audited on the user.
 audit_resource = "user"
 audit_id_column = "user_id"
-unaudited_columns = ["last_login_at"]
+# directory_unverified (20270119143100): cleared by the sign-in in a change
+# audited as user.identity_verified.
+unaudited_columns = ["last_login_at", "directory_unverified"]
 txn_audited_columns = []
 # ── end M2 MR3 ──
 

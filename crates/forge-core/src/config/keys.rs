@@ -398,10 +398,6 @@ pub const KEYS: &[Key] = &[
         "auth.directory.members_url",
         "FORGE_AUTH_DIRECTORY_MEMBERS_URL",
     ),
-    boolean(
-        "auth.directory.allow_insecure_http",
-        "FORGE_AUTH_DIRECTORY_ALLOW_INSECURE_HTTP",
-    ),
     text("auth.directory.ca_file", "FORGE_AUTH_DIRECTORY_CA_FILE"),
     text("auth.directory.app_code", "FORGE_AUTH_DIRECTORY_APP_CODE"),
     number(

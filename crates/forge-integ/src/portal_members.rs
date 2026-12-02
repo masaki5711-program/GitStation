@@ -17,6 +17,7 @@
 //! worker logs them, once per streak): `token` (with `detail` from
 //! `FG-INT-0024`), `connect` / `connect_timeout` / `timeout` / `redirect` /
 //! `request`, `status` (with `status`; 401 / 403 also forget the token),
+//! `deadline` (the whole run took longer than its bound),
 //! `invalid_body` (with `detail`, and `field` / `index` for an item —
 //! never a value). Every one carries the `page`.
 //!
@@ -222,6 +223,7 @@ pub struct MembersSync {
     list_url: String,
     issuer: String,
     policy: LinkPolicy,
+    deadline: std::time::Duration,
     tokens: Arc<dyn ServiceTokenSource>,
     transport: Arc<dyn MasterTransport>,
 }
@@ -246,6 +248,8 @@ pub struct MembersSource<'a> {
     pub issuer: &'a str,
     /// The sign-in's link policy (`EmployeeNumberOnly`).
     pub policy: LinkPolicy,
+    /// The whole run's bound (the worker passes the interval).
+    pub deadline: std::time::Duration,
 }
 
 impl MembersSync {
@@ -261,6 +265,7 @@ impl MembersSync {
             list_url: format!("{base}/api/v1/apps/{}/members", source.app_code),
             issuer: source.issuer.to_owned(),
             policy: source.policy,
+            deadline: source.deadline,
             tokens,
             transport,
         }
@@ -320,10 +325,28 @@ impl MembersSync {
     /// Read the whole list, then link or create the people (see the module
     /// documentation). A failed read writes nothing and is returned for the
     /// caller to log; the database's own failures keep their codes.
-    pub async fn run_once(&self, request_id: &RequestId) -> Result<Provisioned, ForgeError> {
-        let people = self.fetch_all().await?;
-        let ctx = ChangeContext::new(Actor::System, request_id.clone()); // clone: the context owns it
-        directory::provision(&self.db, &ctx, &self.issuer, &people, self.policy).await
+    ///
+    /// The whole run (every page and every person) is bounded by the
+    /// source's `deadline` (`FG-AUTH-0032 reason=deadline`): a cancelled
+    /// run rolls back the change in flight; people already committed stay
+    /// and the next run (idempotent) goes on from there. `Ok(None)`: another
+    /// worker holds the sync's lock (nothing done).
+    pub async fn run_once(
+        &self,
+        request_id: &RequestId,
+    ) -> Result<Option<Provisioned>, ForgeError> {
+        let run = async {
+            let people = self.fetch_all().await?;
+            let ctx = ChangeContext::new(Actor::System, request_id.clone()); // clone: the context owns it
+            directory::provision(&self.db, &ctx, &self.issuer, &people, self.policy).await
+        };
+        match tokio::time::timeout(self.deadline, run).await {
+            Ok(done) => done,
+            Err(_) => Err(ForgeError::new(ErrorCode::DirectorySyncFailed)
+                .with_context("event", "forge.auth.directory_sync_failed")
+                .with_context("reason", "deadline")
+                .with_context("deadline_ms", self.deadline.as_millis())),
+        }
     }
 }
 

@@ -273,7 +273,8 @@ async fn insert_identity_from(
              VALUES ($1, $2, $3, now())"
         }
         LinkOrigin::Directory => {
-            "INSERT INTO forge.user_identities (user_id, issuer, subject) VALUES ($1, $2, $3)"
+            "INSERT INTO forge.user_identities (user_id, issuer, subject, directory_unverified) \
+             VALUES ($1, $2, $3, true)"
         }
     };
     tx.step(|c| async move {
@@ -348,12 +349,14 @@ async fn login_steps(
     origin: LinkOrigin,
 ) -> Result<Settle<LoginOutcome>, ForgeError> {
     let (issuer, subject) = (identity.issuer, identity.subject);
-    let linked: Option<(i64, String, String)> = tx
+    type LinkedRow = (i64, String, String, bool, Option<String>, Option<String>);
+    let linked: Option<LinkedRow> = tx
         .step(|c| async move {
             sqlx::query_as(
-                "SELECT u.id, u.kind, u.state FROM forge.user_identities i \
+                "SELECT u.id, u.kind, u.state, i.directory_unverified, u.employee_number, \
+                 u.email FROM forge.user_identities i \
                  JOIN forge.users u ON u.id = i.user_id \
-                 WHERE i.issuer = $1 AND i.subject = $2 FOR SHARE OF u",
+                 WHERE i.issuer = $1 AND i.subject = $2 FOR UPDATE OF u, i",
             )
             .bind(issuer)
             .bind(subject)
@@ -362,11 +365,20 @@ async fn login_steps(
             .map_err(|e| query_error("identities.login.linked", e))
         })
         .await?;
-    if let Some((user, kind, state)) = linked {
+    if let Some((user, kind, state, unverified, stored_number, stored_email)) = linked {
+        let user = UserId::new(user);
+        if unverified {
+            // A link the directory sync made from an unsigned list: only
+            // the person's own verified token may confirm it.
+            if !same_employee_number(identity.employee_number, stored_number.as_deref()) {
+                return Err(conflict("directory_link_mismatch"));
+            }
+            decide(account_of(&kind, &state))?;
+            let record = verify_directory_link(tx, user, identity, stored_email.as_deref()).await?;
+            return Ok(Settle::Commit(record, LoginOutcome::Existing { user }));
+        }
         decide(account_of(&kind, &state))?;
-        return Ok(Settle::Discard(LoginOutcome::Existing {
-            user: UserId::new(user),
-        }));
+        return Ok(Settle::Discard(LoginOutcome::Existing { user }));
     }
 
     let (employee_only, auth_sources) = match policy.rules {
@@ -415,6 +427,12 @@ async fn login_steps(
         return Err(conflict("employee_number_ambiguous"));
     }
     let holder = holders.pop();
+    // ADR-0021 amendment 2026-12-02 (review): the directory's employee
+    // number is unsigned, so it never links an existing user — that person
+    // links at their own first sign-in through the verified token.
+    if origin == LinkOrigin::Directory && holder.is_some() {
+        return Err(conflict("existing_user_signs_in_first"));
+    }
 
     if let Some((user, kind, state, is_admin, same_email, has_identity, auth_source)) = holder {
         let user = UserId::new(user);
@@ -522,6 +540,70 @@ async fn login_steps(
             namespace_id: created.namespace_id,
         },
     ))
+}
+
+/// The verified token's employee number is the user's (ASCII case
+/// ignored, as the employee-number link compares it).
+fn same_employee_number(token: Option<&str>, stored: Option<&str>) -> bool {
+    match (token.map(str::trim), stored) {
+        (Some(t), Some(s)) => !t.is_empty() && t.eq_ignore_ascii_case(s),
+        _ => false,
+    }
+}
+
+/// Confirm a directory link at the person's first sign-in: clear
+/// `directory_unverified` and, when the token carries another e-mail that
+/// nobody else has, take it (the directory's was unsigned). One
+/// `user.identity_verified` audit row.
+async fn verify_directory_link(
+    tx: &mut ChangeTx,
+    user: UserId,
+    identity: &LoginIdentity<'_>,
+    stored_email: Option<&str>,
+) -> Result<ChangeRecord, ForgeError> {
+    let (issuer, subject) = (identity.issuer, identity.subject);
+    tx.step(|c| async move {
+        sqlx::query(
+            "UPDATE forge.user_identities SET directory_unverified = false, \
+             last_login_at = now() WHERE issuer = $1 AND subject = $2",
+        )
+        .bind(issuer)
+        .bind(subject)
+        .execute(c)
+        .await
+        .map(|_| ())
+        .map_err(|e| query_error("identities.login.verify", e))
+    })
+    .await?;
+    let email = identity
+        .email
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && e.chars().count() <= 320)
+        .filter(|e| !stored_email.is_some_and(|s| s.eq_ignore_ascii_case(e)));
+    let mut email_updated = false;
+    if let Some(email) = email {
+        let changed = tx
+            .step(|c| async move {
+                sqlx::query(
+                    "UPDATE forge.users SET email = $2, updated_at = now() WHERE id = $1 \
+                     AND NOT EXISTS (SELECT 1 FROM forge.users o \
+                                     WHERE lower(o.email) = lower($2) AND o.id <> $1)",
+                )
+                .bind(user.get())
+                .bind(email)
+                .execute(c)
+                .await
+                .map(|r| r.rows_affected())
+                .map_err(|e| query_error("identities.login.verify_email", e))
+            })
+            .await?;
+        email_updated = changed == 1;
+    }
+    let details = AuditDetails::UserIdentityVerified {
+        issuer: issuer.to_owned(),
+        email_updated,
+    };
+    Ok(ChangeRecord::audit_only(&details, RESOURCE, user.get()))
 }
 
 /// A usable e-mail claim: present and verified.

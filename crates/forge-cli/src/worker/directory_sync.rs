@@ -16,6 +16,9 @@
 //!   counts only). People the link rules refused are logged as one
 //!   `FG-AUTH-0014` warn (`forge.auth.directory_skipped`, counts per
 //!   reason) whenever those counts change — not every run.
+//! - One worker at a time (the database's advisory lock): a run that finds
+//!   it held is skipped with an info log (`forge.auth.directory_sync_busy`).
+//!   A run never outlasts the interval (`FG-AUTH-0032 reason=deadline`).
 //! - Every run's result goes to `forge.directory_sync_state` for
 //!   `forge doctor` (line `auth.directory`); a failure to write it is
 //!   logged once per streak and never stops the task. Names, e-mails,
@@ -85,7 +88,22 @@ impl Lane {
     pub(crate) async fn step(&mut self, db: &Db, sync: &MembersSync) -> Stepped {
         let request_id = RequestId::generate();
         let e = match sync.run_once(&request_id).await {
-            Ok(done) => return self.succeeded(db, &request_id, done).await,
+            Ok(Some(done)) => return self.succeeded(db, &request_id, done).await,
+            Ok(None) => {
+                tracing::info!(
+                    target: "forge_cli",
+                    event = "forge.auth.directory_sync_busy",
+                    request_id = %request_id,
+                    "another worker is syncing the portal's members; this run was skipped"
+                );
+                return Stepped {
+                    delay: self.interval,
+                    ok: true,
+                    logged: false,
+                    skips_logged: false,
+                    done: None,
+                };
+            }
             Err(e) => e,
         };
         let decision = self.backoff.failure(Signature::of(&e), Instant::now());
