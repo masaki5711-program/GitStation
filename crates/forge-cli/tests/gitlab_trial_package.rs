@@ -145,6 +145,19 @@ fn the_trial_configuration_loads_for_serve_worker_and_migrate() {
 }
 
 #[test]
+fn the_trial_llm_shares_kanflows_ollama_without_reloading_the_model() {
+    // The Ollama is shared with Kanflow: the same model, num_ctx and
+    // keep_alive as Kanflow sends, or Ollama reloads the model for each.
+    let llm = Installed::new().load(&[]).llm;
+    assert!(llm.enabled);
+    assert_eq!(llm.num_ctx, 12_288);
+    assert_eq!(llm.keep_alive.as_deref(), Some("168h"));
+    let model = llm.model.expect("llm.model pinned");
+    assert_eq!(model.name, "qwen3.8:27b-q4_K_M");
+    assert_eq!(llm.concurrency, 1);
+}
+
+#[test]
 fn every_secret_is_mounted_created_and_checked() {
     let toml = read("ops/gitlab-trial/forge.toml");
     let compose = read("ops/gitlab-trial/compose.yml");

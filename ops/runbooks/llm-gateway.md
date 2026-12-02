@@ -27,6 +27,7 @@ GPU は Kanflow の Ollama を共用し、Kanflow の利用者が待つ間は fo
 それ以外は起動時に FG-SYS-0002 `reason=llm_endpoint_not_internal`）、`llm.model`（`name:tag@sha256:<digest>`）、`llm.num_ctx`
 （Kanflow と同じ値。違うと Ollama がモデルを読み直す）、`llm.timeout_ms`、`llm.concurrency`（1〜2）、`llm.paused`、
 `llm.kanflow_busy_url` + `llm.kanflow_token_file`（Kanflow の `GET /api/internal/ai-busy`、`x-internal-token`）、`llm.kanflow_poll_ms`。
+`llm.keep_alive`（Ollama の `keep_alive`。既定は送らない。Ollama を Kanflow と分け合うときは Kanflow と同じ値（`OLLAMA_KEEP_ALIVE_PER_REQUEST`、既定 `168h`）にする。違うと forge の呼び出しのたびにモデルの保持時間がサーバーの既定（`OLLAMA_KEEP_ALIVE`）に戻り、使われない間に外れて次の利用者が読み直す）。
 
 ## doctor の項目（計画 19 §8.4。`forge doctor` を worker のホストで。`llm.enabled = false` の間は `llm.queue_age` も含めてすべて `skip`）
 

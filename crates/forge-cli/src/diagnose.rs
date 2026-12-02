@@ -485,7 +485,10 @@ fn gateway_of(cfg: &Config, db: &Db) -> Result<Option<(Gateway, Arc<OllamaProvid
         return Ok(None);
     };
     let ca = llm.ca_pem()?;
-    let provider = Arc::new(OllamaProvider::new(endpoint, ca.as_deref(), llm.timeout)?);
+    let provider = Arc::new(
+        OllamaProvider::new(endpoint, ca.as_deref(), llm.timeout)?
+            .with_keep_alive(llm.keep_alive.as_deref()),
+    );
     let gateway = Gateway::new(
         GatewayConfig {
             model: model.clone(), // clone: the gateway owns its settings

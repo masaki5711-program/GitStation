@@ -14,6 +14,7 @@
 //! | `llm.kanflow_busy_url` | — | Kanflow's `GET /api/internal/ai-busy`; host loopback or allowed |
 //! | `llm.kanflow_token_file` | — | absolute path of Kanflow's internal token (`x-internal-token`); required with the URL |
 //! | `llm.kanflow_poll_ms` | 5 000 | 1 000 ..= 60 000 |
+//! | `llm.keep_alive` | — | sent as Ollama's `keep_alive` with every chat (`168h`, `1h30m`, `-1`; zero is refused: it unloads the model after each call); set it to what the other users of a shared Ollama send, or each of our calls resets the model's unload timer to the server default and the next user reloads it |
 //!
 //! An endpoint (or the Kanflow URL) outside loopback and the allow list is
 //! refused at load: `FG-SYS-0002 reason=llm_endpoint_not_internal`
@@ -37,6 +38,7 @@ pub const NUM_CTX_KEY: &str = "llm.num_ctx";
 pub const TIMEOUT_KEY: &str = "llm.timeout_ms";
 pub const CONCURRENCY_KEY: &str = "llm.concurrency";
 pub const PAUSED_KEY: &str = "llm.paused";
+pub const KEEP_ALIVE_KEY: &str = "llm.keep_alive";
 pub const KANFLOW_URL_KEY: &str = "llm.kanflow_busy_url";
 pub const KANFLOW_TOKEN_KEY: &str = "llm.kanflow_token_file";
 pub const KANFLOW_POLL_KEY: &str = "llm.kanflow_poll_ms";
@@ -57,6 +59,8 @@ pub struct LlmConfig {
     pub kanflow_busy_url: Option<String>,
     pub kanflow_token_file: Option<PathBuf>,
     pub kanflow_poll: Duration,
+    /// Ollama's `keep_alive` for every chat (`None`: not sent).
+    pub keep_alive: Option<String>,
 }
 
 impl Default for LlmConfig {
@@ -74,6 +78,7 @@ impl Default for LlmConfig {
             kanflow_busy_url: None,
             kanflow_token_file: None,
             kanflow_poll: Duration::from_millis(5_000),
+            keep_alive: None,
         }
     }
 }
@@ -181,6 +186,34 @@ pub fn is_loopback(host: &str) -> bool {
         })
 }
 
+/// Ollama's `keep_alive`: `-1` (forever) or a Go duration of whole numbers
+/// (`168h`, `1h30m`, `500ms`; each number 1 to 9 digits). Zero is refused:
+/// `0` (or `0s`) unloads the model after every call, so on an Ollama shared
+/// with Kanflow each of our calls would make its next user reload it.
+fn is_duration(k: &str) -> bool {
+    if k == "-1" {
+        return true;
+    }
+    let mut rest = k;
+    let mut nonzero = false;
+    while !rest.is_empty() {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) {
+            return false;
+        }
+        let (number, tail) = rest.split_at(digits);
+        nonzero |= number.chars().any(|c| c != '0');
+        let unit = ["ms", "s", "m", "h"]
+            .into_iter()
+            .find(|u| tail.starts_with(u));
+        let Some(next) = unit.and_then(|u| tail.strip_prefix(u)) else {
+            return false;
+        };
+        rest = next;
+    }
+    nonzero
+}
+
 fn internal(host: &str, allowed: &[String]) -> bool {
     is_loopback(host) || allowed.iter().any(|a| a.eq_ignore_ascii_case(host))
 }
@@ -250,6 +283,11 @@ impl LlmConfig {
             return Err(invalid(KANFLOW_TOKEN_KEY, "needs_both_url_and_token"));
         }
         let poll_ms = ranged(&get, KANFLOW_POLL_KEY, 5_000, (1_000, 60_000))?;
+        let keep_alive = match text(&get, KEEP_ALIVE_KEY)? {
+            None => None,
+            Some(k) if is_duration(k) => Some(k.to_owned()),
+            Some(_) => return Err(invalid(KEEP_ALIVE_KEY, "invalid")),
+        };
         if enabled {
             if endpoint.is_none() {
                 return Err(invalid(ENDPOINT_KEY, "missing"));
@@ -271,6 +309,7 @@ impl LlmConfig {
             kanflow_busy_url,
             kanflow_token_file,
             kanflow_poll: Duration::from_millis(u64::from(poll_ms)),
+            keep_alive,
         })
     }
 
@@ -397,6 +436,30 @@ mod tests {
         assert!(reason(&[(ENDPOINT_KEY, "http://localhost:11434/api")]).contains("invalid"));
         assert!(reason(&[(CONCURRENCY_KEY, "3")]).contains("above_max"));
         assert!(reason(&[(NUM_CTX_KEY, "100")]).contains("below_min"));
+        // Zero unloads the shared model after every call: refused.
+        for bad in [
+            "forever",
+            "168",
+            "1d",
+            "-2",
+            "1234567890h",
+            "h",
+            "5 m",
+            "0",
+            "0s",
+            "0h0m",
+            "1.5h",
+            "1h30",
+        ] {
+            assert!(
+                reason(&[(KEEP_ALIVE_KEY, bad)]).contains("llm.keep_alive"),
+                "{bad}"
+            );
+        }
+        for good in ["168h", "30m", "90s", "500ms", "-1", "1h30m", "0h5m"] {
+            let cfg = load(&[(KEEP_ALIVE_KEY, good)]).expect(good);
+            assert_eq!(cfg.keep_alive.as_deref(), Some(good));
+        }
         assert!(reason(&[(
             KANFLOW_URL_KEY,
             "http://127.0.0.1:3000/api/internal/ai-busy"

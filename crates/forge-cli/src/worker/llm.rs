@@ -71,7 +71,10 @@ pub(crate) fn start(
     match (cfg.enabled, cfg.endpoint.as_deref(), cfg.model.as_ref()) {
         (true, Some(endpoint), Some(model)) => {
             let ca = cfg.ca_pem()?;
-            let provider = Arc::new(OllamaProvider::new(endpoint, ca.as_deref(), cfg.timeout)?);
+            let provider = Arc::new(
+                OllamaProvider::new(endpoint, ca.as_deref(), cfg.timeout)?
+                    .with_keep_alive(cfg.keep_alive.as_deref()),
+            );
             let busy: Arc<dyn BusySource> =
                 match (cfg.kanflow_busy_url.as_deref(), cfg.kanflow_token()?) {
                     (Some(url), Some(token)) => Arc::new(KanflowGate::new(
