@@ -129,13 +129,13 @@ hook_test_image = "docker.io/library/node@sha256:1314fb30ec37592d5845e5a160d522c
 # or asleep, calls end FG-LLM-0001 (runbook llm-gateway); nothing blocks a
 # merge unless a project sets `llm.review = required`.
 # Accepted for the trial (user decision 2026-12-02): plain http on the LAN to
-# a PC with a DHCP address (no TLS, no host name). If the address changes,
-# calls end FG-LLM-0001 until endpoint and allowed_hosts are updated; the
-# pinned digest is checked against the answering Ollama. Production needs a
+# a PC with a DHCP address, reached by its DNS name (the in-house DNS follows
+# the address; the short name PP-21 does not resolve on the server). No TLS;
+# the pinned digest is checked against the answering Ollama. Production needs a
 # fixed GPU host with TLS (llm.ca_file), plan 19 §1.1.
 enabled = true
-endpoint = "http://10.107.33.0:11434"
-allowed_hosts = "10.107.33.0"
+endpoint = "http://pp-21.ymma.emi.yamaha.co.jp:11434"
+allowed_hosts = "pp-21.ymma.emi.yamaha.co.jp"
 model = "qwen3.8:27b-q4_K_M@sha256:25b843619e944cd0ae6069f94ff4e5e26a16e109ccbc0a66a0f05979ed70098e"
 num_ctx = 12288
 keep_alive = "168h"
