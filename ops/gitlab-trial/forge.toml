@@ -81,6 +81,20 @@ access_role = "access"
 # oidc-login 「管理者の付け外し」).
 admin_role = "admin"
 
+# The PFS portal's members before they sign in (ADR-0021 amendment
+# 2026-12-02; runbook oidc-login 「ポータルの利用者の事前登録」): the worker
+# reads the people the portal's user management grants GitStation from the
+# PFS identity-api and creates / links them by the sign-in's rules, so the
+# member picker finds them. Enable after the PFS identity-api MR (GET
+# /api/v1/apps/{appCode}/members) is deployed: set enabled = true and the
+# identity-api's base URL (http on the LAN needs allow_insecure_http, as
+# the trial Keycloak's allow_insecure_issuer), then restart the worker.
+[auth.directory]
+enabled = false
+# members_url = "http://<pfs-server>:<identity-api-port>"
+# allow_insecure_http = true
+# app_code defaults to auth.oidc.client_id (gitstation).
+
 [maintenance]
 window_start = "02:00"
 window_end = "05:00"

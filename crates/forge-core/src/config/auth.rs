@@ -168,6 +168,9 @@ pub struct AuthConfig {
     /// off (`FG-AUTH-0003 reason=act_as_not_configured`; doctor
     /// `act_as.keys`). Read by [`AuthConfig::act_as_keys`].
     pub(super) act_as_keys_file: Option<PathBuf>,
+    /// `auth.directory.*` (ADR-0021 amendment 2026-12-02): the PFS
+    /// portal's members, pre-provisioned by the worker.
+    pub directory: super::DirectoryConfig,
 }
 
 /// Upper bound for the act-as key file (as `api.cursor_keys_file`).
@@ -205,6 +208,7 @@ impl AuthConfig {
         };
         let mut config = Self::load_oidc(get)?;
         config.act_as_keys_file = act_as_keys_file;
+        config.directory = super::DirectoryConfig::load(get)?;
         Ok(config)
     }
 
@@ -221,6 +225,7 @@ impl AuthConfig {
             return Ok(Self {
                 oidc: None,
                 act_as_keys_file: None,
+                directory: super::DirectoryConfig::default(),
             });
         }
         let required = |key: &'static str| text(key)?.ok_or_else(|| invalid(key, "missing"));
@@ -315,6 +320,7 @@ impl AuthConfig {
         };
         Ok(Self {
             act_as_keys_file: None,
+            directory: super::DirectoryConfig::default(),
             oidc: Some(OidcConfig {
                 issuer: issuer.to_owned(),
                 client_id: client_id.to_owned(),

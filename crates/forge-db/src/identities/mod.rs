@@ -176,6 +176,32 @@ pub enum OperatorLink {
     AlreadyLinked,
 }
 
+/// Who runs the link-or-create step: the sign-in, or the worker's
+/// `directory_sync` before the person ever signed in (ADR-0021 amendment
+/// 2026-12-02: the same rules; the link's `via` is `directory` and no
+/// sign-in time is recorded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkOrigin {
+    SignIn,
+    Directory,
+}
+
+impl LinkOrigin {
+    fn linked_via(self) -> IdentityLinkVia {
+        match self {
+            Self::SignIn => IdentityLinkVia::EmployeeNumber,
+            Self::Directory => IdentityLinkVia::Directory,
+        }
+    }
+
+    fn created_via(self) -> IdentityLinkVia {
+        match self {
+            Self::SignIn => IdentityLinkVia::FirstLogin,
+            Self::Directory => IdentityLinkVia::Directory,
+        }
+    }
+}
+
 /// `FG-AUTH-0014 IdentityLinkConflict` with the log `reason`.
 fn conflict(reason: &'static str) -> ForgeError {
     ForgeError::new(ErrorCode::IdentityLinkConflict).with_context("reason", reason)
@@ -229,18 +255,36 @@ async fn insert_identity(
     issuer: &str,
     subject: &str,
 ) -> Result<(), ForgeError> {
-    tx.step(|c| async move {
-        sqlx::query(
+    insert_identity_from(tx, user, issuer, subject, LinkOrigin::SignIn).await
+}
+
+/// The identity row; a sign-in records its time, the directory does not
+/// (`last_login_at` stays NULL until the person signs in).
+async fn insert_identity_from(
+    tx: &mut ChangeTx,
+    user: UserId,
+    issuer: &str,
+    subject: &str,
+    origin: LinkOrigin,
+) -> Result<(), ForgeError> {
+    let sql = match origin {
+        LinkOrigin::SignIn => {
             "INSERT INTO forge.user_identities (user_id, issuer, subject, last_login_at) \
-             VALUES ($1, $2, $3, now())",
-        )
-        .bind(user.get())
-        .bind(issuer)
-        .bind(subject)
-        .execute(c)
-        .await
-        .map(|_| ())
-        .map_err(|e| identity_conflict("identities.insert", e))
+             VALUES ($1, $2, $3, now())"
+        }
+        LinkOrigin::Directory => {
+            "INSERT INTO forge.user_identities (user_id, issuer, subject) VALUES ($1, $2, $3)"
+        }
+    };
+    tx.step(|c| async move {
+        sqlx::query(sql)
+            .bind(user.get())
+            .bind(issuer)
+            .bind(subject)
+            .execute(c)
+            .await
+            .map(|_| ())
+            .map_err(|e| identity_conflict("identities.insert", e))
     })
     .await
 }
@@ -292,7 +336,7 @@ pub async fn login_decided(
         return Err(internal("identity_out_of_range"));
     }
     let mut tx = ChangeTx::begin(db, ctx).await?;
-    let outcome = login_steps(&mut tx, identity, policy, decide).await;
+    let outcome = login_steps(&mut tx, identity, policy, decide, LinkOrigin::SignIn).await;
     tx.settle("user.identity_linked", outcome).await
 }
 
@@ -301,6 +345,7 @@ async fn login_steps(
     identity: &LoginIdentity<'_>,
     policy: LinkPolicy,
     decide: impl FnOnce(LoginAccount) -> Result<(), ForgeError>,
+    origin: LinkOrigin,
 ) -> Result<Settle<LoginOutcome>, ForgeError> {
     let (issuer, subject) = (identity.issuer, identity.subject);
     let linked: Option<(i64, String, String)> = tx
@@ -392,9 +437,9 @@ async fn login_steps(
                 return Err(conflict("email_mismatch"));
             }
         }
-        insert_identity(tx, user, issuer, subject).await?;
+        insert_identity_from(tx, user, issuer, subject, origin).await?;
         let record = ChangeRecord {
-            audit: linked_entry(user, issuer, IdentityLinkVia::EmployeeNumber),
+            audit: linked_entry(user, issuer, origin.linked_via()),
             affected: Vec::new(),
             events: Vec::new(),
         };
@@ -462,16 +507,14 @@ async fn login_steps(
                 e
             }
         })?;
-    insert_identity(tx, created.user_id, issuer, subject).await?;
+    insert_identity_from(tx, created.user_id, issuer, subject, origin).await?;
     let details = AuditDetails::UserCreatedOnLogin {
         namespace_id: created.namespace_id,
     };
     let mut record = ChangeRecord::audit_only(&details, RESOURCE, created.user_id.get());
-    record.affected.push(linked_entry(
-        created.user_id,
-        issuer,
-        IdentityLinkVia::FirstLogin,
-    ));
+    record
+        .affected
+        .push(linked_entry(created.user_id, issuer, origin.created_via()));
     Ok(Settle::Commit(
         record,
         LoginOutcome::Created {
@@ -596,6 +639,9 @@ pub async fn link_by_operator(
     .await;
     tx.settle("user.identity_linked", outcome).await
 }
+
+// ADR-0021 amendment 2026-12-02: the PFS portal's members before they sign in.
+pub mod directory;
 
 #[cfg(test)]
 mod tests;

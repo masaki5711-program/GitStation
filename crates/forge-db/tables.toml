@@ -1195,3 +1195,11 @@ audit_resource = "project"
 audit_id_column = "project_id"
 unaudited_columns = []
 txn_audited_columns = []
+
+# ── ADR-0021 amendment 2026-12-02 (20270119143000): the last run of the
+# worker task `directory_sync` (one row, counts and the last error only;
+# doctor's auth.directory) ──
+[tables.directory_sync_state]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
