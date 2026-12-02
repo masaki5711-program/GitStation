@@ -457,6 +457,7 @@ pub const KEYS: &[Key] = &[
     text("llm.kanflow_busy_url", "FORGE_LLM_KANFLOW_BUSY_URL"),
     text("llm.kanflow_token_file", "FORGE_LLM_KANFLOW_TOKEN_FILE"),
     number("llm.kanflow_poll_ms", "FORGE_LLM_KANFLOW_POLL_MS"),
+    text("llm.keep_alive", "FORGE_LLM_KEEP_ALIVE"),
     // M4 C11: deployments over SSH (ADR-0031).
     text("deploy.ssh_key_file", "FORGE_DEPLOY_SSH_KEY_FILE"),
     text("deploy.ssh_program", "FORGE_DEPLOY_SSH_PROGRAM"),

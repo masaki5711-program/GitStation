@@ -117,3 +117,29 @@ client_id = "portal"
 # digest-pinned image (official node:22-alpine, pinned 2026-11-30). Publishing
 # also needs a GitStation runner that can pull from docker.io.
 hook_test_image = "docker.io/library/node@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a"
+
+[llm]
+# Plan 19 (ADR-0039): the local LLM gateway in the worker — MR AI first-pass
+# review (per project `llm.review`), incident first diagnosis, deploy approval
+# summaries, AI asset draft fixes, agent recommendation reasons.
+# The Ollama is the maintainer's PC (user decision 2026-12-02), shared with
+# the production Kanflow on that PC: the model, num_ctx and keep_alive are
+# Kanflow's own (OLLAMA_MODEL, OLLAMA_NUM_CTX, OLLAMA_KEEP_ALIVE_PER_REQUEST)
+# so Ollama never reloads the model for either of them. When the PC is off
+# or asleep, calls end FG-LLM-0001 (runbook llm-gateway); nothing blocks a
+# merge unless a project sets `llm.review = required`.
+# Accepted for the trial (user decision 2026-12-02): plain http on the LAN to
+# a PC with a DHCP address (no TLS, no host name). If the address changes,
+# calls end FG-LLM-0001 until endpoint and allowed_hosts are updated; the
+# pinned digest is checked against the answering Ollama. Production needs a
+# fixed GPU host with TLS (llm.ca_file), plan 19 §1.1.
+enabled = true
+endpoint = "http://10.107.33.0:11434"
+allowed_hosts = "10.107.33.0"
+model = "qwen3.8:27b-q4_K_M@sha256:25b843619e944cd0ae6069f94ff4e5e26a16e109ccbc0a66a0f05979ed70098e"
+num_ctx = 12288
+keep_alive = "168h"
+# A 27B model on one GPU shared with Kanflow: a review of a large diff can
+# take minutes.
+timeout_ms = 300000
+concurrency = 1

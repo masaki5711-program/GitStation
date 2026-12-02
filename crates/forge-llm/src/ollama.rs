@@ -137,6 +137,10 @@ pub fn parse_loaded(body: &[u8], model: &str) -> Result<Loaded, ForgeError> {
 pub struct OllamaProvider {
     client: reqwest::Client,
     endpoint: String,
+    /// `llm.keep_alive`: sent with every chat so a shared Ollama keeps the
+    /// model loaded as long as its other users ask (`None`: not sent, the
+    /// server's `OLLAMA_KEEP_ALIVE` applies).
+    keep_alive: Option<String>,
 }
 
 impl std::fmt::Debug for OllamaProvider {
@@ -157,20 +161,19 @@ impl OllamaProvider {
         Ok(Self {
             client: client(ca_pem, timeout)?,
             endpoint: endpoint.trim_end_matches('/').to_owned(),
+            keep_alive: None,
         })
     }
 
+    /// Send `keep_alive` (`llm.keep_alive`) with every chat.
+    #[must_use]
+    pub fn with_keep_alive(mut self, keep_alive: Option<&str>) -> Self {
+        self.keep_alive = keep_alive.map(str::to_owned);
+        self
+    }
+
     async fn chat_once(&self, request: &ChatRequest) -> Result<ChatReply, ForgeError> {
-        let body = json!({
-            "model": request.model,
-            "stream": false,
-            "format": "json",
-            "options": {"num_ctx": request.num_ctx},
-            "messages": [
-                {"role": "system", "content": request.system},
-                {"role": "user", "content": request.user},
-            ],
-        });
+        let body = chat_body(request, self.keep_alive.as_deref());
         let sent = self
             .client
             .post(format!("{}/api/chat", self.endpoint))
@@ -250,6 +253,26 @@ impl crate::ModelCatalog for OllamaProvider {
     }
 }
 
+/// The `/api/chat` body: one JSON answer, no streaming, the configured
+/// `num_ctx` and, when set, `keep_alive` (the same values every user of a
+/// shared Ollama sends, so the model is never reloaded for us).
+fn chat_body(request: &ChatRequest, keep_alive: Option<&str>) -> Value {
+    let mut body = json!({
+        "model": request.model,
+        "stream": false,
+        "format": "json",
+        "options": {"num_ctx": request.num_ctx},
+        "messages": [
+            {"role": "system", "content": request.system},
+            {"role": "user", "content": request.user},
+        ],
+    });
+    if let (Some(k), Some(map)) = (keep_alive, body.as_object_mut()) {
+        map.insert("keep_alive".to_owned(), Value::String(k.to_owned()));
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +302,35 @@ mod tests {
             let e = parse_loaded(bad, "qwen3:27b").expect_err("invalid");
             assert_eq!(e.code(), ErrorCode::LlmUnavailable);
         }
+    }
+
+    fn request() -> ChatRequest {
+        ChatRequest {
+            model: "qwen3:27b".to_owned(),
+            system: "s".to_owned(),
+            user: "u".to_owned(),
+            num_ctx: 12_288,
+        }
+    }
+
+    #[test]
+    fn the_chat_body_carries_keep_alive_only_when_configured() {
+        // A shared Ollama: the same num_ctx and keep_alive as its other
+        // users, or our call resets the model's unload timer (reload).
+        let body = chat_body(&request(), Some("168h"));
+        assert_eq!(body["keep_alive"], "168h");
+        assert_eq!(body["options"]["num_ctx"], 12_288);
+        assert_eq!(body["stream"], false);
+        assert_eq!(body["format"], "json");
+        assert!(chat_body(&request(), None).get("keep_alive").is_none());
+    }
+
+    #[test]
+    fn the_provider_keeps_the_configured_keep_alive() {
+        let p = OllamaProvider::new("http://127.0.0.1:11434", None, Duration::from_secs(1))
+            .expect("provider");
+        assert_eq!(p.keep_alive, None);
+        let p = p.with_keep_alive(Some("-1"));
+        assert_eq!(p.keep_alive.as_deref(), Some("-1"));
     }
 }
