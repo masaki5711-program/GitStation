@@ -783,6 +783,26 @@ async fn finish_steps(
         "projects.purge.finish.project_ai_assets",
     )
     .await?;
+    // Plan 23: the translations only this project's jobs used, then its
+    // jobs (they reference the project).
+    delete_rows(
+        tx,
+        "DELETE FROM forge.content_translations c WHERE EXISTS ( \
+           SELECT 1 FROM forge.translation_jobs j WHERE j.project_id = $1 \
+             AND j.chunk_sha256s @> ARRAY[c.chunk_sha256]) \
+         AND NOT EXISTS (SELECT 1 FROM forge.translation_jobs o WHERE o.project_id <> $1 \
+             AND o.chunk_sha256s @> ARRAY[c.chunk_sha256])",
+        project.get(),
+        "projects.purge.finish.content_translations",
+    )
+    .await?;
+    delete_rows(
+        tx,
+        "DELETE FROM forge.translation_jobs WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.translation_jobs",
+    )
+    .await?;
     // Plan 22 stage 1: the AI merge risk records of its merge requests
     // (they reference the requests, removed below).
     delete_rows(

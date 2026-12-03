@@ -1192,6 +1192,19 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             ]
             .concat(),
         ),
+        // ── Plan 23: the content translation (20270120120000) ──
+        (
+            "forge.content_translations",
+            [dml("forge_app"), ro("content_translations")?].concat(),
+        ),
+        (
+            "forge.translation_jobs",
+            [dml("forge_app"), ro("translation_jobs")?].concat(),
+        ),
+        (
+            "forge.translation_state",
+            [dml("forge_app"), ro("translation_state")?].concat(),
+        ),
         // ── Plan 16 A5b: the server-decided hook tests (20270118100000) ──
         (
             "forge.agent_hook_tests",
@@ -1581,6 +1594,10 @@ const LATER_TABLES: &[&str] = &[
     "llm_merge_risk",
     // ── ADR-0021 amendment 2026-12-02: directory sync (20270119143000) ──
     "directory_sync_state",
+    // ── Plan 23: the content translation (20270120120000) ──
+    "content_translations",
+    "translation_jobs",
+    "translation_state",
 ];
 
 /// Every table the first migration creates.

@@ -35,6 +35,7 @@ pub mod diagnosis;
 pub mod merge_risk;
 pub mod ops;
 pub mod review;
+pub mod translate;
 
 /// Requests kept this long (plan 19 §8.3).
 pub const REQUEST_RETENTION_DAYS: i32 = 90;

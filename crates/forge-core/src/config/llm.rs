@@ -61,6 +61,8 @@ pub struct LlmConfig {
     pub kanflow_poll: Duration,
     /// Ollama's `keep_alive` for every chat (`None`: not sent).
     pub keep_alive: Option<String>,
+    /// `llm.translate.*` (plan 23).
+    pub translate: super::llm_translate::TranslateConfig,
 }
 
 impl Default for LlmConfig {
@@ -79,6 +81,7 @@ impl Default for LlmConfig {
             kanflow_token_file: None,
             kanflow_poll: Duration::from_millis(5_000),
             keep_alive: None,
+            translate: super::llm_translate::TranslateConfig::default(),
         }
     }
 }
@@ -288,6 +291,7 @@ impl LlmConfig {
             Some(k) if is_duration(k) => Some(k.to_owned()),
             Some(_) => return Err(invalid(KEEP_ALIVE_KEY, "invalid")),
         };
+        let translate = super::llm_translate::TranslateConfig::load(&get)?;
         if enabled {
             if endpoint.is_none() {
                 return Err(invalid(ENDPOINT_KEY, "missing"));
@@ -310,6 +314,7 @@ impl LlmConfig {
             kanflow_token_file,
             kanflow_poll: Duration::from_millis(u64::from(poll_ms)),
             keep_alive,
+            translate,
         })
     }
 
