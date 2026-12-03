@@ -20,8 +20,8 @@
 
 ## 設定（`[llm.translate]`、環境変数は `FORGE_LLM_TRANSLATE_…`）
 
-`enabled`（既定 `false`。`llm.enabled` と両方 true で動く）、`languages`（`ja,en,id`）、`chunk_chars`（1 200）、`num_predict`（1 600）、
-`timeout_ms`（60 000）、`duty_day_percent` / `duty_night_percent`（15 / 50）、`night_window`（`20:00-07:00`、`maintenance.window_time_zone` の時刻）、
+`enabled`（既定 `false`。`llm.enabled` と両方 true で動く）、`languages`（`ja,en,id`）、`chunk_chars`（600）、`num_predict`（800）、
+`timeout_ms`（25 000）、`duty_day_percent` / `duty_night_percent`（15 / 50）、`night_window`（`20:00-07:00`、`maintenance.window_time_zone` の時刻）、
 `quiet_after_secs`（120）、`daily_gpu_seconds`（7 200）、`slowdown_factor`（1.6）、`backfill_days`（30）。
 
 ## 待つ理由（`llm.translate` の `last hold`）

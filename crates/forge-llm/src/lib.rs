@@ -150,6 +150,9 @@ pub struct IdleCall<T> {
     pub elapsed: Duration,
     pub timing: Option<ReplyTiming>,
     pub timed_out: bool,
+    /// Other work was queued while it ran: the call was dropped (no
+    /// answer, not a failure of the model).
+    pub preempted: bool,
     pub result: Result<T, ForgeError>,
 }
 
@@ -186,6 +189,8 @@ struct State {
     paused: bool,
     /// The model digest did not match (FG-LLM-0003): nothing runs.
     stopped: bool,
+    /// An `Idle` call is in the provider now.
+    idle_running: bool,
     cond: Conditions,
 }
 
@@ -195,6 +200,9 @@ struct Inner {
     records: Arc<dyn Records>,
     metrics: Metrics,
     state: Mutex<State>,
+    /// Woken when other work is queued while an `Idle` call runs: the call
+    /// is dropped (plan 23 review: an idle call never holds a review back).
+    idle_preempt: tokio::sync::Notify,
 }
 
 /// The local LLM gateway (module docs). Cheap to clone.
@@ -239,6 +247,7 @@ impl Gateway {
             next_ticket: 1,
             paused: cfg.paused,
             stopped: false,
+            idle_running: false,
             cond: Conditions::default(),
         };
         Self {
@@ -247,6 +256,7 @@ impl Gateway {
                 provider,
                 records,
                 metrics: Metrics::default(),
+                idle_preempt: tokio::sync::Notify::new(),
                 state: Mutex::new(state),
             }),
         }
@@ -519,6 +529,7 @@ impl Gateway {
         };
         let mut timing = None;
         let mut timed_out = false;
+        let mut preempted = false;
         let result = match self.inner.records.running(id).await {
             Err(e) => Err(e.with_context("step", "running_record")),
             Ok(_) => {
@@ -529,15 +540,39 @@ impl Gateway {
                     num_ctx: self.inner.cfg.num_ctx,
                     num_predict: Some(limits.num_predict),
                 };
-                match tokio::time::timeout(limits.timeout, self.inner.provider.chat(&chat)).await {
-                    Err(_) => {
+                let preempt = self.inner.idle_preempt.notified();
+                tokio::pin!(preempt);
+                preempt.as_mut().enable();
+                let other_waits = {
+                    let mut st = lock(&self.inner.state);
+                    st.idle_running = true;
+                    st.sched.other_waiting()
+                };
+                let call = async {
+                    if other_waits {
+                        return None;
+                    }
+                    tokio::select! {
+                        r = tokio::time::timeout(limits.timeout, self.inner.provider.chat(&chat)) => Some(r),
+                        () = &mut preempt => None,
+                    }
+                };
+                let called = call.await;
+                lock(&self.inner.state).idle_running = false;
+                match called {
+                    None => {
+                        preempted = true;
+                        Err(ForgeError::new(ErrorCode::LlmUnavailable)
+                            .with_context("reason", "idle_preempted"))
+                    }
+                    Some(Err(_)) => {
                         timed_out = true;
                         Err(ForgeError::new(ErrorCode::LlmUnavailable)
                             .with_context("reason", "idle_timeout")
                             .with_context("timeout_s", limits.timeout.as_secs()))
                     }
-                    Ok(Err(e)) => Err(e),
-                    Ok(Ok(reply)) => {
+                    Some(Ok(Err(e))) => Err(e),
+                    Some(Ok(Ok(reply))) => {
                         timing = reply.timing;
                         usage.input_tokens = i32::try_from(reply.input_tokens).ok();
                         usage.output_tokens = i32::try_from(reply.output_tokens).ok();
@@ -580,6 +615,20 @@ impl Gateway {
                     "an idle LLM call was checked"
                 );
             }
+            Err(e) if preempted => {
+                // Expected: other work arrived. Recorded, not a failure.
+                self.end(id, Ending::Abandoned(e.code()), usage, &s).await;
+                self.count(s.purpose, "preempted");
+                tracing::info!(
+                    target: "forge_llm",
+                    event = "forge.llm.idle_preempted",
+                    request_id = %s.request_id,
+                    llm_request_id = id,
+                    purpose = %s.purpose,
+                    elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    "an idle LLM call was dropped for other work"
+                );
+            }
             Err(e) => {
                 self.end(id, Ending::Failed(e.code()), usage, &s).await;
                 self.count(s.purpose, e.code().id());
@@ -591,6 +640,7 @@ impl Gateway {
             elapsed,
             timing,
             timed_out,
+            preempted,
             result,
         }))
     }
@@ -649,6 +699,10 @@ impl Gateway {
             st.next_ticket += 1;
             st.sched.enqueue(ticket, priority, queued_at);
             st.tickets.insert(ticket, tx);
+            if priority != Priority::Idle && st.idle_running {
+                // Other work waits for the slot an idle call holds: drop it.
+                self.inner.idle_preempt.notify_waiters();
+            }
             ticket
         };
         self.dispatch();

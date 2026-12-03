@@ -765,3 +765,48 @@ async fn an_idle_request_waits_behind_any_other_tier() {
     let call = idle.await.expect("join").expect("ran").expect("not paused");
     assert_eq!(call.result.expect("raw"), "x");
 }
+
+#[tokio::test]
+async fn an_idle_call_is_dropped_when_other_work_arrives() {
+    let (s, _) = translation("Please review the deploy script before Friday, it changed.");
+    let gate = Arc::new(Notify::new());
+    let fake = Arc::new(Fake {
+        answers: Mutex::new(vec![Ok(GOOD.to_owned())]),
+        gate: Some(gate.clone()),
+        ..Fake::default()
+    });
+    let records = Arc::new(Memory::default());
+    let gw = Gateway::new(config(false), fake.clone(), records.clone());
+    let idle = tokio::spawn({
+        let gw = gw.clone();
+        async move { gw.submit_idle(s, LIMITS, |raw| Ok(raw.to_owned())).await }
+    });
+    // The idle call is in the provider (waiting on the gate).
+    while fake.calls.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    let review = tokio::spawn({
+        let gw = gw.clone();
+        async move {
+            gw.submit(submission(Purpose::MrReview, InputClass::Internal))
+                .await
+        }
+    });
+    let call = idle.await.expect("join").expect("ran").expect("not paused");
+    assert!(call.preempted, "the review does not wait for the idle call");
+    assert!(call.result.is_err());
+    // The review got the slot and runs now.
+    while fake.calls.load(Ordering::SeqCst) < 2 {
+        tokio::task::yield_now().await;
+    }
+    gate.notify_one();
+    assert!(matches!(
+        review.await.expect("join").expect("ran"),
+        Outcome::Advised(_)
+    ));
+    let states = records.states();
+    assert!(
+        states.contains(&("abandoned", Some("FG-LLM-0001"))),
+        "{states:?}"
+    );
+}

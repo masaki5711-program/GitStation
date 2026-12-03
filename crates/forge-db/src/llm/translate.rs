@@ -140,18 +140,30 @@ pub struct NewJob {
 /// Request a job (module docs). `true` when a row was written or changed.
 pub async fn enqueue(db: &Db, j: &NewJob) -> Result<bool, ForgeError> {
     const QUERY: &str = "llm.translate_enqueue";
+    db.within(QUERY, enqueue_on(db.write_pool(), j)).await
+}
+
+/// [`enqueue`] on an executor (a pool or a transaction).
+async fn enqueue_on<'c, E: sqlx::PgExecutor<'c>>(ex: E, j: &NewJob) -> Result<bool, ForgeError> {
+    const QUERY: &str = "llm.translate_enqueue";
     let state = if j.skipped {
         JobState::Skipped
     } else {
         JobState::Pending
     };
-    let done = db
-        .within(QUERY, async {
+    let done = {
+        {
             sqlx::query(
                 "INSERT INTO forge.translation_jobs AS t (subject_kind, subject_id, project_id, \
-                   field, source_sha256, target_lang, origin, state, input_class, requested_by) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+                   field, source_sha256, target_lang, origin, state, input_class, requested_by, \
+                   requested_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+                   CASE WHEN $7 = 'on_demand' THEN now() END) \
                  ON CONFLICT ON CONSTRAINT translation_jobs_one DO UPDATE SET \
+                   requested_at = CASE WHEN EXCLUDED.origin = 'on_demand' THEN now() \
+                                       ELSE t.requested_at END, \
+                   model = CASE WHEN t.source_sha256 = EXCLUDED.source_sha256 \
+                                THEN t.model ELSE NULL END, \
                    source_sha256 = EXCLUDED.source_sha256, \
                    origin = CASE WHEN t.source_sha256 = EXCLUDED.source_sha256 \
                                  THEN 'on_demand' ELSE EXCLUDED.origin END, \
@@ -165,7 +177,8 @@ pub async fn enqueue(db: &Db, j: &NewJob) -> Result<bool, ForgeError> {
                                         THEN t.chunk_sha256s ELSE '{}' END, \
                    last_error = CASE WHEN t.source_sha256 = EXCLUDED.source_sha256 \
                                      THEN t.last_error ELSE NULL END, \
-                   input_class = EXCLUDED.input_class, \
+                   input_class = CASE WHEN t.source_sha256 = EXCLUDED.source_sha256 \
+                                      THEN t.input_class ELSE EXCLUDED.input_class END, \
                    requested_by = coalesce(EXCLUDED.requested_by, t.requested_by), \
                    updated_at = now() \
                  WHERE t.source_sha256 <> EXCLUDED.source_sha256 \
@@ -182,11 +195,11 @@ pub async fn enqueue(db: &Db, j: &NewJob) -> Result<bool, ForgeError> {
             .bind(state.as_str())
             .bind(j.input_class.as_str())
             .bind(j.requested_by.map(UserId::get))
-            .execute(db.write_pool())
+            .execute(ex)
             .await
             .map_err(|e| query_error(QUERY, e))
-        })
-        .await?;
+        }
+    }?;
     Ok(done.rows_affected() == 1)
 }
 
@@ -205,6 +218,10 @@ pub struct Job {
     pub attempts: i16,
     pub input_class: InputClass,
     pub last_error: Option<String>,
+    /// `name:tag` of the model that finished it (`done` only).
+    pub model: Option<String>,
+    /// When it last changed, UTC (a `done` job: when it was finished).
+    pub updated_at: String,
 }
 
 type JobRow = (
@@ -220,10 +237,13 @@ type JobRow = (
     i16,
     String,
     Option<String>,
+    Option<String>,
+    String,
 );
 
 const JOB_COLUMNS: &str = "id, subject_kind, subject_id, project_id, field, source_sha256, \
-     target_lang, origin, state, attempts, input_class, last_error";
+     target_lang, origin, state, attempts, input_class, last_error, model, \
+     to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";
 
 fn job(r: JobRow) -> Result<Job, ForgeError> {
     let bad = |what: &'static str| stored_invalid(what);
@@ -240,6 +260,8 @@ fn job(r: JobRow) -> Result<Job, ForgeError> {
         attempts: r.9,
         input_class: InputClass::parse(&r.10).ok_or_else(|| bad("input_class"))?,
         last_error: r.11,
+        model: r.12,
+        updated_at: r.13,
     })
 }
 
@@ -250,16 +272,11 @@ pub async fn due(db: &Db, limit: i64) -> Result<Vec<Job>, ForgeError> {
     let rows: Vec<JobRow> = db
         .within(QUERY, async {
             sqlx::query_as(&format!(
-                "SELECT {cols} FROM forge.translation_jobs j \
+                "SELECT {JOB_COLUMNS} FROM forge.translation_jobs j \
                  WHERE j.state = 'pending' AND j.next_attempt_at <= now() \
                    AND EXISTS (SELECT 1 FROM forge.projects p \
                                WHERE p.id = j.project_id AND p.deleted_at IS NULL) \
-                 ORDER BY (j.origin = 'on_demand') DESC, j.updated_at, j.id LIMIT $1",
-                cols = JOB_COLUMNS
-                    .split(", ")
-                    .map(|c| format!("j.{c}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                 ORDER BY (j.origin = 'on_demand') DESC, j.updated_at, j.id LIMIT $1"
             ))
             .bind(limit.clamp(1, MAX_DUE))
             .fetch_all(db.pool().executor())
@@ -420,8 +437,15 @@ pub async fn store(db: &Db, t: &NewTranslation) -> Result<bool, ForgeError> {
     Ok(done.rows_affected() == 1)
 }
 
-/// The job is done with `chunks` (its cache rows count as used now).
-pub async fn finish(db: &Db, job_id: i64, chunks: &[String]) -> Result<(), ForgeError> {
+/// The job is done with `chunks` (its cache rows count as used now), made
+/// from a source of `class` by `model`.
+pub async fn finish(
+    db: &Db,
+    job_id: i64,
+    chunks: &[String],
+    class: InputClass,
+    model: &str,
+) -> Result<(), ForgeError> {
     const QUERY: &str = "llm.translate_finish";
     db.within(QUERY, async {
         let mut tx = db
@@ -431,10 +455,13 @@ pub async fn finish(db: &Db, job_id: i64, chunks: &[String]) -> Result<(), Forge
             .map_err(|e| query_error(QUERY, e))?;
         sqlx::query(
             "UPDATE forge.translation_jobs SET state = 'done', chunk_sha256s = $2, \
-               last_error = NULL, updated_at = now() WHERE id = $1",
+               last_error = NULL, input_class = $3, model = $4, updated_at = now() \
+             WHERE id = $1",
         )
         .bind(job_id)
         .bind(chunks)
+        .bind(class.as_str())
+        .bind(model)
         .execute(&mut *tx)
         .await
         .map_err(|e| query_error(QUERY, e))?;
@@ -478,6 +505,25 @@ pub async fn retry(
         })
         .await?;
     Ok(state.is_some_and(|(s,)| s == "failed"))
+}
+
+/// Give a job up now (`code`): an answer the checks refuse for a chunk
+/// that cannot be split smaller is not asked again.
+pub async fn fail_now(db: &Db, job_id: i64, code: &str) -> Result<(), ForgeError> {
+    const QUERY: &str = "llm.translate_fail_now";
+    db.within(QUERY, async {
+        sqlx::query(
+            "UPDATE forge.translation_jobs SET state = 'failed', attempts = attempts + 1, \
+               last_error = $2, updated_at = now() WHERE id = $1",
+        )
+        .bind(job_id)
+        .bind(code)
+        .execute(db.write_pool())
+        .await
+        .map_err(|e| query_error(QUERY, e))
+    })
+    .await
+    .map(drop)
 }
 
 /// The source changed under the job: the new hash, from scratch (`false`:
@@ -571,6 +617,9 @@ pub async fn backfill_merge_requests(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MrTexts {
     pub project: ProjectId,
+    pub iid: i64,
+    /// The head (`None`: no commit pushed yet).
+    pub head_sha: Option<String>,
     pub title: String,
     pub description: String,
     /// (note id, body), oldest first.
@@ -591,18 +640,86 @@ impl MrTexts {
     }
 }
 
-/// The jobs `user` asked for in the last minute (the request route's
-/// limit).
+/// The jobs `user` asked for in the last minute (by `requested_at`).
 pub async fn requests_last_minute(db: &Db, user: UserId) -> Result<i64, ForgeError> {
     const QUERY: &str = "llm.translate_requests_last_minute";
     db.within(QUERY, async {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM forge.translation_jobs              WHERE requested_by = $1 AND origin = 'on_demand'                AND updated_at > now() - interval '1 minute'",
+        sqlx::query_scalar(REQUESTS_LAST_MINUTE)
+            .bind(user.get())
+            .fetch_one(db.pool().executor())
+            .await
+            .map_err(|e| read_query_error(QUERY, e))
+    })
+    .await
+}
+
+const REQUESTS_LAST_MINUTE: &str = "SELECT count(*) FROM forge.translation_jobs \
+     WHERE requested_by = $1 AND requested_at > now() - interval '1 minute'";
+
+/// What a person's request did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Requested {
+    /// Jobs written or moved ahead.
+    pub written: usize,
+    /// The allowance ran out before every field was asked.
+    pub limited: bool,
+}
+
+/// A person's request for a merge request's fields in `languages`: at most
+/// `max_per_minute` jobs of theirs in the last minute, counted and written
+/// in one transaction under a per-person advisory lock (two requests at
+/// once cannot both use the same allowance). Nothing is written once the
+/// allowance is used (`limited`).
+pub async fn request_merge_request(
+    db: &Db,
+    mr: MergeRequestId,
+    languages: &[Lang],
+    user: UserId,
+    max_per_minute: i64,
+) -> Result<Requested, ForgeError> {
+    const QUERY: &str = "llm.translate_request";
+    let Some(texts) = mr_texts(db, mr).await? else {
+        return Ok(Requested {
+            written: 0,
+            limited: false,
+        });
+    };
+    let jobs = mr_jobs(&texts, mr, languages, Origin::OnDemand, Some(user));
+    db.within(QUERY, async {
+        let mut tx = db
+            .write_pool()
+            .begin()
+            .await
+            .map_err(|e| query_error(QUERY, e))?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('forge.translate_request:' || $1::text, 0))",
         )
         .bind(user.get())
-        .fetch_one(db.pool().executor())
+        .execute(&mut *tx)
         .await
-        .map_err(|e| read_query_error(QUERY, e))
+        .map_err(|e| query_error(QUERY, e))?;
+        let used: i64 = sqlx::query_scalar(REQUESTS_LAST_MINUTE)
+            .bind(user.get())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| query_error(QUERY, e))?;
+        let mut left = usize::try_from((max_per_minute - used).max(0)).unwrap_or(0);
+        let mut out = Requested {
+            written: 0,
+            limited: false,
+        };
+        for job in &jobs {
+            if left == 0 {
+                out.limited = true;
+                break;
+            }
+            if enqueue_on(&mut *tx, job).await? {
+                out.written += 1;
+                left -= 1;
+            }
+        }
+        tx.commit().await.map_err(|e| query_error(QUERY, e))?;
+        Ok(out)
     })
     .await
 }
@@ -614,10 +731,11 @@ pub const MAX_NOTES: i64 = 500;
 /// request in a live project).
 pub async fn mr_texts(db: &Db, mr: MergeRequestId) -> Result<Option<MrTexts>, ForgeError> {
     const QUERY: &str = "llm.translate_mr_texts";
-    let head: Option<(i64, String, String)> = db
+    let head: Option<(i64, String, String, i64, Option<String>)> = db
         .within(QUERY, async {
             sqlx::query_as(
-                "SELECT m.project_id, m.title, m.description FROM forge.merge_requests m \
+                "SELECT m.project_id, m.title, m.description, m.iid, m.head_sha \
+                 FROM forge.merge_requests m \
                    JOIN forge.projects p ON p.id = m.project_id AND p.deleted_at IS NULL \
                  WHERE m.id = $1",
             )
@@ -627,7 +745,7 @@ pub async fn mr_texts(db: &Db, mr: MergeRequestId) -> Result<Option<MrTexts>, Fo
             .map_err(|e| read_query_error(QUERY, e))
         })
         .await?;
-    let Some((project, title, description)) = head else {
+    let Some((project, title, description, iid, head_sha)) = head else {
         return Ok(None);
     };
     let notes: Vec<(i64, String)> = db
@@ -645,6 +763,8 @@ pub async fn mr_texts(db: &Db, mr: MergeRequestId) -> Result<Option<MrTexts>, Fo
         .await?;
     Ok(Some(MrTexts {
         project: ProjectId::new(project),
+        iid,
+        head_sha,
         title,
         description,
         notes,
@@ -664,6 +784,23 @@ pub async fn enqueue_merge_request(
         return Ok(0);
     };
     let mut written = 0;
+    for job in mr_jobs(&texts, mr, languages, origin, requested_by) {
+        if enqueue(db, &job).await? {
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+/// The jobs of a merge request's fields (the worker learns the class).
+fn mr_jobs(
+    texts: &MrTexts,
+    mr: MergeRequestId,
+    languages: &[Lang],
+    origin: Origin,
+    requested_by: Option<UserId>,
+) -> Vec<NewJob> {
+    let mut out = Vec::new();
     for (field, text) in texts.fields() {
         let hash = translate::sha256_hex(text);
         for target in languages {
@@ -671,7 +808,7 @@ pub async fn enqueue_merge_request(
                 translate::plan(text, *target),
                 translate::Plan::Translate(_)
             );
-            let job = NewJob {
+            out.push(NewJob {
                 subject_kind: SubjectKind::MergeRequest,
                 subject_id: mr.get(),
                 project: texts.project,
@@ -682,13 +819,10 @@ pub async fn enqueue_merge_request(
                 input_class: InputClass::Internal,
                 skipped,
                 requested_by,
-            };
-            if enqueue(db, &job).await? {
-                written += 1;
-            }
+            });
         }
     }
-    Ok(written)
+    out
 }
 
 /// What one sweep removed.
@@ -701,6 +835,24 @@ pub struct Swept {
 /// Retention (module docs).
 pub async fn sweep(db: &Db) -> Result<Swept, ForgeError> {
     const QUERY: &str = "llm.translate_sweep";
+    // Jobs first (every state older than the retention: a done or skipped
+    // job of an old text keeps nothing alive), then the chunks they used.
+    let jobs = db
+        .within(QUERY, async {
+            sqlx::query(
+                "DELETE FROM forge.translation_jobs WHERE id IN ( \
+                   SELECT id FROM forge.translation_jobs \
+                   WHERE state IN ('stale', 'failed', 'done', 'skipped') \
+                     AND updated_at < now() - make_interval(days => $1) LIMIT $2)",
+            )
+            .bind(RETENTION_DAYS)
+            .bind(SWEEP_BATCH)
+            .execute(db.write_pool())
+            .await
+            .map_err(|e| query_error(QUERY, e))
+        })
+        .await?
+        .rows_affected();
     let translations = db
         .within(QUERY, async {
             sqlx::query(
@@ -711,22 +863,6 @@ pub async fn sweep(db: &Db) -> Result<Swept, ForgeError> {
                                      WHERE j.state = 'done' \
                                        AND j.chunk_sha256s @> ARRAY[c.chunk_sha256]) \
                    LIMIT $2)",
-            )
-            .bind(RETENTION_DAYS)
-            .bind(SWEEP_BATCH)
-            .execute(db.write_pool())
-            .await
-            .map_err(|e| query_error(QUERY, e))
-        })
-        .await?
-        .rows_affected();
-    let jobs = db
-        .within(QUERY, async {
-            sqlx::query(
-                "DELETE FROM forge.translation_jobs WHERE id IN ( \
-                   SELECT id FROM forge.translation_jobs \
-                   WHERE state IN ('stale', 'failed') \
-                     AND updated_at < now() - make_interval(days => $1) LIMIT $2)",
             )
             .bind(RETENTION_DAYS)
             .bind(SWEEP_BATCH)

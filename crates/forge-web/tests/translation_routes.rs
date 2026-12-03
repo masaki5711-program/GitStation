@@ -129,16 +129,37 @@ impl World {
     }
 
     /// A cached translation of the title.
-    async fn translated(&self, body: &str, class: &str) {
+    /// A cached translation of the title (shared by any text with it).
+    async fn cached(&self, body: &str, class: &str) {
         self.t
             .exec_superuser(&format!(
                 "INSERT INTO forge.content_translations (chunk_sha256, source_lang, target_lang, \
                    prompt_version, model, model_digest, body, input_class) VALUES ('{}', 'ja', \
-                   'en', 1, 'qwen3.8:27b', '{}', '{body}', '{class}')",
+                   'en', 1, 'other:1b', '{}', '{body}', '{class}')",
                 sha256_hex(TITLE),
                 "0".repeat(64)
             ))
             .await;
+    }
+
+    /// This merge request's own job for the title, done by the worker
+    /// from a source of `class`.
+    async fn done(&self, class: &str) {
+        self.t
+            .exec_superuser(&format!(
+                "INSERT INTO forge.translation_jobs (subject_kind, subject_id, project_id, \
+                   field, source_sha256, target_lang, origin, state, input_class, model, \
+                   chunk_sha256s) SELECT 'merge_request', id, project_id, 'title', '{h}', 'en', \
+                   'backfill', 'done', '{class}', 'qwen3.8:27b', ARRAY['{h}'] \
+                 FROM forge.merge_requests",
+                h = sha256_hex(TITLE)
+            ))
+            .await;
+    }
+
+    async fn translated(&self, body: &str, class: &str) {
+        self.cached(body, "internal").await;
+        self.done(class).await;
     }
 
     async fn get(
@@ -250,6 +271,29 @@ async fn a_reader_gets_pending_then_ready_with_the_label() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = w.get(Some(session(w.developer)), "", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    w.t.drop_now().await;
+}
+
+#[tokio::test]
+async fn another_subjects_cached_translation_is_not_shown_as_this_ones() {
+    let w = World::new().await;
+    // The shared cache holds the title's chunk (another project translated
+    // the same words); this merge request has no job of its own.
+    w.cached("Fix the login screen bug", "internal").await;
+    let (status, body) = w.get(Some(session(w.developer)), "?lang=en", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let title = field(&body, "title");
+    assert_eq!(title["state"], "pending");
+    assert_eq!(title["body"], Value::Null);
+    assert_eq!(title["model"], Value::Null, "no other subject's model");
+    assert_eq!(title["translated_at"], Value::Null, "nor its time");
+    w.done("internal").await;
+    let (_, body) = w.get(Some(session(w.developer)), "?lang=en", None).await;
+    assert_eq!(
+        field(&body, "title")["model"],
+        "qwen3.8:27b",
+        "the job's own model"
+    );
     w.t.drop_now().await;
 }
 

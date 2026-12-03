@@ -214,7 +214,9 @@ async fn the_sweep_keeps_used_chunks_and_drops_orphans_after_thirty_days() {
         .await
         .expect("job");
     let id = due(db, 1).await.expect("due")[0].id;
-    finish(db, id, &["1".repeat(64)]).await.expect("done");
+    finish(db, id, &["1".repeat(64)], InputClass::Internal, "qwen3:27b")
+        .await
+        .expect("done");
     w.t.exec_superuser(
         "UPDATE forge.content_translations SET last_used_at = now() - interval '31 days'",
     )
@@ -228,6 +230,78 @@ async fn the_sweep_keeps_used_chunks_and_drops_orphans_after_thirty_days() {
     assert!(!left.contains_key(&"2".repeat(64)));
     let h = health(db).await.expect("health");
     assert_eq!((h.pending, h.translations), (0, 1));
+}
+
+#[tokio::test]
+async fn done_jobs_expire_after_thirty_days_and_then_their_chunks() {
+    let w = world().await;
+    let db = &w.t.db;
+    store(db, &translation('1', "kept once", InputClass::Internal))
+        .await
+        .expect("1");
+    let mut skipped = job(&w, "description", 'b', Origin::Backfill);
+    skipped.skipped = true;
+    enqueue(db, &skipped).await.expect("skipped");
+    enqueue(db, &job(&w, "title", 'a', Origin::Backfill))
+        .await
+        .expect("job");
+    let id = due(db, 1).await.expect("due")[0].id;
+    finish(db, id, &["1".repeat(64)], InputClass::Internal, "qwen3:27b")
+        .await
+        .expect("done");
+    w.t.exec_superuser(
+        "UPDATE forge.translation_jobs SET updated_at = now() - interval '31 days';          UPDATE forge.content_translations SET last_used_at = now() - interval '31 days'",
+    )
+    .await;
+    let swept = sweep(db).await.expect("sweep");
+    assert_eq!(
+        (swept.jobs, swept.translations),
+        (2, 1),
+        "done and skipped, then the chunk"
+    );
+    assert!(jobs_of(db, SubjectKind::MergeRequest, w.mr, Lang::En)
+        .await
+        .expect("jobs")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_persons_requests_are_capped_by_requested_at_in_one_transaction() {
+    let w = world().await;
+    let db = &w.t.db;
+    let user = UserId::new(
+        w.t.json_rows("SELECT id FROM forge.users WHERE username = 'alice'")
+            .await[0]["id"]
+            .as_i64()
+            .expect("alice"),
+    );
+    let mr = MergeRequestId::new(w.mr);
+    // Title and description into three languages: some are skipped rows,
+    // every written row counts.
+    let first = request_merge_request(db, mr, &Lang::ALL, user, 2)
+        .await
+        .expect("request");
+    assert_eq!(first.written, 2, "only the allowance is written");
+    assert!(first.limited);
+    assert_eq!(requests_last_minute(db, user).await.expect("count"), 2);
+    let again = request_merge_request(db, mr, &Lang::ALL, user, 2)
+        .await
+        .expect("request");
+    assert_eq!((again.written, again.limited), (0, true));
+    // Another change of the same rows (a backfill) does not count: the
+    // limit reads requested_at, not updated_at.
+    w.t.exec_superuser(
+        "UPDATE forge.translation_jobs SET requested_at = now() - interval '2 minutes'",
+    )
+    .await;
+    enqueue(db, &job(&w, "title", 'c', Origin::Backfill))
+        .await
+        .expect("backfill");
+    assert_eq!(requests_last_minute(db, user).await.expect("count"), 0);
+    let later = request_merge_request(db, mr, &[Lang::Id], user, 2)
+        .await
+        .expect("request");
+    assert!(later.written >= 1);
 }
 
 #[tokio::test]

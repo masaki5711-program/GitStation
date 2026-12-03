@@ -159,9 +159,11 @@ pub(crate) fn start(
             handles.push(super::merge_risk::spawn(
                 gateway.clone(), // clone: the task's own handle
                 db.clone(),      // clone: the task's own pool handle
-                review_source,
+                Arc::clone(&review_source),
                 stop.clone(), // clone: the task waits on its own receiver
             ));
+            let translate_review: Arc<dyn super::ai_review::ReviewSource> =
+                Arc::clone(&review_source);
             // Plan 23: the content translation in the `Idle` tier (only
             // with `llm.translate.enabled`; below everything else).
             if cfg.translate.enabled {
@@ -172,6 +174,9 @@ pub(crate) fn start(
                         provider.clone(), // clone: the provider answers /api/ps
                         Arc::new(super::translate::DbSources {
                             db: db.clone(), // clone: the source's own pool handle
+                            // The class of a merge request is the AI first
+                            // pass's (the same loader and marks).
+                            review: Some(Arc::clone(&translate_review)),
                             wiki: None,
                         }),
                         super::translate::Settings {

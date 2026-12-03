@@ -78,6 +78,10 @@ tempfile.workspace = true
 # The worker loop tests: paused time and captured JSON logs.
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
+# Plan 23 review: the translation end-to-end test reads the web route.
+axum.workspace = true
+http-body-util.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

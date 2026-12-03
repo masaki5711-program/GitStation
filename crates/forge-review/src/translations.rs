@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use forge_core::llm::translate::{self, Assembled, Lang};
 use forge_core::llm::InputClass;
-use forge_db::llm::translate::{self as store, JobState, Origin, SubjectKind};
+use forge_db::llm::translate::{self as store, JobState, SubjectKind};
 use forge_errors::{ErrorCode, ForgeError};
 
 /// The jobs one person may cause in a minute.
@@ -44,7 +44,7 @@ impl Default for TranslateSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            chunk_chars: translate::MAX_CHUNK_CHARS,
+            chunk_chars: 600,
             languages: Lang::ALL.to_vec(),
         }
     }
@@ -98,8 +98,16 @@ pub struct TranslationsView {
     pub fields: Vec<FieldView>,
 }
 
-/// Put one field together (pure): the chunk rows by hash, the field's job
-/// state, whether translation runs, and whether the reader is an agent.
+/// Put one field together (pure): the chunk rows by hash, this merge
+/// request's own job for the field, whether translation runs, and whether
+/// the reader is an agent.
+///
+/// A field is `ready` only when **its own** job is done for exactly this
+/// text (the job's source hash): a translation cached for another subject
+/// is never shown as this one's, and its time and model are the job's, so
+/// a reader learns nothing about other projects from the shared cache. The
+/// class is the higher of the job's (the source the worker read) and the
+/// chunks'.
 #[allow(clippy::too_many_arguments)] // the pure parts of one field, named
 pub fn field_view(
     field: &str,
@@ -107,10 +115,13 @@ pub fn field_view(
     lang: Lang,
     cap: usize,
     rows: &HashMap<String, store::ChunkRow>,
-    job: Option<JobState>,
+    job: Option<&store::Job>,
     enabled: bool,
     agent_reader: bool,
 ) -> FieldView {
+    let own_done = job.is_some_and(|j| {
+        j.state == JobState::Done && j.source_sha256 == translate::sha256_hex(text)
+    });
     let mut view = FieldView {
         field: field.to_owned(),
         state: FieldState::Pending,
@@ -123,13 +134,20 @@ pub fn field_view(
     match translate::assemble(text, lang, cap, |k| rows.get(k).map(|r| r.body.as_str())) {
         Assembled::SameLanguage => view.state = FieldState::SameLanguage,
         Assembled::Skipped => view.state = FieldState::Skipped,
-        Assembled::Missing { source, .. } => {
+        Assembled::Ready { source, .. } | Assembled::Missing { source, .. } if !own_done => {
             view.source_lang = Some(source);
-            view.state = if !enabled || job == Some(JobState::Failed) {
+            view.state = if !enabled || job.is_some_and(|j| j.state == JobState::Failed) {
                 FieldState::Unavailable
             } else {
                 FieldState::Pending
             };
+        }
+        Assembled::Missing { source, .. } => {
+            // Done, but a chunk is gone (swept with the cache): the job
+            // expires with it and the backfill asks again; never a poll
+            // that cannot end.
+            view.source_lang = Some(source);
+            view.state = FieldState::Unavailable;
         }
         Assembled::Ready { source, body } => {
             view.source_lang = Some(source);
@@ -137,11 +155,11 @@ pub fn field_view(
                 .iter()
                 .filter_map(|(k, _, _)| rows.get(k))
                 .collect();
-            let class = InputClass::of_parts(used.iter().map(|r| r.input_class));
-            let newest = used.iter().max_by(|a, b| a.created_at.cmp(&b.created_at));
-            view.model = newest.map(|r| r.model.clone()); // clone: the view owns it
-            view.prompt_version = newest.map(|r| r.prompt_version);
-            view.translated_at = newest.map(|r| r.created_at.clone()); // clone: as above
+            let job_class = job.map_or(InputClass::Confidential, |j| j.input_class);
+            let class = InputClass::of_parts(used.iter().map(|r| r.input_class).chain([job_class]));
+            view.model = job.and_then(|j| j.model.clone()); // clone: the view owns it
+            view.prompt_version = Some(translate::PROMPT_VERSION);
+            view.translated_at = job.map(|j| j.updated_at.clone()); // clone: as above
             if agent_reader && !class.shown_to_agents() {
                 view.state = FieldState::Withheld;
             } else {
@@ -210,11 +228,11 @@ impl crate::Review {
         keys.sort();
         keys.dedup();
         let rows = store::chunk_rows(&self.db, &keys, lang, translate::PROMPT_VERSION).await?;
-        let jobs: HashMap<String, JobState> =
+        let jobs: HashMap<String, store::Job> =
             store::jobs_of(&self.db, SubjectKind::MergeRequest, mr.id.get(), lang)
                 .await?
                 .into_iter()
-                .map(|j| (j.field, j.state))
+                .map(|j| (j.field.clone(), j)) // clone: the map's key
                 .collect();
         let agent = reader == AdviceReader::Agent;
         Ok(TranslationsView {
@@ -230,7 +248,7 @@ impl crate::Review {
                         lang,
                         cap,
                         &rows,
-                        jobs.get(field).copied(),
+                        jobs.get(field),
                         self.translate.enabled,
                         agent,
                     )
@@ -268,18 +286,22 @@ impl crate::Review {
         let user = proof.principal().user().ok_or_else(|| {
             ForgeError::new(ErrorCode::Internal).with_context("reason", "request_without_user")
         })?;
-        if store::requests_last_minute(&self.db, user).await? >= MAX_REQUESTS_PER_MINUTE {
-            return Err(ForgeError::new(ErrorCode::RateLimited)
-                .with_context("reason", "translation_requests")
-                .with_context("retry_after_s", 60));
-        }
         let mr = forge_db::review::get(&self.db, project, iid)
             .await?
             .ok_or_else(|| {
                 ForgeError::new(ErrorCode::Internal)
                     .with_context("reason", "decided_merge_request_missing")
             })?;
-        store::enqueue_merge_request(&self.db, mr.id, &[lang], Origin::OnDemand, Some(user)).await
+        // Counted and written in one transaction: at most the allowance.
+        let done =
+            store::request_merge_request(&self.db, mr.id, &[lang], user, MAX_REQUESTS_PER_MINUTE)
+                .await?;
+        if done.limited && done.written == 0 {
+            return Err(ForgeError::new(ErrorCode::RateLimited)
+                .with_context("reason", "translation_requests")
+                .with_context("retry_after_s", 60));
+        }
+        Ok(done.written)
     }
 }
 

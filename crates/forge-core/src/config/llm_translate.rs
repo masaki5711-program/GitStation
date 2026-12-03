@@ -5,9 +5,9 @@
 //! |---|---|---|
 //! | `llm.translate.enabled` | `false` | the worker translates only when this and `llm.enabled` are `true` |
 //! | `llm.translate.languages` | `ja,en,id` | the target languages, comma-separated, of `ja` / `en` / `id` |
-//! | `llm.translate.chunk_chars` | 1 200 | 200 ..= 1 200: one call's input (≈ tokens) |
-//! | `llm.translate.num_predict` | 1 600 | 64 ..= 1 600: one call's answer in tokens |
-//! | `llm.translate.timeout_ms` | 60 000 | 5 000 ..= 60 000: one call |
+//! | `llm.translate.chunk_chars` | 600 | 200 ..= 1 200: one call's input (≈ tokens; short calls keep the GPU free, plan 23 review) |
+//! | `llm.translate.num_predict` | 800 | 64 ..= 1 600: one call's answer in tokens |
+//! | `llm.translate.timeout_ms` | 25 000 | 5 000 ..= 60 000: one call (an in-flight call is also dropped when other work arrives) |
 //! | `llm.translate.duty_day_percent` | 15 | 1 ..= 100: the GPU share by day |
 //! | `llm.translate.duty_night_percent` | 50 | 1 ..= 100: by night |
 //! | `llm.translate.night_window` | `20:00-07:00` | `HH:MM-HH:MM` in `maintenance.window_time_zone` (may wrap midnight) |
@@ -63,9 +63,9 @@ impl Default for TranslateConfig {
         Self {
             enabled: false,
             languages: Lang::ALL.to_vec(),
-            chunk_chars: 1_200,
-            num_predict: 1_600,
-            timeout: Duration::from_millis(60_000),
+            chunk_chars: 600,
+            num_predict: 800,
+            timeout: Duration::from_millis(25_000),
             duty_day_percent: 15,
             duty_night_percent: 50,
             night_start_min: 20 * 60,
@@ -179,7 +179,7 @@ impl TranslateConfig {
             timeout: Duration::from_millis(u64::from(ranged(
                 get,
                 TIMEOUT_KEY,
-                60_000,
+                25_000,
                 (5_000, 60_000),
             )?)),
             duty_day_percent: ranged(get, DUTY_DAY_KEY, d.duty_day_percent, (1, 100))?,

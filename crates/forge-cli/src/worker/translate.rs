@@ -27,11 +27,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use forge_core::config::llm_translate::TranslateConfig;
-use forge_core::llm::translate::{self, Lang, Plan};
+use forge_core::llm::translate::{self, ChunkPlan, Lang, Plan};
 use forge_core::llm::{
     prepare, InputClass, InputLimits, InputPart, ModelRef, Purpose, SubjectKind,
 };
 use forge_core::{telemetry, MergeRequestId, RequestId};
+use forge_db::llm::review::ReviewCandidate;
 use forge_db::llm::translate::{
     self as store, Job, JobState, NewTranslation, Origin, SubjectKind as JobKind,
 };
@@ -44,6 +45,8 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::ai_review::{Load, Marks, ReviewSource};
+
 /// The task's name in logs.
 pub(crate) const NAME: &str = "llm_translate";
 /// How often the backfill looks for merge requests.
@@ -55,6 +58,12 @@ pub(crate) const IDLE_WAIT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_HOLD_WAIT: Duration = Duration::from_secs(60);
 /// A failed job is tried again after this, doubled per attempt (≤ 6 h).
 pub(crate) const RETRY_BASE_SECS: i64 = 10 * 60;
+/// A chunk the checks refused is asked again split smaller (a new prompt,
+/// soon); a piece below this many characters is not split again: the job
+/// gives up (FG-LLM-0011), never asking the identical prompt.
+pub(crate) const MIN_SPLIT_CHARS: usize = 150;
+/// The wait before a refused chunk is asked again in smaller pieces.
+pub(crate) const SPLIT_RETRY_SECS: i64 = 30;
 
 /// The boxed future of [`Sources::text`].
 pub(crate) type SourceFuture<'a> =
@@ -69,7 +78,49 @@ pub(crate) trait Sources: Send + Sync {
 /// Merge requests from the database; wiki pages from git (P5).
 pub(crate) struct DbSources {
     pub db: Db,
+    /// How a merge request's class is decided — the AI first pass's own
+    /// loader (`ai_review::GitSource`): a merge request whose change
+    /// touches a confidential path (or whose marks cannot be read) is
+    /// confidential, as its AI review is. `None` (tests only): internal.
+    pub review: Option<Arc<dyn ReviewSource>>,
     pub wiki: Option<Arc<dyn Sources>>,
+}
+
+/// The class of a merge request's text: the class its AI first pass would
+/// have (`forge_review::ai_review`: the title and description are internal,
+/// the input is confidential when a changed path is) — so a translation is
+/// withheld from agents exactly when the review advice is. Fail closed: a
+/// head that cannot be read yet is confidential.
+async fn mr_class(
+    review: &dyn ReviewSource,
+    texts: &store::MrTexts,
+    mr: MergeRequestId,
+) -> Result<InputClass, ForgeError> {
+    let Some(head) = texts.head_sha.as_deref() else {
+        return Ok(InputClass::Internal); // no commit, no change to mark
+    };
+    let candidate = ReviewCandidate {
+        mr,
+        project: texts.project,
+        iid: texts.iid,
+        head_sha: head.to_owned(),
+        mode: forge_core::llm::ReviewMode::Off,
+    };
+    let loaded = review.load(&candidate, &RequestId::generate()).await?;
+    Ok(match loaded {
+        Load::Ready(l) => {
+            let marked = l.diff.files.iter().any(|f| {
+                f.new_path.as_deref().is_some_and(|p| l.marks.contains(p))
+                    || f.old_path.as_deref().is_some_and(|p| l.marks.contains(p))
+            });
+            if marked || matches!(l.marks, Marks::All) {
+                InputClass::Confidential
+            } else {
+                InputClass::Internal
+            }
+        }
+        Load::NotReady | Load::Moved | Load::NoCommonHistory => InputClass::Confidential,
+    })
 }
 
 /// The text of `field` of a merge request's texts.
@@ -93,12 +144,18 @@ impl Sources for DbSources {
         Box::pin(async move {
             match job.subject_kind {
                 JobKind::MergeRequest => {
-                    let Some(texts) =
-                        store::mr_texts(&self.db, MergeRequestId::new(job.subject_id)).await?
-                    else {
+                    let mr = MergeRequestId::new(job.subject_id);
+                    let Some(texts) = store::mr_texts(&self.db, mr).await? else {
                         return Ok(None);
                     };
-                    Ok(field_text(&texts, &job.field).map(|t| (t, InputClass::Internal)))
+                    let Some(text) = field_text(&texts, &job.field) else {
+                        return Ok(None);
+                    };
+                    let class = match &self.review {
+                        Some(r) => mr_class(&**r, &texts, mr).await?,
+                        None => InputClass::Internal,
+                    };
+                    Ok(Some((text, class)))
                 }
                 JobKind::WikiPage => match &self.wiki {
                     Some(w) => w.text(job).await,
@@ -158,6 +215,9 @@ pub(crate) struct Translator {
     pub settings: Settings,
     pub gate: IdleGate,
     last_hold: Option<Hold>,
+    /// Today's GPU time was read back (no call starts before: a budget
+    /// that cannot be read is not taken as unused).
+    budget_loaded: bool,
 }
 
 fn retry_after(attempts: i16) -> i64 {
@@ -182,7 +242,22 @@ impl Translator {
             settings,
             gate,
             last_hold: None,
+            budget_loaded: false,
         }
+    }
+
+    /// Read today's GPU time back (after a restart the budget goes on).
+    async fn load_budget(&mut self) -> Result<(), ForgeError> {
+        let tz = &self.settings.time_zone;
+        let used = store::gpu_seconds_today(&self.db, tz)
+            .await
+            .map_err(|e| e.with_context("step", "budget_read"))?;
+        let (_, day) = store::local_clock(&self.db, tz)
+            .await
+            .map_err(|e| e.with_context("step", "budget_read"))?;
+        self.gate.set_used(day, used);
+        self.budget_loaded = true;
+        Ok(())
     }
 
     /// Enqueue the fields of merge requests the backfill finds (module
@@ -243,6 +318,10 @@ impl Translator {
 
     /// One step (module docs).
     pub(crate) async fn step(&mut self, request_id: &RequestId) -> Result<Step, ForgeError> {
+        if !self.budget_loaded {
+            // Held until it can be read (the caller logs the code).
+            self.load_budget().await?;
+        }
         let Some(mut job) = store::due(&self.db, 1).await?.into_iter().next() else {
             return Ok(Step::Nothing);
         };
@@ -273,7 +352,12 @@ impl Translator {
         )
         .await?;
         let Some((key, chunk, from)) = todo.iter().find(|(k, _, _)| !cached.contains_key(k)) else {
-            store::finish(&self.db, job.id, &keys).await?;
+            store::finish(&self.db, job.id, &keys, class, &self.settings.model.name).await?;
+            return Ok(Step::Worked);
+        };
+        let Some((ask_key, ask_text, ask_from)) =
+            self.next_piece(&job, key, chunk, *from, class).await?
+        else {
             return Ok(Step::Worked);
         };
         let (obs, night) = self.observe().await?;
@@ -297,9 +381,86 @@ impl Translator {
             return Ok(self.held(hold, wait, request_id).await);
         }
         self.last_hold = None;
-        self.translate_chunk(&job, key, chunk, *from, class, night, obs.day, request_id)
-            .await?;
+        self.translate_chunk(
+            &job, &ask_key, &ask_text, ask_from, class, night, obs.day, request_id,
+        )
+        .await?;
         Ok(Step::Worked)
+    }
+
+    /// What to ask for a missing chunk: the chunk itself, or — after the
+    /// checks refused it — the first missing piece of it split smaller
+    /// (halved per refusal). `None`: nothing to ask (the pieces were all
+    /// there and the chunk was put together, or it cannot be split again
+    /// and the job gave up).
+    async fn next_piece(
+        &self,
+        job: &Job,
+        key: &str,
+        chunk: &str,
+        from: Lang,
+        class: InputClass,
+    ) -> Result<Option<(String, String, Lang)>, ForgeError> {
+        let refused = job.last_error.as_deref() == Some(ErrorCode::TranslationOutputInvalid.id());
+        let level = if refused {
+            u32::try_from(job.attempts.max(0)).unwrap_or(0)
+        } else {
+            0
+        };
+        if level == 0 {
+            return Ok(Some((key.to_owned(), chunk.to_owned(), from)));
+        }
+        let sub_cap = self.settings.cap() >> level.min(16);
+        if sub_cap < MIN_SPLIT_CHARS {
+            store::fail_now(&self.db, job.id, ErrorCode::TranslationOutputInvalid.id()).await?;
+            return Ok(None);
+        }
+        let pieces = translate::chunks(chunk, sub_cap);
+        if pieces.len() < 2 {
+            // Already as small as it gets: the same prompt again would get
+            // the same answer.
+            store::fail_now(&self.db, job.id, ErrorCode::TranslationOutputInvalid.id()).await?;
+            return Ok(None);
+        }
+        let piece_keys: Vec<String> = pieces
+            .iter()
+            .map(|p| translate::sha256_hex(&p.text))
+            .collect();
+        let got = store::cached(
+            &self.db,
+            &piece_keys,
+            job.target,
+            translate::PROMPT_VERSION,
+            Some(&self.settings.model.digest),
+        )
+        .await?;
+        let mut texts = Vec::with_capacity(pieces.len());
+        for (p, k) in pieces.iter().zip(&piece_keys) {
+            match translate::chunk_plan(&p.text, from, job.target) {
+                ChunkPlan::Keep => texts.push(p.text.clone()), // clone: the joined text
+                ChunkPlan::Translate(f) => match got.get(k) {
+                    Some(r) => texts.push(r.body.clone()), // clone: as above
+                    None => return Ok(Some((k.clone(), p.text.clone(), f))), // clone: the ask
+                },
+            }
+        }
+        // Every piece is there: the chunk's translation, under its own key.
+        store::store(
+            &self.db,
+            &NewTranslation {
+                chunk_sha256: key.to_owned(),
+                source: from,
+                target: job.target,
+                prompt_version: translate::PROMPT_VERSION,
+                model: self.settings.model.name.clone(), // clone: the row owns it
+                model_digest: self.settings.model.digest.clone(), // clone: as above
+                body: translate::join(&pieces, &texts),
+                input_class: class,
+                llm_request_id: None,
+            },
+        )
+        .await?;
+        Ok(None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -377,6 +538,20 @@ impl Translator {
                 return Ok(());
             }
         };
+        if call.preempted {
+            // Other work arrived: the call was dropped. Not a failure — the
+            // duty rest still counts the time, the job is asked again.
+            self.gate.record(
+                CallOutcome::Answered {
+                    elapsed: call.elapsed,
+                    timing: None,
+                },
+                Instant::now(),
+                night,
+                day,
+            );
+            return Ok(());
+        }
         let outcome = if call.timed_out {
             CallOutcome::TimedOut {
                 elapsed: call.elapsed,
@@ -430,6 +605,9 @@ impl Translator {
                         reason = %reason(&e),
                         "a translation was refused by the checks; the original is shown"
                     );
+                    // Asked again soon, split smaller (`next_piece`).
+                    store::retry(&self.db, job.id, e.code().id(), SPLIT_RETRY_SECS).await?;
+                    return Ok(());
                 }
                 store::retry(&self.db, job.id, e.code().id(), retry_after(job.attempts)).await?;
             }
@@ -459,11 +637,6 @@ pub(crate) fn spawn(mut t: Translator, mut stop: watch::Receiver<bool>) -> JoinH
     tokio::spawn(async move {
         let mut next_backfill = Instant::now();
         let mut failing: Option<ErrorCode> = None;
-        if let Ok(used) = store::gpu_seconds_today(&t.db, &t.settings.time_zone).await {
-            if let Ok((_, day)) = store::local_clock(&t.db, &t.settings.time_zone).await {
-                t.gate.set_used(day, used);
-            }
-        }
         loop {
             if *stop.borrow() {
                 return;

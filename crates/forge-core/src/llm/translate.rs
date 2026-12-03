@@ -44,6 +44,9 @@ pub const MAX_RATIO: f64 = 5.0;
 const RATIO_MIN_LETTERS: usize = 20;
 
 const OPEN: char = '⟦';
+/// The delimiters of the source in [`user_message`].
+const SOURCE_OPEN: &str = "<<<SOURCE";
+const SOURCE_CLOSE: &str = "SOURCE>>>";
 const CLOSE: char = '⟧';
 
 /// A display language (the web UI's three).
@@ -350,7 +353,14 @@ fn protect_line(p: &mut Protector, line: &str) {
         let at_word_start =
             !prev.is_some_and(|pc| word_char(pc) || matches!(pc, '.' | '/' | '-' | '&'));
         let mut take: Option<usize> = None;
-        if c == OPEN || c == CLOSE {
+        if let Some(d) = [SOURCE_OPEN, SOURCE_CLOSE]
+            .into_iter()
+            .find(|d| rest.starts_with(d))
+        {
+            // The prompt's own delimiters in the text (an attempt to end
+            // the data early): a protected piece, never seen by the model.
+            take = Some(d.len());
+        } else if c == OPEN || c == CLOSE {
             take = Some(c.len_utf8());
         } else if c == '`' {
             let run = rest.chars().take_while(|x| *x == '`').count();

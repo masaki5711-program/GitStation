@@ -97,6 +97,12 @@ CREATE TABLE forge.translation_jobs (
     last_error      text CONSTRAINT translation_jobs_last_error
         CHECK (last_error ~ '^FG-[A-Z]+-[0-9]{4}$'),
     requested_by    bigint REFERENCES forge.users (id),
+    -- When a person last asked for this job (the request route's limit).
+    requested_at    timestamptz,
+    -- `name:tag` of the model that finished the job (the reader shows the
+    -- job's own model and time, never another subject's).
+    model           text CONSTRAINT translation_jobs_model
+        CHECK (char_length(model) BETWEEN 1 AND 200),
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT translation_jobs_one UNIQUE (subject_kind, subject_id, field, target_lang)
@@ -104,6 +110,8 @@ CREATE TABLE forge.translation_jobs (
 CREATE INDEX translation_jobs_due ON forge.translation_jobs (state, origin, next_attempt_at)
     WHERE state = 'pending';
 CREATE INDEX translation_jobs_project ON forge.translation_jobs (project_id);
+CREATE INDEX translation_jobs_requests ON forge.translation_jobs (requested_by, requested_at)
+    WHERE requested_at IS NOT NULL;
 CREATE INDEX translation_jobs_chunks ON forge.translation_jobs USING gin (chunk_sha256s);
 GRANT SELECT, INSERT, UPDATE, DELETE ON forge.translation_jobs TO forge_app;
 GRANT SELECT ON forge.translation_jobs TO forge_ro;

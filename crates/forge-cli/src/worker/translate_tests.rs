@@ -50,7 +50,7 @@ impl LlmProvider for Scripted {
             self.calls.fetch_add(1, Ordering::SeqCst);
             assert_eq!(
                 request.num_predict,
-                Some(1600),
+                Some(800),
                 "the idle tier bounds the answer"
             );
             assert_eq!(request.num_ctx, 12_288, "the configured context: no reload");
@@ -182,6 +182,7 @@ fn translator(w: &World, provider: Arc<Scripted>, loaded: bool) -> Translator {
         Arc::new(Ps(loaded)),
         Arc::new(DbSources {
             db: w.t.db.clone(),
+            review: None,
             wiki: None,
         }),
         settings(),
@@ -316,6 +317,94 @@ async fn a_refused_answer_retries_the_job_later() {
         Step::Nothing,
         "it waits"
     );
+    // A title cannot be split smaller: never the identical prompt again.
+    due_now(&w).await;
+    assert_eq!(t.step(&rid("r-3")).await.expect("step"), Step::Worked);
+    let title = jobs(&w)
+        .await
+        .into_iter()
+        .find(|j| j.field == "title")
+        .expect("title");
+    assert_eq!(title.state, JobState::Failed);
+    assert_eq!(title.last_error.as_deref(), Some("FG-LLM-0011"));
+}
+
+/// Make every pending job due now (the test does not wait its backoff).
+async fn due_now(w: &World) {
+    w.t.exec_superuser("UPDATE forge.translation_jobs SET next_attempt_at = now()")
+        .await;
+}
+
+const LONG: &str = "ワーカーは毎秒キューを読み、空きができると次の仕事を始めます。そのあと結果とかかった時間を仕事の表に記録し、運用者が後から確かめられるようにします。記録は九十日のあいだ残り、そのあとは自動で消えます。\n\nデプロイの段階はリリースを各サーバーに順に写します。写すたびにヘルスチェックを確かめ、時間内に通らなければそのサーバーを前の版に戻します。戻したことは運用者に知らせ、次のサーバーには進みません。";
+
+#[tokio::test]
+async fn a_refused_chunk_is_asked_again_split_smaller() {
+    let w = world(TITLE).await;
+    let provider = Scripted::new(&[
+        r#"{"text": "OK"}"#,
+        r#"{"text": "The worker reads the queue every second and starts the next job when a slot is free. It then records the result and the time it took in the job table so that operators can check it later. The record is kept for ninety days and is then deleted automatically."}"#,
+        r#"{"text": "The deploy step copies the release to every server in turn. After each copy it checks the health endpoint and rolls the server back to the previous version when the check does not pass in time. It tells the operators about the rollback and does not go on to the next server."}"#,
+    ]);
+    let mut t = translator(&w, provider.clone(), true);
+    t.sources = Arc::new(Fixed(LONG.to_owned(), InputClass::Internal));
+    // One chunk of the whole text; halved, one piece per paragraph.
+    t.settings.cfg.chunk_chars = 300;
+    store::enqueue_merge_request(&w.t.db, w.mr, &[Lang::En], Origin::OnDemand, None)
+        .await
+        .expect("enqueued");
+    for i in 0..6 {
+        due_now(&w).await;
+        let step = t.step(&rid(&format!("r-{i}"))).await.expect("step");
+        assert_ne!(step, Step::Nothing, "step {i}");
+        let done = store::jobs_of(&w.t.db, JobKind::MergeRequest, w.mr.get(), Lang::En)
+            .await
+            .expect("jobs")
+            .into_iter()
+            .any(|j| j.field == "title" && j.state == JobState::Done);
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        3,
+        "the whole, then two halves"
+    );
+    let rows = store::chunk_rows(
+        &w.t.db,
+        &[translate::sha256_hex(LONG)],
+        Lang::En,
+        translate::PROMPT_VERSION,
+    )
+    .await
+    .expect("rows");
+    let body = &rows.values().next().expect("the chunk, put together").body;
+    assert!(
+        body.contains("worker") && body.contains("deploy step"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_budget_holds_without_a_call() {
+    let w = world(TITLE).await;
+    let provider = Scripted::new(&[GOOD]);
+    let mut t = translator(&w, provider.clone(), true);
+    t.settings.time_zone = "Nowhere/Invalid_Zone".to_owned();
+    store::enqueue_merge_request(&w.t.db, w.mr, &[Lang::En], Origin::OnDemand, None)
+        .await
+        .expect("enqueued");
+    let e = t.step(&rid("r-1")).await.expect_err("held");
+    assert!(e.code().id().starts_with("FG-DB-"), "{e}");
+    assert!(e
+        .context()
+        .iter()
+        .any(|(k, v)| *k == "step" && v == "budget_read"));
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        0,
+        "never a call on an unknown budget"
+    );
 }
 
 #[tokio::test]
@@ -340,4 +429,148 @@ async fn a_confidential_source_keeps_its_class() {
         rows.values().next().expect("cached").input_class,
         InputClass::Confidential
     );
+}
+
+/// The AI first pass's loader, answering that the change's marks could not
+/// be read (fail closed: every path confidential).
+struct MarksUnreadable;
+
+impl ReviewSource for MarksUnreadable {
+    fn load<'a>(
+        &'a self,
+        _: &'a ReviewCandidate,
+        _: &'a RequestId,
+    ) -> super::super::ai_review::LoadFuture<'a> {
+        Box::pin(async {
+            Ok(Load::Ready(Box::new(super::super::ai_review::Loaded {
+                title: String::new(),
+                description: String::new(),
+                diff: forge_git::browse::Diff {
+                    files: Vec::new(),
+                    truncated: false,
+                },
+                marks: Marks::All,
+            })))
+        })
+    }
+}
+
+/// The route never looks a branch up.
+struct NoBranches;
+
+impl forge_review::BranchProbe for NoBranches {
+    fn branch_head<'a>(
+        &'a self,
+        _: forge_core::RepoId,
+        _: &'a forge_core::RefName,
+        _: &'a str,
+    ) -> forge_core::namespace_resolver::LookupFuture<'a, forge_core::ObjectId> {
+        Box::pin(async {
+            Err(ForgeError::new(ErrorCode::Internal).with_context("reason", "no_branch_lookup"))
+        })
+    }
+}
+
+async fn get_translations(w: &World, who: forge_auth::Principal) -> serde_json::Value {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let state = forge_web::AppState::new(
+        "test",
+        Vec::new(),
+        Arc::new(w.t.db.clone()),
+        forge_web::Lookups {
+            namespaces: Arc::new(w.t.db.clone()),
+            projects: Arc::new(w.t.db.clone()),
+        },
+    )
+    .with_review(
+        forge_review::Review::new(w.t.db.clone(), Arc::new(NoBranches)).with_translation(
+            forge_review::translations::TranslateSettings {
+                enabled: true,
+                chunk_chars: 600,
+                languages: vec![Lang::En],
+            },
+        ),
+    );
+    let mut req = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "/api/v1/projects/{}/merge-requests/1/translations?lang=en",
+            w.project.get()
+        ))
+        .body(axum::body::Body::empty())
+        .expect("request");
+    req.extensions_mut().insert(who);
+    let res = forge_web::app(state, forge_web::AppConfig::default())
+        .expect("router")
+        .oneshot(req)
+        .await
+        .expect("infallible");
+    assert_eq!(res.status(), axum::http::StatusCode::OK);
+    let raw = res.into_body().collect().await.expect("body").to_bytes();
+    serde_json::from_slice(&raw).expect("json")
+}
+
+#[tokio::test]
+async fn a_confidential_merge_request_is_translated_and_withheld_from_agents() {
+    let w = world(TITLE).await;
+    let owner = forge_core::UserId::new(
+        w.t.json_rows("SELECT id FROM forge.users WHERE username = 'alice'")
+            .await[0]["id"]
+            .as_i64()
+            .expect("alice"),
+    );
+    let provider = Scripted::new(&[GOOD]);
+    let mut t = translator(&w, provider, true);
+    t.sources = Arc::new(DbSources {
+        db: w.t.db.clone(),
+        review: Some(Arc::new(MarksUnreadable)),
+        wiki: None,
+    });
+    store::enqueue_merge_request(&w.t.db, w.mr, &[Lang::En], Origin::OnDemand, None)
+        .await
+        .expect("enqueued");
+    for i in 0..2 {
+        assert_eq!(
+            t.step(&rid(&format!("r-{i}"))).await.expect("step"),
+            Step::Worked
+        );
+    }
+    let title = jobs(&w)
+        .await
+        .into_iter()
+        .find(|j| j.field == "title")
+        .expect("title");
+    assert_eq!(title.state, JobState::Done);
+    assert_eq!(title.input_class, InputClass::Confidential);
+    let person = forge_auth::Principal::authenticated(
+        owner,
+        false,
+        true,
+        forge_auth::Credential::Session,
+        forge_auth::AccountKind::Human,
+    );
+    let field = |body: &serde_json::Value| {
+        body["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .find(|f| f["field"] == "title")
+            .cloned()
+            .expect("title")
+    };
+    let seen = get_translations(&w, person).await;
+    assert_eq!(field(&seen)["state"], "ready", "{seen}");
+    assert_eq!(field(&seen)["body"], "Fix the login screen bug");
+    let agent = forge_auth::Principal::authenticated(
+        owner,
+        false,
+        true,
+        forge_auth::Credential::Token(vec![forge_auth::Scope::ReadApi]),
+        forge_auth::AccountKind::Human,
+    )
+    .as_agent(true);
+    let hidden = get_translations(&w, agent).await;
+    assert_eq!(field(&hidden)["state"], "withheld", "{hidden}");
+    assert!(!hidden.to_string().contains("login screen"), "{hidden}");
 }
