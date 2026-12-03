@@ -43,6 +43,7 @@ impl LlmProvider for Fake {
                     content,
                     input_tokens: 50,
                     output_tokens: 5,
+                    timing: None,
                 }),
                 Some(Err(code)) => Err(ForgeError::new(code).with_context("reason", "connect")),
                 None => Err(ForgeError::new(ErrorCode::LlmUnavailable)
@@ -478,6 +479,7 @@ async fn the_ollama_provider_speaks_the_chat_and_tags_api() {
         system: "sys".to_owned(),
         user: "data".to_owned(),
         num_ctx: 8192,
+        num_predict: None,
     };
     let reply = provider.chat(&request).await.expect("reply");
     assert_eq!(reply.content, "{\"summary\": \"ok\"}");
@@ -518,6 +520,7 @@ async fn ollama_failures_are_unavailable_with_a_reason() {
         system: "s".to_owned(),
         user: "u".to_owned(),
         num_ctx: 8192,
+        num_predict: None,
     };
     let err = provider.chat(&request).await.expect_err("500");
     assert_eq!(err.code(), ErrorCode::LlmUnavailable);
@@ -623,4 +626,142 @@ async fn submit_with_checks_the_answer_with_the_callers_check() {
         .expect("paused")
         .is_none());
     assert!(records.states().is_empty());
+}
+
+fn translation(text: &str) -> (Submission, forge_core::llm::translate::Protected) {
+    use forge_core::llm::translate::{protect, user_message, Lang};
+    let p = protect(text);
+    let mut s = submission(Purpose::Translate, InputClass::Internal);
+    s.prompt = prompts::translate();
+    s.input = prepare(
+        vec![InputPart::new(
+            "source",
+            InputClass::Internal,
+            user_message(&p, Lang::En, Lang::Ja),
+        )],
+        &InputLimits::default(),
+    )
+    .expect("input");
+    (s, p)
+}
+
+const LIMITS: IdleLimits = IdleLimits {
+    num_predict: 1600,
+    timeout: Duration::from_secs(60),
+};
+
+#[tokio::test]
+async fn an_idle_call_is_recorded_in_the_idle_tier_and_checked_once() {
+    use forge_core::llm::translate::{check_answer, Lang};
+    let (s, p) = translation("Please review the deploy script before Friday, it changed.");
+    let good = r#"{"text": "金曜までにデプロイのスクリプトを確認してください。変わりました。"}"#;
+    let records = Arc::new(Memory::default());
+    let gw = Gateway::new(
+        config(false),
+        Arc::new(Fake::answering(vec![Ok(good.to_owned())])),
+        records.clone(),
+    );
+    let call = gw
+        .submit_idle(s, LIMITS, |raw| check_answer(raw, &p, Lang::En, Lang::Ja))
+        .await
+        .expect("admitted")
+        .expect("not paused");
+    assert!(call.result.expect("valid").contains("デプロイ"));
+    assert!(!call.timed_out);
+    assert_eq!(records.states(), vec![("succeeded", None)]);
+    assert_eq!(
+        records.requests.lock().expect("lock")[0].0.priority,
+        Priority::Idle
+    );
+    assert_eq!(gw.queue_len(), (0, 0));
+    assert_eq!(
+        gw.idle_snapshot().last_other_end,
+        None,
+        "an idle call does not start the quiet period"
+    );
+
+    // A refused answer: no retry within the call, FG-LLM-0011 recorded.
+    let (s, p) = translation("Please review the deploy script before Friday, it changed.");
+    let fake = Arc::new(Fake::answering(vec![Ok(r#"{"text": "OK"}"#.to_owned())]));
+    let records = Arc::new(Memory::default());
+    let gw = Gateway::new(config(false), fake.clone(), records.clone());
+    let call = gw
+        .submit_idle(s, LIMITS, |raw| check_answer(raw, &p, Lang::En, Lang::Ja))
+        .await
+        .expect("admitted")
+        .expect("not paused");
+    assert_eq!(
+        call.result.expect_err("refused").code(),
+        ErrorCode::TranslationOutputInvalid
+    );
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "one call only");
+    assert_eq!(records.states(), vec![("failed", Some("FG-LLM-0011"))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_call_times_out_and_says_so() {
+    let (s, _) = translation("Please review the deploy script before Friday, it changed.");
+    let fake = Arc::new(Fake {
+        gate: Some(Arc::new(Notify::new())),
+        ..Fake::default()
+    });
+    let records = Arc::new(Memory::default());
+    let gw = Gateway::new(config(false), fake, records.clone());
+    let call = gw
+        .submit_idle(s, LIMITS, |raw| Ok(raw.to_owned()))
+        .await
+        .expect("admitted")
+        .expect("not paused");
+    assert!(call.timed_out);
+    assert_eq!(
+        call.result.expect_err("timeout").code(),
+        ErrorCode::LlmUnavailable
+    );
+    assert_eq!(records.states(), vec![("failed", Some("FG-LLM-0001"))]);
+    assert_eq!(gw.queue_len(), (0, 0), "the slot is free again");
+}
+
+#[tokio::test]
+async fn an_idle_request_waits_behind_any_other_tier() {
+    let (s, _) = translation("Please review the deploy script before Friday, it changed.");
+    let gate = Arc::new(Notify::new());
+    let fake = Arc::new(Fake {
+        answers: Mutex::new(vec![Ok("x".to_owned()), Ok(GOOD.to_owned())]),
+        gate: Some(gate.clone()),
+        ..Fake::default()
+    });
+    let records = Arc::new(Memory::default());
+    let mut cfg = config(false);
+    cfg.concurrency = 2;
+    let gw = Gateway::new(cfg, fake, records);
+    let review = tokio::spawn({
+        let gw = gw.clone();
+        async move {
+            gw.submit(submission(Purpose::MrReview, InputClass::Internal))
+                .await
+        }
+    });
+    while gw.queue_len().1 == 0 {
+        tokio::task::yield_now().await;
+    }
+    let idle = tokio::spawn({
+        let gw = gw.clone();
+        async move { gw.submit_idle(s, LIMITS, |raw| Ok(raw.to_owned())).await }
+    });
+    while gw.queue_len().0 == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(gw.queue_len(), (1, 1), "a free slot, but the review runs");
+    gate.notify_one();
+    assert!(matches!(
+        review.await.expect("join").expect("ran"),
+        Outcome::Advised(_)
+    ));
+    assert!(gw.idle_snapshot().last_other_end.is_some());
+    while gw.queue_len().1 == 0 {
+        tokio::task::yield_now().await;
+    }
+    gate.notify_one();
+    let call = idle.await.expect("join").expect("ran").expect("not paused");
+    assert_eq!(call.result.expect("raw"), "x");
 }

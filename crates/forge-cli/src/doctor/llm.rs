@@ -220,6 +220,8 @@ fn gate_line(answer: Result<Kanflow, ForgeError>) -> Check {
             KANFLOW_GATE,
             "busy: a Kanflow user waits (forge starts only interactive work)",
         ),
+        // Never a probe's answer (no gate configured is decided before).
+        Ok(Kanflow::NoGate) => ok(KANFLOW_GATE, "no Kanflow gate configured"),
         Ok(Kanflow::Unreachable) => warn(
             KANFLOW_GATE,
             &format!("the answer is not Kanflow's ai-busy: {THROTTLED}"),

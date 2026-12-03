@@ -41,7 +41,7 @@ pub use output::{
 };
 pub use provider::{
     generate_checked, generate_checked_with, ChatFuture, ChatReply, ChatRequest, CheckedWith,
-    Generated, LlmProvider,
+    Generated, LlmProvider, ReplyTiming,
 };
 
 /// The most findings one advice keeps (plan 19 §3.1, §4).

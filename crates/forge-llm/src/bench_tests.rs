@@ -44,6 +44,7 @@ impl<F: Fn(&str) -> Result<String, ErrorCode> + Send + Sync> LlmProvider for Mod
                     content,
                     input_tokens: 10,
                     output_tokens: 10,
+                    timing: None,
                 }),
                 Err(code) => Err(ForgeError::new(code).with_context("reason", "scripted")),
             }

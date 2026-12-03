@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use forge_errors::{ErrorCode, ForgeError};
 
@@ -27,6 +28,31 @@ pub struct ChatRequest {
     /// The context window (the same as every other user of the shared
     /// Ollama, so the model is not reloaded: plan 19 §0.3 7).
     pub num_ctx: u32,
+    /// The longest answer in tokens (Ollama's `num_predict`; `None`: not
+    /// sent, the server's default). The `Idle` tier bounds it (plan 23).
+    pub num_predict: Option<u32>,
+}
+
+/// What the provider reported about the time of one call (Ollama's
+/// `total_duration`, `eval_duration`, `eval_count`): the idle gate compares
+/// it with the caller's own clock (plan 23: another user of the GPU shows
+/// as a wait outside the model or as a slower generation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyTiming {
+    /// The provider's whole handling of the call (load + prompt + answer).
+    pub total: Duration,
+    /// Generating the answer.
+    pub eval: Duration,
+    /// Tokens generated.
+    pub eval_count: u32,
+}
+
+impl ReplyTiming {
+    /// Generated tokens per second (`None`: no generation time).
+    pub fn tokens_per_second(&self) -> Option<f64> {
+        let secs = self.eval.as_secs_f64();
+        (secs > 0.0 && self.eval_count > 0).then(|| f64::from(self.eval_count) / secs)
+    }
 }
 
 /// The model's answer.
@@ -35,6 +61,8 @@ pub struct ChatReply {
     pub content: String,
     pub input_tokens: u32,
     pub output_tokens: u32,
+    /// `None`: the provider did not say.
+    pub timing: Option<ReplyTiming>,
 }
 
 /// The boxed future of [`LlmProvider::chat`].

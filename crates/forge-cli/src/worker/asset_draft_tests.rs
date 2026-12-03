@@ -91,6 +91,7 @@ impl LlmProvider for Scripted {
                     content,
                     input_tokens: 10,
                     output_tokens: 5,
+                    timing: None,
                 }),
                 Err(code) => Err(ForgeError::new(code).with_context("reason", "scripted")),
             }

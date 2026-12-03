@@ -17,6 +17,11 @@
 //!    reviews and a review waits, it goes first — interactive work cannot
 //!    starve reviews.
 //! 5. Otherwise the highest (effective) tier, oldest first.
+//! 6. `Idle` (ADR-0039 Amendment 2026-12-03, the content translation) is
+//!    never promoted, starts only when no other tier waits and nothing
+//!    runs, and its GPU time is not part of the review reserve's history
+//!    ([`Scheduler::finished_idle`]). The idle gate (`crate::idle`) decides
+//!    before the request is even submitted.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -39,6 +44,10 @@ pub enum Kanflow {
     Busy,
     /// Kanflow did not answer: treated as idle, throttled.
     Unreachable,
+    /// No Kanflow gate is configured: idle for every tier but `Idle`, whose
+    /// gate cannot tell whether Kanflow's users wait (night only, plan 23
+    /// Q5).
+    NoGate,
 }
 
 /// The world outside the queue.
@@ -54,6 +63,8 @@ pub enum Held {
     KanflowBusy,
     KanflowUnreachable,
     GpuEval,
+    /// An `Idle` request while other work waits or runs.
+    QueueBusy,
 }
 
 impl Held {
@@ -62,6 +73,7 @@ impl Held {
             Self::KanflowBusy => "kanflow_busy",
             Self::KanflowUnreachable => "kanflow_unreachable",
             Self::GpuEval => "gpu_eval",
+            Self::QueueBusy => "queue_busy",
         }
     }
 }
@@ -82,6 +94,9 @@ pub struct Scheduler {
     /// (ended at, busy time, was a review) of the recent runs.
     history: VecDeque<(Instant, Duration, bool)>,
     last_throttled_start: Option<Instant>,
+    /// When the last request of another tier than `Idle` ended (the idle
+    /// gate's quiet period).
+    last_other_end: Option<Instant>,
 }
 
 impl Scheduler {
@@ -92,7 +107,18 @@ impl Scheduler {
             waiting: Vec::new(),
             history: VecDeque::new(),
             last_throttled_start: None,
+            last_other_end: None,
         }
+    }
+
+    /// When the last non-`Idle` request ended (`None`: none yet).
+    pub fn last_other_end(&self) -> Option<Instant> {
+        self.last_other_end
+    }
+
+    /// Whether a request of another tier than `Idle` waits.
+    pub fn other_waiting(&self) -> bool {
+        self.waiting.iter().any(|w| w.priority != Priority::Idle)
     }
 
     pub fn running(&self) -> usize {
@@ -133,7 +159,14 @@ impl Scheduler {
     pub fn finished(&mut self, busy: Duration, review: bool, now: Instant) {
         self.running = self.running.saturating_sub(1);
         self.history.push_back((now, busy, review));
+        self.last_other_end = Some(now);
         self.prune(now);
+    }
+
+    /// A started `Idle` request ended: its GPU time is not part of the
+    /// review reserve's history, and it does not restart the quiet period.
+    pub fn finished_idle(&mut self) {
+        self.running = self.running.saturating_sub(1);
     }
 
     fn prune(&mut self, now: Instant) {
@@ -176,6 +209,9 @@ impl Scheduler {
         if effective == Priority::Interactive {
             return None;
         }
+        if effective == Priority::Idle && (self.running > 0 || self.other_waiting()) {
+            return Some(Held::QueueBusy);
+        }
         match cond.kanflow {
             Kanflow::Busy => return Some(Held::KanflowBusy),
             Kanflow::Unreachable => {
@@ -186,9 +222,9 @@ impl Scheduler {
                     return Some(Held::KanflowUnreachable);
                 }
             }
-            Kanflow::Idle => {}
+            Kanflow::Idle | Kanflow::NoGate => {}
         }
-        if cond.gpu_eval_running && effective == Priority::Batch {
+        if cond.gpu_eval_running && matches!(effective, Priority::Batch | Priority::Idle) {
             return Some(Held::GpuEval);
         }
         None
@@ -341,6 +377,82 @@ mod tests {
         assert_eq!(picked, None, "one per minute");
         assert_eq!(held, vec![(2, Held::KanflowUnreachable)]);
         assert_eq!(s.pick(at(t0, 61), down).0, Some(2));
+    }
+
+    #[test]
+    fn idle_is_never_promoted() {
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(1);
+        s.enqueue(1, Priority::Idle, t0);
+        s.enqueue(2, Priority::Batch, at(t0, 3600));
+        // An hour later the idle request is still below a fresh batch one.
+        let (picked, held) = s.pick(at(t0, 3601), Conditions::default());
+        assert_eq!(picked, Some(2));
+        assert!(held.contains(&(1, Held::QueueBusy)));
+    }
+
+    #[test]
+    fn idle_starts_only_with_an_empty_queue_and_nothing_running() {
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(2);
+        s.enqueue(1, Priority::Review, t0);
+        assert_eq!(s.pick(at(t0, 1), Conditions::default()).0, Some(1));
+        // Concurrency 2 leaves a slot, but something runs: idle waits.
+        s.enqueue(2, Priority::Idle, at(t0, 2));
+        let (picked, held) = s.pick(at(t0, 3), Conditions::default());
+        assert_eq!(picked, None);
+        assert_eq!(held, vec![(2, Held::QueueBusy)]);
+        s.finished(Duration::from_secs(4), true, at(t0, 6));
+        // Another tier waits: it goes first.
+        s.enqueue(3, Priority::Batch, at(t0, 7));
+        assert_eq!(s.pick(at(t0, 8), Conditions::default()).0, Some(3));
+        s.finished(Duration::from_secs(1), false, at(t0, 9));
+        assert_eq!(s.last_other_end(), Some(at(t0, 9)));
+        assert_eq!(s.pick(at(t0, 10), Conditions::default()).0, Some(2));
+        s.finished_idle();
+        assert_eq!(s.running(), 0);
+        assert_eq!(
+            s.last_other_end(),
+            Some(at(t0, 9)),
+            "idle work is not 'other'"
+        );
+    }
+
+    #[test]
+    fn idle_is_held_while_other_work_is_held() {
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(1);
+        let busy = Conditions {
+            kanflow: Kanflow::Busy,
+            gpu_eval_running: false,
+        };
+        s.enqueue(1, Priority::Batch, t0);
+        s.enqueue(2, Priority::Idle, t0);
+        let (picked, held) = s.pick(at(t0, 1), busy);
+        assert_eq!(picked, None);
+        assert!(held.contains(&(2, Held::QueueBusy)));
+        assert!(s.cancel(1));
+        let (picked, held) = s.pick(at(t0, 2), busy);
+        assert_eq!(picked, None);
+        assert_eq!(held, vec![(2, Held::KanflowBusy)]);
+        let bench = Conditions {
+            kanflow: Kanflow::NoGate,
+            gpu_eval_running: true,
+        };
+        assert_eq!(s.pick(at(t0, 3), bench).1, vec![(2, Held::GpuEval)]);
+    }
+
+    #[test]
+    fn idle_time_is_not_part_of_the_review_reserve() {
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(1);
+        s.enqueue(1, Priority::Review, t0);
+        assert_eq!(s.pick(at(t0, 1), Conditions::default()).0, Some(1));
+        s.finished(Duration::from_secs(10), true, at(t0, 11));
+        s.enqueue(2, Priority::Idle, at(t0, 12));
+        assert_eq!(s.pick(at(t0, 13), Conditions::default()).0, Some(2));
+        s.finished_idle();
+        assert_eq!(s.review_share(), Some(100), "idle GPU time is not counted");
     }
 
     #[test]

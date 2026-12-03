@@ -348,6 +348,7 @@ impl LlmProvider for Scripted {
                 content,
                 input_tokens: 100,
                 output_tokens: 10,
+                timing: None,
             })
         })
     }
@@ -359,6 +360,7 @@ fn chat_request(input: &PreparedInput) -> ChatRequest {
         system: "Review.".to_owned(),
         user: input.render(),
         num_ctx: 8192,
+        num_predict: None,
     }
 }
 
