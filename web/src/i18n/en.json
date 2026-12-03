@@ -2641,5 +2641,14 @@
     "made": "Made {{at}}",
     "next": "To use it, check the draft branch’s changes, then bring them into {{source}}.",
     "suggestionOnly": "A suggestion only. The merge request is unchanged (nothing is approved, merged or marked ready)."
+  },
+  "translation": {
+    "mark": "Machine translation (AI)",
+    "showing": "This page is shown in machine translation (AI). It may contain errors.",
+    "original": "Showing the original.",
+    "pending": "Showing the original. The translation is made when the GPU is free.",
+    "failed": "The translation could not be loaded. Showing the original.",
+    "showOriginal": "Show original",
+    "showTranslation": "Show translation"
   }
 }

@@ -741,6 +741,17 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "/api/v1/projects/{id}/merge-requests/{iid}/ai-review",
         Coverage::Command("mr ai-review"),
     ),
+    // Plan 23: the content translations of a merge request (the screen's).
+    (
+        "GET",
+        "/api/v1/projects/{id}/merge-requests/{iid}/translations",
+        Coverage::NotForCli("the merge request screen's machine translation for a person's display language (plan 23); an agent reads the source text with mr show, never a translation"),
+    ),
+    (
+        "POST",
+        "/api/v1/projects/{id}/merge-requests/{iid}/translations/requests",
+        Coverage::NotForCli("a person's screen asks for a translation when it opens a merge request (people only; agent tokens are refused)"),
+    ),
     // Plan 22 stage 1: the auto-merge AI risk record (shadow).
     (
         "GET",

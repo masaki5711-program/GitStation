@@ -2844,6 +2844,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/merge-requests/{iid}/translations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A merge request's title, description and notes machine-translated by the local LLM into lang (ja, en or id; required): per field the state (ready with the translation as Markdown like the source, its source language, model, prompt version and time; pending; unavailable when the job gave up or the instance does not translate; same_language; skipped for short or mixed text; withheld for a confidential source read by an agent token, an act-as request or Forge-Context-Audience: agent — no body), and the machine-translation label shown beside every translation. Never acted on: a translation notifies, links and closes nothing */
+        get: operations["get_api_v1_projects_id_merge_requests_iid_translations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/merge-requests/{iid}/translations/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ask for the translation of a merge request's title, description and notes into lang (people only: whoever reads the merge request; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent (a field already asked for its text is untouched; queued counts the jobs written or moved ahead); the worker translates while the GPU is idle. More than 30 new jobs a minute per person: 429 FG-WEB-0010 */
+        post: operations["post_api_v1_projects_id_merge_requests_iid_translations_requests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/merge-requests/{iid}/unapprove": {
         parameters: {
             query?: never;
@@ -10220,6 +10254,61 @@ export interface components {
              */
             reclaim?: boolean | null;
         };
+        /** @description One field. */
+        TranslationFieldBody: {
+            /**
+             * @description The translation, Markdown like the source (`ready` only). Render
+             *     with the same sanitizer as the source; never as HTML.
+             */
+            body: string | null;
+            /** @description `title`, `description` or `note:<id>`. */
+            field: string;
+            /** @description `name:tag` of the model (`ready` and `withheld`). */
+            model: string | null;
+            /** Format: int32 */
+            prompt_version: number | null;
+            /** @description `ja`, `en` or `id` (`null`: not known). */
+            source_lang: string | null;
+            /**
+             * @description `ready`, `pending`, `unavailable`, `same_language`, `skipped` or
+             *     `withheld`.
+             */
+            state: string;
+            /** @description UTC. */
+            translated_at: string | null;
+        };
+        /** @description `POST …/translations/requests`. */
+        TranslationRequest: {
+            /** @description `ja`, `en` or `id`. */
+            lang: string;
+        };
+        /** @description What a request did. */
+        TranslationRequestBody: {
+            /** Format: int64 */
+            iid: number;
+            lang: string;
+            /**
+             * Format: int64
+             * @description Jobs written or moved ahead (0: everything was already asked, or
+             *     the instance does not translate).
+             */
+            queued: number;
+        };
+        /** @description `GET …/merge-requests/{iid}/translations`. */
+        TranslationsBody: {
+            /** @description Whether the instance translates (`llm.translate.enabled`). */
+            enabled: boolean;
+            fields: components["schemas"]["TranslationFieldBody"][];
+            /** Format: int64 */
+            iid: number;
+            /**
+             * @description "機械翻訳 (AI) / Machine translation (AI)": shown beside every
+             *     translation.
+             */
+            label: string;
+            /** @description The display language asked for. */
+            lang: string;
+        };
         /** @description One tree level. */
         TreeBody: {
             /** @description In git's order (byte order of the names). */
@@ -17465,6 +17554,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MergeRequestStatusBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_merge_requests_iid_translations: {
+        parameters: {
+            query?: {
+                /** @description Required: the display language, ja, en or id */
+                lang?: string;
+            };
+            header?: never;
+            path: {
+                id: number;
+                iid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslationsBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_merge_requests_iid_translations_requests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                iid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslationRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranslationRequestBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */

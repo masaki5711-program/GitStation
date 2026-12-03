@@ -8,6 +8,10 @@
 //!   administrator, anyone else 404), a person — an agent's token, a
 //!   service account and a bot are refused (`people_only`).
 //! - `AiReviewRerun`: a Developer, a person.
+//! - `TranslationRequest` (plan 23): whoever reads the merge request (or
+//!   browses the wiki project), a person; an agent's token, a service
+//!   account and a bot are refused (`people_only`), as is a `read_api`
+//!   token (`api`).
 //! - `LlmSettingsManage` (`llm.review`): a Maintainer, a person, a web
 //!   session only (as `AiAssetsSettingManage`).
 //! - `OpsDiagnosisRead`: an administrator (a token: the `admin` scope),
@@ -84,6 +88,24 @@ pub(crate) const LLM_ROWS: &[Row] = &[
     row(A::AiAdviceFeedback, W::Anonymous, F::PrivateProject, deny(E::Unauthenticated)),
     row(A::AiAdviceFeedback, W::Disabled, F::PrivateProject, deny(E::AccountDisabled)),
     row(A::AiAdviceFeedback, W::Reporter, F::DeletedProject, deny(E::PendingDeletion)),
+
+    // --- TranslationRequest (plan 23) ---
+    row(A::TranslationRequest, W::Reporter, MR, Allow),
+    row(A::TranslationRequest, W::Developer, MR, Allow),
+    row(A::TranslationRequest, W::DevTokenApi, MR, Allow),
+    row(A::TranslationRequest, W::NonMember, INTERNAL_MR, Allow),
+    row(A::TranslationRequest, W::Reporter, F::PrivateProject, Allow),
+    row(A::TranslationRequest, W::NonMember, F::InternalProject, Allow),
+    row(A::TranslationRequest, W::AgentTokenApi, MR, deny(E::Forbidden)),
+    row(A::TranslationRequest, W::AgentTokenApi, F::PrivateProject, deny(E::Forbidden)),
+    row(A::TranslationRequest, W::ServiceAccountTokenApi, MR, deny(E::Forbidden)),
+    row(A::TranslationRequest, W::BotTokenApi, MR, deny(E::Forbidden)),
+    row(A::TranslationRequest, W::MaintainerTokenReadApi, MR, deny(E::InsufficientScope)),
+    row(A::TranslationRequest, W::NonMember, MR, deny(E::NotFound)),
+    row(A::TranslationRequest, W::NonMember, F::PrivateProject, deny(E::NotFound)),
+    row(A::TranslationRequest, W::Anonymous, MR, deny(E::Unauthenticated)),
+    row(A::TranslationRequest, W::Disabled, MR, deny(E::AccountDisabled)),
+    row(A::TranslationRequest, W::Reporter, F::DeletedProject, deny(E::PendingDeletion)),
 
     // --- AiReviewRerun ---
     row(A::AiReviewRerun, W::Developer, MR, Allow),
@@ -399,6 +421,7 @@ mod tests {
         for a in [
             A::AiAdviceFeedback,
             A::AiReviewRerun,
+            A::TranslationRequest,
             A::LlmSettingsManage,
             A::OpsDiagnosisRead,
             A::LlmPause,

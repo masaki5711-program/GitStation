@@ -72,6 +72,8 @@ pub mod portal;
 pub mod position;
 mod purge;
 pub mod revert;
+// Plan 23: the content translations of a merge request.
+pub mod translations;
 pub mod user_lists;
 mod version_refs;
 pub mod versions;
@@ -243,6 +245,9 @@ pub struct Review {
     /// M3 R3 re-review: the time one read (or a write's answer) may spend
     /// on `outdated` diffs (`outdated::OUTDATED_BUDGET` unless set).
     outdated_budget: std::time::Duration,
+    /// Plan 23: the content translation's settings (off unless `forge
+    /// serve` sets them).
+    translate: translations::TranslateSettings,
     /// M3 R5: where the approval evaluation reads git (`None`: approving
     /// and merging are `FG-SYS-0001 reason=review_git_unconfigured`).
     review_git: Option<approvals::ReviewGit>,
@@ -463,6 +468,7 @@ impl Review {
             refs: None,
             diffs: None,
             outdated_budget: outdated::OUTDATED_BUDGET,
+            translate: translations::TranslateSettings::default(),
             review_git: None,
             checks: Arc::new(db.clone()), // clone: the source shares the pool
             db,

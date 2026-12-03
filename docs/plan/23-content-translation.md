@@ -102,7 +102,7 @@ Kanflow の推論・ほかのアプリを決して待たせない。
 ### 4.5 読みの経路と画面
 
 - `GET /api/v1/projects/{id}/merge-requests/{iid}/translations?lang=en`（`MergeRequestRead`、MR と同じ読み手）。欄ごと（題・説明・各コメント）に
-  `state`（`ready` / `pending` / `unavailable` / `same_language`）・訳・原文の言語・モデル・版・時刻。機密の MR はエージェント・代理には
+  `state`（`ready` / `pending` / `unavailable` / `same_language` / `skipped`（短い・混ざった文））・訳・原文の言語・モデル・版・時刻。機密の MR はエージェント・代理には
   `withheld`（AI の一次レビューと同じ）。
 - `POST /api/v1/projects/{id}/merge-requests/{iid}/translations/requests`（新しい行為 `TranslationRequest`。人だけ、エージェントのトークンは 403、
   同じ欄は 1 つの仕事にまとまる = 冪等、1 人 1 分 30 回まで）。
@@ -121,8 +121,14 @@ Kanflow の推論・ほかのアプリを決して待たせない。
 | P2 | 順番待ちの `Idle`、`forge_llm::idle`（空きの判定）、`Gateway::submit_idle`、`/api/ps` の digest、翻訳のベンチ（合成の ja / en / id 各 15） | Idle は昇格しない・列が空のときだけ・Kanflow・静けさ・Ollama の待ち・割合・予算・読み込み・時間切れ |
 | P3 | マイグレーション、`forge_db::translate`、worker（MR）、`llm.translate.*`、doctor の行 `llm.translate`、runbook | ハッシュでの無効化・オンデマンドが先・掃除 |
 | P4 | 経路 2 つ、`TranslationRequest` の matrix の行（allow と deny）、MR の画面 | 認可の行・機密の継承・HTML にしない・メンションが通知しない・i18n の鍵 |
-| P5 | Wiki のページ（blob の SHA、見出しごとの節） | Wiki の読み手と同じ・節の無効化 |
+| P5 | Wiki のページ（blob の SHA、見出しごとの節） | Wiki の読み手と同じ・節の無効化。**このブランチでは未着手**（下の注） |
 | P6 | パイプラインの失敗の要約（計画 22 の後） | 将来 |
+
+注（2026-12-03、実装の後）: P0〜P4 をこのブランチで作った。P5（Wiki）は土台だけある — 仕事の種類 `wiki_page`
+（対象は Wiki のプロジェクト、欄は `page:<path>`）、行為 `TranslationRequest` の `Resource::Project`（`RepoBrowse` と同じ読み手）、worker の
+`Sources` の差し込み口（`DbSources::wiki`）、機密の区分の継承（`input_class`）。残り: Wiki の blob の読み（既定のブランチ、前付けを除く、
+`classification: confidential` → 機密）、ページの一覧のバックフィル、`GET/POST …/projects/{wiki}/wiki/translations`、Wiki の画面の節ごとの表示。
+次のブランチ `feat/core-wiki-translation` で作る。
 
 ## 6. 運用
 

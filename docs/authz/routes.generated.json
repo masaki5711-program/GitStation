@@ -1980,6 +1980,24 @@
     "word": "fixed"
   },
   {
+    "action": "MergeRequestRead",
+    "method": "GET",
+    "path": "/api/v1/projects/{id}/merge-requests/{iid}/translations",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "TranslationRequest",
+    "method": "POST",
+    "path": "/api/v1/projects/{id}/merge-requests/{iid}/translations/requests",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "MergeRequestUnapprove",
     "method": "POST",
     "path": "/api/v1/projects/{id}/merge-requests/{iid}/unapprove",
