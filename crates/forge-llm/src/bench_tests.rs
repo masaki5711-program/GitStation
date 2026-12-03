@@ -215,7 +215,11 @@ Rank the machine axis first.
     // baseline yet.
     assert_eq!(
         result.skipped,
-        vec![Purpose::AiAssetDraft, Purpose::AgentRecommend]
+        vec![
+            Purpose::AiAssetDraft,
+            Purpose::AgentRecommend,
+            Purpose::MergeRisk
+        ]
     );
     let bytes = render_report(&result.report).expect("rendered");
     let parsed = ai_eval::parse(&bytes).expect("a v1 report forge/ai-eval accepts");
@@ -228,7 +232,10 @@ Rank the machine axis first.
     sorted.sort_unstable();
     assert_eq!(ids, sorted);
     for purpose in Purpose::ALL {
-        if purpose == Purpose::AiAssetDraft || purpose == Purpose::AgentRecommend {
+        if matches!(
+            purpose,
+            Purpose::AiAssetDraft | Purpose::AgentRecommend | Purpose::MergeRisk
+        ) {
             continue;
         }
         assert!(

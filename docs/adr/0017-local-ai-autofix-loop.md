@@ -1517,3 +1517,22 @@ Maintainer の人の承認を 1 つ要る」。詳細は ADR-0032 Amendment A7�
   代理でなく）承認する**まで `waiting reason=agent_config_approval` にする（`full`・`conditional` のどちらでも。テスト
   `builder_mr_not_auto_merged`）。承認があれば警告付きでキューに入る。
 - 着地の前のマージ結果の判定でも同じ規則を当てる（マージ結果の commit で lock を確かめる）。
+
+## Amendment（2026-12-02、計画 22）: AI の危険の層が使えないときは、警告を付けて規則だけで進む
+
+**出どころ**: 利用者の決定（2026-12-02）。ローカル LLM は保守者の PC の Ollama（`qwen3.8:27b`、`num_ctx` 12288、同時 1、Kanflow と共用）で、
+PC が眠ると使えない。Amendment 2026-10-30 F の「失敗したら止める」のままでは、PC が眠るたびに自動マージが `not_assessed` で止まる。詳細は計画 22。
+
+- **改める点（2026-10-30 F の「失敗したら止める」）**: AI の層（`04` M-6 の 2 層目）が応答しない・タイムアウト・出力が不正なときは、
+  **止めずに決定的な規則（`forge/risk`）だけで判定し、見える警告を付けて進む**。MR の 1 行・`gstn`・kanflow には「AI 未評価」と出し、
+  記録は `FG-LLM-0009`（warn、原因のゲートウェイのコードを `cause_code`）。**黙って `ok` にはしない**（記録は `unavailable` で、level を持たない）。
+- **AI は上げることしかできない**（変わらない）: 規則の `stop` は AI が何と言ってもそのまま。AI の `ok` は何も変えない。AI が名指せる分類は
+  **流出（`leak`）とデータの消失（`data_loss`）だけ**（プログラムの破壊・開発者の PC・`not_assessed` は規則のもの）。引用が差分に見つからない根拠は捨て
+  （`FG-LLM-0010`）、根拠の残らない `stop` は `warn` にする。
+- **段階**: 段 1 は影（記録するだけ、`auto.rs` は読まない）。段 4 で `auto.rs` が **MR の今の head_sha と一致する記録だけ** を読み、
+  `combine()` の `AiRisk::Unavailable` を「`Clear` に警告」に改める。それまで `combine()` の振る舞いは変えない。
+- **警告 → 停止への昇格**: 段 4 で入れた当初、AI の `stop` は **警告** として扱う。影の期間（4 週間）に **誤停止 ≤ 2 %** かつ **可用性 ≥ 90 %**
+  （`assessed /（assessed + unavailable）`）を満たしたら、保守者が数字を見て **停止** に上げてよい。上げた後も、AI が使えないことでは止めない。
+- **人の判断が要るもの**: AI の修正の下書き（`ai-fix/<pipeline>-<n>`）と衝突の解消の下書きは、人が適用する（自動で積まない）。
+- **認可**: 記録を読む `GET …/merge-requests/{iid}/ai-risk` は `MergeRequestRead`（マトリクスの行あり）。機密の入力の記録の中身は、エージェントの
+  トークン・代理・`Forge-Context-Audience: agent` には出さない（`authorize_advice`、AI の一次レビューと同じ）。

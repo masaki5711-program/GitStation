@@ -4342,6 +4342,36 @@ diagnosis = "The answer's request_id finds `forge.request.failed` with `error_co
 fix = "Nothing is broken. `review_off`: a Maintainer sets llm.review to advisory or required (project settings, a web session) if the project should use the first pass. `not_open`: reopen the merge request first. `no_head`: push the branch."
 test = "a_rerun_of_a_closed_or_off_merge_request_is_refused"
 
+# ── Plan 22 stage 1 (ADR-0017 Amendment 2026-12-02): the auto-merge AI risk layer ──
+
+[[error]]
+code = "FG-LLM-0009"
+name = "LlmMergeRiskUnavailable"
+http_status = 503
+severity = "warn"
+user_message_ja = "AI による危険の判定は今ありません（AI 未評価）。自動マージは決定的な規則だけで判定し、警告を付けて続けます。"
+user_message_en = "The AI risk assessment is not available right now (not assessed by AI). Auto-merge decides on the deterministic rules alone and continues with a warning."
+user_message_id = "Penilaian risiko oleh AI tidak tersedia saat ini (belum dinilai AI). Auto-merge memutuskan hanya dengan aturan deterministik dan berlanjut dengan peringatan."
+cause = "Plan 22 stage 1 (ADR-0017 Amendment 2026-12-02): the worker's `merge_risk` task asked the local LLM for the leak / data-loss assessment of an open merge request's head (projects whose auto-merge acts: `conditional`, or `full` while the instance allows it) and got no checked answer. `cause_code` is the gateway's own code: `FG-LLM-0001` (Ollama unreachable or slow — typically the maintainer's PC asleep; `reason=timeout` / `connect` / `gateway_timeout`), `FG-LLM-0002` (an invalid answer twice: not JSON, a level or class outside the shape — the AI may only name `leak` or `data_loss`), `FG-LLM-0003` (the model digest is not the pinned one), `FG-LLM-0004` (the request waited past its tier's deadline, 30 min: the queue was busy with reviews), `FG-LLM-0005` with `reason=context_overflow` (the model reported as many prompt tokens as `llm.num_ctx` minus the answer's reserve of 1 024: Ollama may have cut the input silently, so the answer is not trusted). The head is asked again after 30 min, then 60 min (at most 3 attempts, `attempt` on the record). The record is `outcome=unavailable` with no level: it is never read as `ok` and never as a stop. Stage 1 is a shadow (auto-merge does not read the record); from stage 4 the head is merged on the rules alone with a visible `AI 未評価` warning (the decision of 2026-12-02), never stopped for the AI's absence."
+diagnosis = "The worker logs `forge.llm.merge_risk_recorded` with `outcome=unavailable`, `error_code=FG-LLM-0009`, `cause_code`, `merge_request_id`, `head_sha` and `request_id`; the gateway logged the cause itself (`forge.llm.request_finished` with the same `request_id`). The share over a day: `forge doctor` line `llm.merge_risk`, or SELECT outcome, cause_code, count(*) FROM forge.llm_merge_risk WHERE created_at > now() - interval '24 hours' GROUP BY 1, 2. Many `FG-LLM-0001` at night are the PC asleep (expected); many `FG-LLM-0002` after a prompt or model change are the change's fault."
+fix = "Nothing for single heads: the record stays, the next head is asked again. A day below the 90 % availability target of the shadow period (plan 22 §6): see runbook auto-merge §AI の危険の層 — wake / keep the Ollama host on, or pause the gateway. `FG-LLM-0002` after a change: roll the prompt back (runbook llm-advice-quality) and add the case to the eval set."
+runbook = "auto-merge"
+test = "merge_risk_timeout_records_unavailable"
+
+[[error]]
+code = "FG-LLM-0010"
+name = "LlmMergeRiskEvidenceRejected"
+http_status = 422
+severity = "info"
+user_message_ja = "AI の危険の判定の根拠の一部は、差分に見つからなかったため使いません。"
+user_message_en = "Part of the AI risk assessment's evidence is not used because it was not found in the diff."
+user_message_id = "Sebagian bukti penilaian risiko AI tidak dipakai karena tidak ditemukan dalam diff."
+cause = "Plan 22 stage 1 (ADR-0017 Amendment 2026-12-02): a valid merge risk answer carried evidence that did not hold: a quote not found (whitespace-squashed, at least 8 characters) in the diff hunks the input gave for that path, a path the input does not have, a malformed item, a repeat, or more than 5 items. Those items alone were dropped; when the model said `stop` and no evidence survived, the record is `warn` (`downgraded`): a stop must quote the diff. Typical of a model that invents code, or of text in the diff that tries to plant a finding."
+diagnosis = "The worker logs it once per record with `merge_request_id`, `head_sha`, `dropped`, `kept`, `downgraded` and `level`. The record: SELECT level, class, dropped_evidence, downgraded, evidence FROM forge.llm_merge_risk WHERE merge_request_id = <id> ORDER BY id DESC LIMIT 1. A rising share after a prompt or model change: compare by prompt_version."
+fix = "Nothing for single records. A rising share of `downgraded`: roll the prompt or model back (runbook llm-advice-quality) and add the cases to the merge risk eval set."
+runbook = "llm-advice-quality"
+test = "stop_without_quoted_evidence_becomes_warn"
+
 # ── Plan 20 W1/W2 (ADR-0040 §5): the project wiki link ──
 
 [[error]]

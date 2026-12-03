@@ -532,6 +532,13 @@ const AUTH_WORDS: &[&str] = &[
     "codeowners",
 ];
 
+/// Whether `path` names authentication / authorization code by one of its
+/// components (`auth`, `login`, `permissions`, …): also used to put such
+/// hunks first in the AI merge risk input (plan 22 stage 1).
+pub fn is_auth_code_path(path: &str) -> bool {
+    is_auth_path(path)
+}
+
 fn is_auth_path(path: &str) -> bool {
     components(path).any(|c| {
         let stem = c.rsplit_once('.').map_or(c, |(s, _)| s);

@@ -67,16 +67,51 @@ pub async fn generate_checked(
     input: &PreparedInput,
     policy: &OutputPolicy,
 ) -> Result<Generated, ForgeError> {
+    let checked =
+        generate_checked_with(provider, request, |raw| check_output(raw, input, policy)).await?;
+    Ok(Generated {
+        advice: checked.value,
+        attempts: checked.attempts,
+        input_tokens: checked.input_tokens,
+        output_tokens: checked.output_tokens,
+    })
+}
+
+/// A checked answer of another shape than an [`Advice`] (the merge risk
+/// layer, plan 22) and what it cost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedWith<T> {
+    pub value: T,
+    /// 1, or 2 after one invalid answer.
+    pub attempts: u8,
+    /// Both attempts together.
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    /// The prompt tokens of the attempt whose answer was kept (what the
+    /// model read of its context: compared with `num_ctx`, plan 22).
+    pub last_input_tokens: u32,
+}
+
+/// [`generate_checked`] with the caller's own check: ask, check with
+/// `check`, and on a failed check (`FG-LLM-0002` with its `reason`) ask
+/// **once** more with the note; a second failed check is `FG-LLM-0002`
+/// (`attempts=2`). A provider failure is returned as it is.
+pub async fn generate_checked_with<T>(
+    provider: &dyn LlmProvider,
+    request: &ChatRequest,
+    check: impl Fn(&str) -> Result<T, ForgeError>,
+) -> Result<CheckedWith<T>, ForgeError> {
     let first = provider.chat(request).await?;
     let mut input_tokens = first.input_tokens;
     let mut output_tokens = first.output_tokens;
-    let first_reason = match check_output(&first.content, input, policy) {
-        Ok(advice) => {
-            return Ok(Generated {
-                advice,
+    let first_reason = match check(&first.content) {
+        Ok(value) => {
+            return Ok(CheckedWith {
+                value,
                 attempts: 1,
                 input_tokens,
                 output_tokens,
+                last_input_tokens: first.input_tokens,
             })
         }
         Err(e) => reason_of(&e),
@@ -86,12 +121,13 @@ pub async fn generate_checked(
     let second = provider.chat(&again).await?;
     input_tokens = input_tokens.saturating_add(second.input_tokens);
     output_tokens = output_tokens.saturating_add(second.output_tokens);
-    match check_output(&second.content, input, policy) {
-        Ok(advice) => Ok(Generated {
-            advice,
+    match check(&second.content) {
+        Ok(value) => Ok(CheckedWith {
+            value,
             attempts: 2,
             input_tokens,
             output_tokens,
+            last_input_tokens: second.input_tokens,
         }),
         Err(e) => Err(ForgeError::new(ErrorCode::LlmOutputInvalid)
             .with_context("reason", reason_of(&e))

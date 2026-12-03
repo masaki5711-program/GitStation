@@ -113,6 +113,8 @@ mod directory_sync;
 mod llm;
 // Plan 19 L5-5: the merge request first pass with the gateway.
 mod ai_review;
+// Plan 22 stage 1: the auto-merge AI risk layer (shadow).
+mod merge_risk;
 // Plan 19 L5-8: approval summaries with the gateway.
 mod agent_recommend;
 mod approval_summary;

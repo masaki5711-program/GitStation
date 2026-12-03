@@ -27,6 +27,7 @@ pub mod agent_recommend;
 pub mod asset_draft;
 pub mod diagnosis;
 pub mod input;
+pub mod merge_risk;
 pub mod ops;
 pub mod output;
 pub mod provider;
@@ -37,7 +38,10 @@ pub use output::{
     Finding, FindingSeverity, OutputPolicy, ProposedEdit, MUTATING_WITHHELD, VERDICT_REMOVED,
     WITHHELD_SUMMARY,
 };
-pub use provider::{generate_checked, ChatFuture, ChatReply, ChatRequest, Generated, LlmProvider};
+pub use provider::{
+    generate_checked, generate_checked_with, ChatFuture, ChatReply, ChatRequest, CheckedWith,
+    Generated, LlmProvider,
+};
 
 /// The most findings one advice keeps (plan 19 §3.1, §4).
 pub const MAX_FINDINGS: usize = 10;
@@ -70,15 +74,21 @@ pub enum Purpose {
     /// repository's specification documents (plan 16 A11, stage 2): words
     /// and an order only, never a change of the selection.
     AgentRecommend,
+    /// The auto-merge AI risk layer (plan 22 stage 1, ADR-0017 Amendment
+    /// 2026-12-02): a leak / data-loss assessment of an open merge request's
+    /// head, recorded in shadow (auto-merge does not read it yet). It can
+    /// only ever raise what the rules found.
+    MergeRisk,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::MrReview,
         Self::IncidentDiagnosis,
         Self::ApprovalSummary,
         Self::AiAssetDraft,
         Self::AgentRecommend,
+        Self::MergeRisk,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -88,6 +98,7 @@ impl Purpose {
             Self::ApprovalSummary => "approval_summary",
             Self::AiAssetDraft => "ai_asset_draft",
             Self::AgentRecommend => "agent_recommend",
+            Self::MergeRisk => "merge_risk",
         }
     }
 
@@ -98,11 +109,13 @@ impl Purpose {
     /// The tier a request of this purpose starts in: a person waits for a
     /// diagnosis or an approval summary; a review runs from an event; an
     /// AI asset draft is a fix (ADR-0017 §3: the autofix tier); a person
-    /// opened the agent builder for the recommendation's reasons.
+    /// opened the agent builder for the recommendation's reasons; the
+    /// merge risk layer is below a review (plan 22: the first pass a person
+    /// reads goes first; the shadow record waits).
     pub fn priority(self) -> Priority {
         match self {
             Self::MrReview => Priority::Review,
-            Self::AiAssetDraft => Priority::Autofix,
+            Self::AiAssetDraft | Self::MergeRisk => Priority::Autofix,
             Self::IncidentDiagnosis | Self::ApprovalSummary | Self::AgentRecommend => {
                 Priority::Interactive
             }

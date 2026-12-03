@@ -1172,6 +1172,14 @@ guarded = false
 kind = "derived"
 ro_columns = ["*"]
 
+# ── Plan 22 stage 1 (20270119100000, ADR-0017 Amendment 2026-12-02): the
+# auto-merge AI risk layer's records (shadow) — inserted by the worker,
+# never updated; removed with the project by the purge (`project.purged`) ──
+[tables.llm_merge_risk]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
 # ── Plan 17 P17-7 (20270115110000, ADR-0031 Amendment P17-7): signed
 # pfs-ai-bundle releases — inserted with `ai_asset_release.created` on the
 # project in the same transaction; never changed or deleted (the guard), no

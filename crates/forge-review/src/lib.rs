@@ -53,6 +53,8 @@ mod ai_assets_settings;
 pub mod ai_baseline;
 pub mod ai_draft;
 pub mod ai_review;
+// Plan 22 stage 1: the auto-merge AI risk layer (shadow).
+pub mod ai_risk;
 pub mod approvals;
 mod auto_merge_settings;
 // M4 C14: the deterministic autofix worker and its settings.

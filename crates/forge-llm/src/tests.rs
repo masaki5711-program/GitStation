@@ -565,3 +565,62 @@ fn the_rules_deep_review_reason_comes_before_the_models() {
     };
     assert_eq!(crate::deep_review(Some(" "), Some(&blank)), None);
 }
+
+/// Plan 22 stage 1: the merge risk layer asks through the same queue and
+/// records, with its own check — an invalid answer twice is `FG-LLM-0002`
+/// (never a value), a valid one writes no advice row, paused queues nothing.
+#[tokio::test]
+async fn submit_with_checks_the_answer_with_the_callers_check() {
+    use forge_core::llm::merge_risk::{check_answer, AiLevel};
+    let risk = |answers: Vec<Result<String, ErrorCode>>, paused: bool| {
+        let records = Arc::new(Memory::default());
+        let gw = Gateway::new(
+            config(paused),
+            Arc::new(Fake::answering(answers)),
+            records.clone(),
+        );
+        let mut s = submission(Purpose::MergeRisk, InputClass::Internal);
+        s.prompt = prompts::merge_risk();
+        (gw, records, s)
+    };
+    let ok = r#"{"level": "warn", "class": "data_loss",
+        "evidence": [{"path": "src/upload.rs", "quote": "upload(&file).await.unwrap();"}]}"#;
+    let (gw, records, s) = risk(vec![Ok("not json".to_owned()), Ok(ok.to_owned())], false);
+    let done = gw
+        .submit_with(s, check_answer)
+        .await
+        .expect("checked")
+        .expect("not paused");
+    assert_eq!(done.attempts, 2);
+    // The kept attempt's prompt tokens, not the sum of both.
+    assert_eq!(done.input_tokens, 50);
+    assert_eq!(done.value.level, AiLevel::Warn);
+    assert_eq!(done.value.evidence.len(), 1);
+    assert_eq!(records.states(), vec![("succeeded", None)]);
+    assert!(
+        records.advice.lock().expect("lock").is_empty(),
+        "no advice row"
+    );
+    assert_eq!(
+        records.requests.lock().expect("lock")[0].0.priority,
+        Priority::Autofix
+    );
+    assert_eq!(
+        gw.metrics()
+            .counter(metrics::REQUESTS, "purpose=\"merge_risk\",outcome=\"ok\""),
+        1
+    );
+
+    let (gw, records, s) = risk(vec![Ok("x".to_owned()), Ok("{}".to_owned())], false);
+    let e = gw.submit_with(s, check_answer).await.expect_err("invalid");
+    assert_eq!(e.code(), ErrorCode::LlmOutputInvalid);
+    assert_eq!(records.states(), vec![("failed", Some("FG-LLM-0002"))]);
+
+    let (gw, records, s) = risk(vec![Ok(ok.to_owned())], true);
+    assert!(gw
+        .submit_with(s, check_answer)
+        .await
+        .expect("paused")
+        .is_none());
+    assert!(records.states().is_empty());
+}

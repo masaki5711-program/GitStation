@@ -32,6 +32,7 @@ use crate::{query_error, read_query_error, Db};
 pub mod agent_recommend;
 pub mod asset_draft;
 pub mod diagnosis;
+pub mod merge_risk;
 pub mod ops;
 pub mod review;
 

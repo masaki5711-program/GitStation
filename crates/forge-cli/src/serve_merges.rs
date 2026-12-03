@@ -245,6 +245,9 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::RecommendDegraded
         // Plan 19 §8.2: asking the first pass again (a person's, never a merge's).
         | ErrorCode::AiReviewRerunRefused
+        // Plan 22 stage 1: the AI merge risk layer (shadow, never a merge's).
+        | ErrorCode::LlmMergeRiskUnavailable
+        | ErrorCode::LlmMergeRiskEvidenceRejected
         // Plan 19 L5-7: forge diagnose's (an operator command, never a merge's).
         | ErrorCode::DiagnoseSourceUnreadable
         // Plan 20 W1/W2: the wiki link (never a merge's).

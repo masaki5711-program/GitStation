@@ -75,7 +75,7 @@ pub(crate) enum Marks {
 }
 
 impl Marks {
-    fn contains(&self, path: &str) -> bool {
+    pub(crate) fn contains(&self, path: &str) -> bool {
         match self {
             Self::Known(c) => c.contains(path),
             Self::All => true,
