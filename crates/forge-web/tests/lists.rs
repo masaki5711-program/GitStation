@@ -1038,3 +1038,66 @@ async fn a_linked_wiki_is_left_out_of_the_list_but_opens_by_url() {
     assert_eq!(page["items"][1]["wiki"], false);
     assert_eq!(ids(&list(dave.user_id, "/api/v1/projects").await), vec![w]);
 }
+
+/// Review of W-H (MEDIUM): with its owner in the trash the owner's Wiki tab
+/// is refused, so the wiki is listed again (and searchable as a project);
+/// a restored owner hides it again.
+#[tokio::test]
+async fn a_wiki_of_a_trashed_owner_is_listed_again() {
+    let t = FreshDb::migrated().await;
+    let olga = user(&t, "olga").await;
+    let web = project(&t, &olga, "web", Visibility::Private).await;
+    let wiki = project(&t, &olga, "web-wiki", Visibility::Private).await;
+    let (w, o) = (web.project_id.get(), wiki.project_id.get());
+    t.commit_audited(
+        ("project", w),
+        &[format!(
+            "INSERT INTO forge.project_wikis (project_id, wiki_project_id, linked_by) \
+             VALUES ({w}, {o}, {})",
+            olga.user_id.get()
+        )],
+    )
+    .await;
+    let counting = Arc::new(Counting {
+        db: t.db.clone(), // clone: the pool handle is shared
+        pages: AtomicUsize::new(0),
+    });
+    let listed = |uri: &'static str| {
+        let router = app(&counting, 1000);
+        let who = olga.user_id;
+        async move {
+            let (status, page) = get(router, uri, Some(session(who))).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {page}");
+            page
+        }
+    };
+    assert_eq!(ids(&listed("/api/v1/projects").await), vec![w]);
+
+    // The owner to the trash: the live wiki is an ordinary listed project.
+    t.commit_audited(
+        ("project", w),
+        &[format!(
+            "UPDATE forge.projects SET deleted_at = now(), \
+             purge_after = now() + interval '7 days' WHERE id = {w}"
+        )],
+    )
+    .await;
+    let page = listed("/api/v1/projects").await;
+    assert_eq!(ids(&page), vec![o]);
+    assert_eq!(page["items"][0]["wiki"], false);
+    let trash = listed("/api/v1/projects?state=pending_deletion").await;
+    assert_eq!(ids(&trash), vec![w]);
+
+    // Restored: hidden again.
+    t.commit_audited(
+        ("project", w),
+        &[format!(
+            "UPDATE forge.projects SET deleted_at = NULL, purge_after = NULL WHERE id = {w}"
+        )],
+    )
+    .await;
+    assert_eq!(ids(&listed("/api/v1/projects").await), vec![w]);
+    let all = listed("/api/v1/projects?include_wikis=true").await;
+    assert_eq!(ids(&all), vec![w, o]);
+    assert_eq!(all["items"][1]["wiki"], true);
+}

@@ -396,3 +396,73 @@ async fn every_project_read_names_the_wiki_owner() {
         vec![(web.project_id, None), (wiki.project_id, None)]
     );
 }
+
+/// Review of W-H (MEDIUM): a wiki whose owner is pending deletion is no
+/// wiki for presentation (its owner's tab is refused); restored, it is.
+#[tokio::test]
+async fn a_trashed_owner_names_no_wiki_until_restored() {
+    let t = FreshDb::migrated().await;
+    let olga = user(&t, "olga").await;
+    let web = project(
+        &t,
+        "web",
+        olga.namespace_id,
+        olga.user_id,
+        Visibility::Private,
+    )
+    .await;
+    let wiki = project(
+        &t,
+        "web-wiki",
+        olga.namespace_id,
+        olga.user_id,
+        Visibility::Private,
+    )
+    .await;
+    let (w, o) = (web.project_id.get(), wiki.project_id.get());
+    t.commit_audited(
+        ("project", w),
+        &[format!(
+            "INSERT INTO forge.project_wikis (project_id, wiki_project_id, linked_by) \
+             VALUES ({w}, {o}, {})",
+            olga.user_id.get()
+        )],
+    )
+    .await;
+    let owner = |t: &FreshDb| {
+        let db = t.db.clone(); // clone: the pool handle is shared
+        async move {
+            let page = project_page(&db, None, olga.user_id, None, 10)
+                .await
+                .expect("page");
+            let single = load_project(&db, wiki.project_id, Some(olga.user_id))
+                .await
+                .expect("by id")
+                .expect("exists");
+            let found = project_search(&db, olga.user_id, "wiki", None, 10)
+                .await
+                .expect("search");
+            assert_eq!(page[1].wiki_of, single.wiki_of);
+            assert_eq!(found[0].wiki_of, single.wiki_of);
+            single.wiki_of
+        }
+    };
+    assert_eq!(owner(&t).await, Some(web.project_id));
+    t.commit_audited(
+        ("project", w),
+        &[format!(
+            "UPDATE forge.projects SET deleted_at = now(), \
+             purge_after = now() + interval '7 days' WHERE id = {w}"
+        )],
+    )
+    .await;
+    assert_eq!(owner(&t).await, None, "owner in the trash");
+    t.commit_audited(
+        ("project", w),
+        &[format!(
+            "UPDATE forge.projects SET deleted_at = NULL, purge_after = NULL WHERE id = {w}"
+        )],
+    )
+    .await;
+    assert_eq!(owner(&t).await, Some(web.project_id), "restored");
+}

@@ -688,8 +688,9 @@ pub async fn portal_user(
 /// an ancestor group or as the owner of the personal namespace — newest
 /// first, at most `limit` (≤ [`MAX_OPTIONS`]). Candidates only: the caller
 /// decides each with `authorize()`. A project linked as another project's
-/// wiki (`forge.project_wikis`, plan 20 W-C) is no widget option: it is
-/// reached from its owner's Wiki tab (ADR-0040 §5 amendment 2026-12-03).
+/// wiki (`forge.project_wikis`, plan 20 W-C) is no widget option while its
+/// owner is live: it is reached from its owner's Wiki tab (ADR-0040 §5
+/// amendment 2026-12-03). With the owner in the trash it is one again.
 pub async fn member_projects(
     db: &Db,
     user: UserId,
@@ -699,7 +700,7 @@ pub async fn member_projects(
     let sql = format!(
         "WITH RECURSIVE {}picked AS (SELECT DISTINCT r.project_id FROM related r \
            JOIN forge.projects p ON p.id = r.project_id AND p.deleted_at IS NULL \
-           WHERE NOT EXISTS (SELECT 1 FROM forge.project_wikis w \
+           WHERE NOT EXISTS (SELECT 1 FROM forge.project_wikis w JOIN forge.projects o ON o.id = w.project_id AND o.deleted_at IS NULL \
                              WHERE w.wiki_project_id = r.project_id)) \
          SELECT project_id FROM picked ORDER BY project_id DESC LIMIT $3",
         crate::review::user_lists::related_ctes("$1", "$2")

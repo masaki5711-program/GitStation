@@ -127,7 +127,7 @@ pub(crate) const PROJECT_ACCESS_SQL: &str = concat!(
        n.id AS namespace_id, n.full_path, \
        (NOT a.truncated AND a.reaches_top AND a.rebuilt = n.full_path) AS confirmed, \
        p.display_name, p.description, p.created_by, r.id AS repository_id, r.state AS repository_state, \
-       (SELECT w.project_id FROM forge.project_wikis w WHERE w.wiki_project_id = p.id) AS wiki_of, \
+       (SELECT w.project_id FROM forge.project_wikis w JOIN forge.projects o ON o.id = w.project_id AND o.deleted_at IS NULL WHERE w.wiki_project_id = p.id) AS wiki_of, \
        to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at \
      FROM agg a LEFT JOIN forge.projects p ON p.id = $1 \
      LEFT JOIN forge.namespaces n ON p.id IS NOT NULL AND n.kind = 'project' AND n.owner_id = $1 \

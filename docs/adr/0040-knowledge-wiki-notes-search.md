@@ -145,7 +145,7 @@ M6（計画 20）は Wiki・個人ノート・横断検索（と最小の Issue�
 
 利用者の報告「Wiki を作ると新たなリポジトリが作られ、リポジトリが見た目上どんどん増える」への対応。§5 の保存と認可（W-C: 同じ名前空間の普通のプロジェクト、`forge.project_wikis`、片方向・1 段の役割の継承）は **変えない**。変えたのは見せ方だけ。
 
-- **読み**: プロジェクトを読む 5 つの文（`PROJECT_ACCESS_SQL`、一覧の頁、自分が作った頁、リポジトリの検索、id での読み）が同じ 1 文の中で `wiki_of`（`project_wikis` の主プロジェクト）を読む。`ProjectRecord::wiki_of` は **見せ方にだけ使い、認可の入力にしない**。新しいマイグレーションは無い（データの移行も無い。既存の Wiki も自動で一覧から消える）。
+- **読み**: プロジェクトを読む 5 つの文（`PROJECT_ACCESS_SQL`、一覧の頁、自分が作った頁、リポジトリの検索、id での読み）が同じ 1 文の中で `wiki_of`（`project_wikis` の主プロジェクト）を読む。`ProjectRecord::wiki_of` は **見せ方にだけ使い、認可の入力にしない**。主プロジェクトが削除の猶予中（ごみ箱）なら `wiki_of` は空（その間は主プロジェクトの Wiki タブが開けないため、Wiki は普通のプロジェクトとして一覧・検索・候補に戻る。戻すとまた隠れる。独立レビューの MEDIUM への対応）。新しいマイグレーションは無い（データの移行も無い。既存の Wiki も自動で一覧から消える）。
 - **一覧から外す**: `GET /api/v1/projects`（全・`membership=true`・`created_by=me`。Web のホーム / `/-/projects`・グループの画面・サイドバー、`gstn project list`）は Wiki の行を `prove(ProjectRead)` が許した **後** に外す。`include_wikis=true` で戻す（`true` / `false` だけ、ほかは `FG-WEB-0006 param=include_wikis rule=invalid_value`、グループの一覧では `unknown_parameter`）。後で掛けるので、この引数は見える範囲を広げない（権限の表の行は変わらない。`ProjectList` / `ProjectRead` のまま）。`include_wikis=true` はカーソルの purpose に入る（設定したときだけ足すので、既存のカーソルはそのまま開く）。ごみ箱（`state=pending_deletion`）は Wiki も残す（主プロジェクトのタブからは戻せないため）。
 - **ほかの候補の一覧**: ポータルのウィジェットの候補（`portal::member_projects`）は SQL で Wiki を外す（候補を狭めるだけで、各行は呼び出し側が `authorize()` で決める）。Kanflow の結び付けの候補（`GET /api/v1/repositories`）は `RepositorySearch` が許した後に外す。
 - **検索**: Wiki のプロジェクト自身の「プロジェクト」の 1 件は出さない（`walk_for` で隠す。読めるプロジェクトなので、隠しても数は漏れない）。ページと MR は今まで通り出て、`SearchHit.wiki: true` の印が付く（Amendment X1 の「印は足さない」を置き換える）。Web は「Wiki のページ」と表示し、`{ID}.md` のページは Wiki のタブのそのページ（`/<wiki>/-/wiki/<ID>`）で開く。

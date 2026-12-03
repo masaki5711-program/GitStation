@@ -73,6 +73,9 @@ Nothing was migrated: the rule reads `forge.project_wikis` on every list.
 - A deleted wiki still shows in the trash (`state=pending_deletion`) so it
   can be restored.
 - After an unlink the project is an ordinary one and is listed again.
+- While the **owner** project is in the trash (pending deletion) its Wiki tab
+  is refused, so the wiki is listed again as an ordinary project; restoring
+  the owner hides it again.
 
 ## Unlink, and deleting either side
 
