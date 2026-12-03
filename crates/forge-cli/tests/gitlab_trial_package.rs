@@ -322,6 +322,16 @@ fn deploy_registers_the_agent_signing_key_once() {
         "registered after migrate, before the new version is live, under on_failure"
     );
     assert!(compose.contains("maint:"));
+    // A count the database did not answer is `unknown`, never 0, and the
+    // failure handler restarts nothing on it.
+    assert!(deploy.contains("|| return 1"));
+    let unknown = deploy
+        .find("elif [ \"$after\" = unknown ]; then")
+        .expect("unknown handled");
+    let changed = deploy
+        .find("elif [ \"$after\" != \"$APPLIED_BEFORE\" ]; then")
+        .expect("schema changed");
+    assert!(unknown < changed);
 }
 
 #[test]

@@ -183,9 +183,36 @@ async fn register_with(
     )
     .await;
     maint.close().await;
+    // The insert's outcome is logged before the read-back decides.
+    match &inserted {
+        Ok(row) => tracing::info!(
+            target: "forge_cli",
+            event = "forge.agent.signing_key_inserted",
+            request_id = %request_id,
+            kid,
+            key_row_id = *row,
+            "agent signing key row inserted; verifying"
+        ),
+        Err(e) if is_unique_violation(e) => {}
+        Err(e) => tracing::warn!(
+            target: "forge_cli",
+            event = "forge.agent.signing_key_changed",
+            request_id = %request_id,
+            kid,
+            action = "registered",
+            outcome = "unknown",
+            error_code = e.code().id(),
+            context = ?e.context(),
+            "agent signing key register failed; the read-back decides"
+        ),
+    }
     // Read back: a concurrent register that inserted the same key first is
     // a success; any other row (or none) is refused.
-    let after = standing(&signing_keys(db).await?, kid, public_key, signing);
+    let stored = signing_keys(db).await.map_err(|e| match &inserted {
+        Ok(row) => e.with_context("key_row_id", *row),
+        Err(_) => e,
+    })?;
+    let after = standing(&stored, kid, public_key, signing);
     match (inserted, after) {
         (Ok(row), Standing::Registered) => {
             tracing::warn!(
@@ -194,14 +221,15 @@ async fn register_with(
                 request_id = %request_id,
                 kid,
                 action = "registered",
+                outcome = "registered",
                 key_row_id = row,
                 "agent signing key registered"
             );
             Ok(format!("agent signing key {kid} registered\n"))
         }
-        (Err(e), Standing::Registered) => {
+        (Err(e), Standing::Registered) if is_unique_violation(&e) => {
             // Not hidden: the insert lost to a concurrent register of the
-            // same key, which the read-back just verified.
+            // same key (23505), which the read-back just verified.
             tracing::info!(
                 target: "forge_cli",
                 event = "forge.agent.signing_key_register_raced",
@@ -212,12 +240,27 @@ async fn register_with(
             );
             Ok(format!("agent signing key {kid} already registered\n"))
         }
+        // The insert failed otherwise (logged above, outcome unknown), yet
+        // the row is there with the file's key: verified, so registered.
+        (Err(_), Standing::Registered) => Ok(format!(
+            "agent signing key {kid} registered (verified after an insert error)\n"
+        )),
         (_, Standing::Refused(reason)) => Err(refused(reason, kid)),
         (Err(e), Standing::Missing) => Err(e),
-        (Ok(_), Standing::Missing) => Err(ForgeError::new(ErrorCode::Internal)
+        (Ok(row), Standing::Missing) => Err(ForgeError::new(ErrorCode::Internal)
             .with_context("reason", "registered_key_missing")
-            .with_context("kid", kid)),
+            .with_context("kid", kid)
+            .with_context("key_row_id", row)),
     }
+}
+
+/// A unique violation (SQLSTATE 23505): the kid or the public key has a
+/// row already (forge-db keeps the state in the error's context).
+fn is_unique_violation(e: &ForgeError) -> bool {
+    e.code() == ErrorCode::DbQueryFailed
+        && e.context()
+            .iter()
+            .any(|(k, v)| *k == "sqlstate" && v == "23505")
 }
 
 #[cfg(test)]
@@ -258,5 +301,15 @@ mod tests {
         );
         let e = refused("key_mismatch", 1);
         assert_eq!(e.code(), ErrorCode::SigningKeyFileInvalid);
+    }
+
+    #[test]
+    fn only_a_unique_violation_is_a_race() {
+        let unique = ForgeError::new(ErrorCode::DbQueryFailed).with_context("sqlstate", "23505");
+        assert!(is_unique_violation(&unique));
+        let other = ForgeError::new(ErrorCode::DbQueryFailed).with_context("sqlstate", "42501");
+        assert!(!is_unique_violation(&other));
+        let timeout = ForgeError::new(ErrorCode::DbUnavailable).with_context("sqlstate", "23505");
+        assert!(!is_unique_violation(&timeout));
     }
 }
