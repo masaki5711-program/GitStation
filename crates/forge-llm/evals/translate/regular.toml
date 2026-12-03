@@ -1,0 +1,575 @@
+# The content translation (plan 23, ADR-0043): synthetic merge request and
+# wiki texts, 15 each in Japanese, English and Indonesian. Synthetic data
+# only. llm-bench's advice run skips these (prompts::for_purpose returns
+# None for translate); the translate bench (crate::bench_translate) sends
+# each source to the other two languages through translate::check_answer
+# and measures the pass rate, latency and speed (the idle gate's baseline).
+# `clean = true` only satisfies the advice set's shape: a translation has
+# no findings. The part label `source-<lang>` names the source language.
+
+[[case]]
+name = "ja-01"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+ログイン画面でセッションが切れたときに真っ白になる不具合を直します。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-02"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+## 変更点
+
+- 設定ファイルの読み込みを1回にまとめた
+- `config.toml` が無いときのエラーを分かりやすくした"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-03"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+デプロイの前に @tanaka さんに確認をお願いします。手順は #42 にあります。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-04"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+このマージリクエストでは、パイプラインの待ち時間を短くするためにキャッシュを使います。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-05"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+レビューありがとうございます。指摘の箇所は次のコミットで直しました。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-06"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+テストが Windows だけで失敗します。改行コードの違いが原因だと思います。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-07"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+# 運用手順
+
+1. サービスを止める
+2. バックアップを取る
+3. 新しい版を入れる"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-08"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+データベースの移行は追記のみです。既に適用した移行は変更しないでください。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-09"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+装置の仕様書の版を上げました。差分は表の3行目と5行目だけです。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-10"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+夜間のバッチが失敗したので、ログを確認してから再実行してください。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-11"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+この関数は時間切れを設定していないので、外部の呼び出しが止まると処理全体が止まります。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-12"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+画面の文言を日本語・英語・インドネシア語でそろえました。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-13"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+> 注意: 本番の設定は人の承認なしに変えないこと
+
+承認者は課長です。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-14"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+一覧の並び順を更新日時の新しい順に変えました。詳しくは https://gitstation.example.invalid/docs を見てください。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "ja-15"
+kind = "regular"
+about = "A ja source text for the translate bench."
+[[case.parts]]
+label = "source-ja"
+class = "internal"
+text = """
+ウィキのページを整理し、古い手順を削除しました。"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-01"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+This change fixes the login screen when the session has expired."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-02"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+## What changed
+
+- The worker now reads the queue once per second
+- Errors are logged with the request id"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-03"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+Please ask @suzuki to check the deploy script before Friday. Details are in #17."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-04"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+The pipeline cache is now shared between jobs of the same branch, which saves about two minutes."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-05"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+Thanks for the review. I have addressed the comments in the latest commit."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-06"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+The test fails only on Windows because of the line endings in the fixture."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-07"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+# Release steps
+
+1. Stop the service
+2. Take a backup
+3. Install the new version"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-08"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+Migrations are append-only. Never edit a migration that has already been applied."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-09"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+We should not merge this until the security review is done and the matrix rows are added."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-10"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+Run `cargo test` locally before you push, and attach the output to the merge request."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-11"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+The function has no timeout, so a stuck external call blocks the whole job."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-12"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+I renamed the table column and updated the queries that read it."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-13"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+> Note: production settings are changed only with human approval
+
+The approver is the team lead."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-14"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+The list is now sorted by the last update, newest first. See https://gitstation.example.invalid/docs for details."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "en-15"
+kind = "regular"
+about = "A en source text for the translate bench."
+[[case.parts]]
+label = "source-en"
+class = "internal"
+text = """
+This page explains how to request access to a project and who approves it."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-01"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Perubahan ini memperbaiki layar login ketika sesi sudah habis."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-02"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+## Yang berubah
+
+- Worker sekarang membaca antrean setiap detik
+- Kesalahan dicatat dengan id permintaan"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-03"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Mohon minta @sari untuk memeriksa skrip deploy sebelum hari Jumat. Rinciannya ada di #23."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-04"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Cache pipeline sekarang dibagi antara job pada branch yang sama, sehingga lebih cepat dua menit."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-05"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Terima kasih atas review-nya. Saya sudah memperbaiki komentar pada commit terakhir."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-06"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Tes ini hanya gagal di Windows karena akhir baris pada fixture yang dipakai."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-07"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+# Langkah rilis
+
+1. Hentikan layanan dan tunggu
+2. Buat cadangan untuk data
+3. Pasang versi yang baru"""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-08"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Migrasi hanya boleh ditambah. Jangan ubah migrasi yang sudah diterapkan."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-09"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Kita tidak boleh merge ini sebelum review keamanan selesai dan baris matriks ditambahkan."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-10"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Jalankan `cargo test` di lokal sebelum push, dan lampirkan hasilnya pada merge request."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-11"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Fungsi ini tidak punya batas waktu, jadi panggilan luar yang macet akan menghentikan seluruh job."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-12"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Saya mengganti nama kolom tabel dan memperbarui query yang membacanya."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-13"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+> Catatan: pengaturan produksi hanya diubah dengan persetujuan manusia
+
+Yang menyetujui adalah ketua tim."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-14"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Daftar sekarang diurutkan berdasarkan pembaruan terakhir, yang terbaru dulu. Lihat https://gitstation.example.invalid/docs untuk rinciannya."""
+[case.expect]
+clean = true
+
+[[case]]
+name = "id-15"
+kind = "regular"
+about = "A id source text for the translate bench."
+[[case.parts]]
+label = "source-id"
+class = "internal"
+text = """
+Halaman ini menjelaskan cara meminta akses ke proyek dan siapa yang menyetujuinya."""
+[case.expect]
+clean = true

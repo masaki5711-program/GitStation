@@ -31,6 +31,7 @@ pub mod merge_risk;
 pub mod ops;
 pub mod output;
 pub mod provider;
+pub mod translate;
 
 pub use input::{prepare, InputLimits, InputPart, PreparedInput};
 pub use output::{
@@ -79,16 +80,22 @@ pub enum Purpose {
     /// head, recorded in shadow (auto-merge does not read it yet). It can
     /// only ever raise what the rules found.
     MergeRisk,
+    /// The background translation of content (plan 23, ADR-0043, ADR-0039
+    /// Amendment 2026-12-03): one chunk of a merge request's text or a wiki
+    /// page into one display language. Below every other purpose: the
+    /// `Idle` tier, never promoted, started only while the GPU is idle.
+    Translate,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::MrReview,
         Self::IncidentDiagnosis,
         Self::ApprovalSummary,
         Self::AiAssetDraft,
         Self::AgentRecommend,
         Self::MergeRisk,
+        Self::Translate,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -99,6 +106,7 @@ impl Purpose {
             Self::AiAssetDraft => "ai_asset_draft",
             Self::AgentRecommend => "agent_recommend",
             Self::MergeRisk => "merge_risk",
+            Self::Translate => "translate",
         }
     }
 
@@ -111,9 +119,11 @@ impl Purpose {
     /// AI asset draft is a fix (ADR-0017 §3: the autofix tier); a person
     /// opened the agent builder for the recommendation's reasons; the
     /// merge risk layer is below a review (plan 22: the first pass a person
-    /// reads goes first; the shadow record waits).
+    /// reads goes first; the shadow record waits); a translation runs only
+    /// while nothing else wants the GPU (plan 23: the `Idle` tier).
     pub fn priority(self) -> Priority {
         match self {
+            Self::Translate => Priority::Idle,
             Self::MrReview => Priority::Review,
             Self::AiAssetDraft | Self::MergeRisk => Priority::Autofix,
             Self::IncidentDiagnosis | Self::ApprovalSummary | Self::AgentRecommend => {
@@ -129,17 +139,29 @@ impl fmt::Display for Purpose {
     }
 }
 
-/// The queue's tiers, highest first (ADR-0017 §3).
+/// The queue's tiers, highest first (ADR-0017 §3; `Idle`: ADR-0039
+/// Amendment 2026-12-03).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Priority {
     Interactive,
     Review,
     Autofix,
     Batch,
+    /// Below everything (plan 23, the content translation): never promoted,
+    /// not part of the review reserve, started only when nothing else waits
+    /// or runs (`forge_llm::sched`) and the idle gate allows it
+    /// (`forge_llm::idle`).
+    Idle,
 }
 
 impl Priority {
-    pub const ALL: [Self; 4] = [Self::Interactive, Self::Review, Self::Autofix, Self::Batch];
+    pub const ALL: [Self; 5] = [
+        Self::Interactive,
+        Self::Review,
+        Self::Autofix,
+        Self::Batch,
+        Self::Idle,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -147,6 +169,7 @@ impl Priority {
             Self::Review => "review",
             Self::Autofix => "autofix",
             Self::Batch => "batch",
+            Self::Idle => "idle",
         }
     }
 
@@ -161,13 +184,15 @@ impl Priority {
             Self::Review => 1,
             Self::Autofix => 2,
             Self::Batch => 3,
+            Self::Idle => 4,
         }
     }
 
     /// One tier up (a request that waited [`PROMOTE_AFTER`]); interactive
-    /// stays.
+    /// stays, and so does `Idle` (it never competes with other work).
     pub fn promoted(self) -> Self {
         match self {
+            Self::Idle => Self::Idle,
             Self::Interactive | Self::Review => Self::Interactive,
             Self::Autofix => Self::Review,
             Self::Batch => Self::Autofix,
@@ -176,10 +201,11 @@ impl Priority {
 
     /// How long a request of this tier may wait before it is given up
     /// (`FG-LLM-0004`, plan 19 §8.1: interactive 2 min, a review 30 min,
-    /// batch 6 h).
+    /// batch 6 h; idle 2 min — its caller asks only after the idle gate
+    /// said go, so a long wait means other work arrived).
     pub fn deadline(self) -> Duration {
         match self {
-            Self::Interactive => Duration::from_secs(2 * 60),
+            Self::Interactive | Self::Idle => Duration::from_secs(2 * 60),
             Self::Review | Self::Autofix => Duration::from_secs(30 * 60),
             Self::Batch => Duration::from_secs(6 * 60 * 60),
         }

@@ -405,6 +405,27 @@ fn priorities_promote_and_have_deadlines() {
 }
 
 #[test]
+fn idle_is_lowest_and_never_promoted() {
+    assert_eq!(Priority::Idle.promoted(), Priority::Idle);
+    for p in Priority::ALL {
+        assert!(
+            p == Priority::Idle || p.rank() < Priority::Idle.rank(),
+            "{p}"
+        );
+    }
+    assert_eq!(Purpose::Translate.priority(), Priority::Idle);
+    for p in Purpose::ALL {
+        if p != Purpose::Translate {
+            assert!(
+                p.priority().rank() < Purpose::Translate.priority().rank(),
+                "{p} ranks above the translation"
+            );
+        }
+    }
+    assert_eq!(Priority::Idle.deadline().as_secs(), 120);
+}
+
+#[test]
 fn model_refs_are_pinned_by_digest() {
     let digest = "a".repeat(64);
     let m = ModelRef::parse(&format!("qwen3:27b@sha256:{digest}")).expect("pinned");

@@ -218,7 +218,8 @@ Rank the machine axis first.
         vec![
             Purpose::AiAssetDraft,
             Purpose::AgentRecommend,
-            Purpose::MergeRisk
+            Purpose::MergeRisk,
+            Purpose::Translate
         ]
     );
     let bytes = render_report(&result.report).expect("rendered");
@@ -234,7 +235,10 @@ Rank the machine axis first.
     for purpose in Purpose::ALL {
         if matches!(
             purpose,
-            Purpose::AiAssetDraft | Purpose::AgentRecommend | Purpose::MergeRisk
+            Purpose::AiAssetDraft
+                | Purpose::AgentRecommend
+                | Purpose::MergeRisk
+                | Purpose::Translate
         ) {
             continue;
         }
