@@ -12,10 +12,9 @@
 # this commit's compose.yml and forge.toml into /srv/gitstation → start the
 # database → pg_dump backup (newest 10 kept) → stop serve and worker →
 # database bootstrap when missing or older than this commit's
-# (ops/db/bootstrap) → forge db migrate → start serve and worker and wait
-# until /readyz answers → append deployed.log → register every kid of the
-# agent signing key file not yet registered (plan 16 A5; the version is
-# live already, a failure there leaves it running and fails the job).
+# (ops/db/bootstrap) → forge db migrate → register and verify every kid of
+# the agent signing key file (plan 16 A5) → start serve and worker and wait
+# until /readyz answers → append deployed.log.
 #
 # Never `down -v`, never removes a volume or a backup of this run. Any
 # failure (or SIGINT / SIGTERM, e.g. a cancelled job) after the stop runs
@@ -103,7 +102,7 @@ elif [ ! -s "$DEPLOY_DIR/$DEPLOY_KEY" ]; then
   log "WARNING: no $DEPLOY_DIR/$DEPLOY_KEY ([deploy] is not enabled in forge.toml; setup-server.sh creates it)"
 fi
 # The agent signing key file: `<kid> <64 hex>` lines (read with grep -q:
-# nothing of it is printed). Its kids go into SQL in step 9.
+# nothing of it is printed). Step 6b registers its kids.
 AGENT_KEYS="$DEPLOY_DIR/secrets/agent-signing-keys"
 grep -Eq '^[[:space:]]*[1-9][0-9]{0,4}[[:space:]]+[0-9a-f]{64}[[:space:]]*$' "$AGENT_KEYS" \
   || die "secret $AGENT_KEYS has no '<kid> <64 hex>' line (setup-server.sh generates it; runbook agent-signing-key)"
@@ -239,6 +238,24 @@ fi
 log "migrate"
 compose "$IMAGE_TAG" --profile ops run --rm migrate
 
+# ── 6b. the agent marketplace's signing keys (plan 16 A5, runbook agent-signing-key) ──
+# `forge admin agent-key register` in the one-shot maint service, for every
+# kid of the key file: idempotent and verified by forge itself (a kid
+# registered with the file's public key: no change; registered with another
+# key, revoked, or the signing kid retired: FG-AGENT-0014 and a non-zero
+# exit; otherwise it registers and reads the row back; a concurrent register
+# of the same key counts as done). Before the cutover, so a refused key
+# fails the job before the new version is live (on_failure as for a failed
+# migrate). Only the kid numbers are read from the file (digits only).
+KIDS="$(sed -n 's/^[[:space:]]*\([1-9][0-9]\{0,4\}\)[[:space:]].*/\1/p' "$AGENT_KEYS")"
+[ -n "$KIDS" ] || die "no kid in $AGENT_KEYS (runbook agent-signing-key)"
+for kid in $KIDS; do
+  log "agent signing key kid $kid"
+  compose "$IMAGE_TAG" --profile ops run --rm maint admin agent-key register --kid "$kid" \
+    || die "agent signing key kid $kid is not registered with the key file's public key (FG-AGENT-0014 in the line above; runbook agent-signing-key)"
+done
+log "agent signing keys registered and verified"
+
 # ── 7. the new version ──
 log "start serve worker"
 compose "$IMAGE_TAG" up -d --wait --wait-timeout 240 serve worker
@@ -260,18 +277,3 @@ trap - EXIT INT TERM
 printf '%s %s pipeline=%s by=%s previous=%s\n' "$(date -u +%FT%TZ)" "$IMAGE_TAG" \
   "${CI_PIPELINE_ID:-manual}" "${GITLAB_USER_LOGIN:-$(id -un)}" "${PREV_TAG:-none}" >> "$DEPLOY_DIR/deployed.log"
 log "done: $IMAGE_TAG is live on http://$PUBLISH (previous: ${PREV_TAG:-none}; backup: ${BACKUP:-none})"
-
-# ── 9. the agent marketplace's signing keys (plan 16 A5, runbook agent-signing-key) ──
-# Every kid of the key file without a row in forge.agent_signing_keys is
-# registered (its public key; the seed never leaves forge) through the
-# one-shot maint service. A registered kid is never registered again (the
-# table refuses a second row), so this is a no-op on later deploys. Only
-# the kid numbers are read from the file (digits only: safe in the SQL).
-for kid in $(sed -n 's/^[[:space:]]*\([1-9][0-9]\{0,4\}\)[[:space:]].*/\1/p' "$AGENT_KEYS"); do
-  if [ "$(psql_su forge -tAc "SELECT count(*) FROM forge.agent_signing_keys WHERE kid = '$kid'")" = "0" ]; then
-    log "register agent signing key kid $kid"
-    compose "$IMAGE_TAG" --profile ops run --rm maint admin agent-key register --kid "$kid" \
-      || die "registering agent signing key kid $kid failed — $IMAGE_TAG stays live; runbook agent-signing-key (forge doctor agent.signing_keys)"
-  fi
-done
-log "agent signing keys registered; check: docker exec $SERVE_CONTAINER forge doctor (agent.signing_keys ok)"

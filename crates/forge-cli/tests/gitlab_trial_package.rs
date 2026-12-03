@@ -58,6 +58,11 @@ struct Installed {
 
 impl Installed {
     fn new() -> Self {
+        Self::with_secrets(None)
+    }
+
+    /// Only the named secrets (what one container mounts), or all of them.
+    fn with_secrets(only: Option<&[String]>) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let base = dir.path().to_string_lossy().replace('\\', "/");
         let toml = read("ops/gitlab-trial/forge.toml");
@@ -67,6 +72,9 @@ impl Installed {
             std::fs::create_dir_all(d).expect("create dir");
         }
         for name in secret_names(&toml) {
+            if only.is_some_and(|o| !o.contains(&name)) {
+                continue;
+            }
             let text = if name.ends_with(".pw") || name == "oidc-client-secret" {
                 "synthetic\n"
             } else if name == "act-as-hmac-keys" {
@@ -151,8 +159,50 @@ fn the_trial_configuration_loads_for_serve_worker_and_migrate() {
         .migrate_password()
         .expect("readable")
         .is_some());
+}
 
-    // The one-shot `maint` service (forge admin agent-key register).
+/// The secret files the one-shot `maint` service mounts (one bind mount
+/// per file below /run/forge/secrets, never the whole directory).
+fn maint_secret_mounts(compose: &str) -> Vec<String> {
+    let start = compose.find("\n  maint:\n").expect("the maint service");
+    let rest = &compose[start + 1..];
+    let end = rest[2..].find("\n  serve:\n").map_or(rest.len(), |i| i + 2);
+    let block = &rest[..end];
+    assert!(
+        !block.contains("./secrets:/run/forge/secrets"),
+        "maint mounts single files, not the secrets directory"
+    );
+    assert!(
+        !block.contains("data/repositories"),
+        "maint does not need the repositories"
+    );
+    block
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("- ./secrets/"))
+        .map(|l| {
+            let (name, target) = l.split_once(':').expect("a bind mount");
+            assert_eq!(
+                target,
+                format!("{SECRETS}{name}:ro"),
+                "same path in the container, read-only"
+            );
+            name.to_owned()
+        })
+        .collect()
+}
+
+/// The maint service sees only what `forge admin agent-key register`
+/// needs: its configuration loads from those files alone, reads the key
+/// file, the app login (to read the key table) and the maintenance login.
+#[test]
+fn the_maint_service_mounts_only_what_agent_key_register_needs() {
+    let compose = read("ops/gitlab-trial/compose.yml");
+    let mounts = maint_secret_mounts(&compose);
+    assert!(
+        mounts.iter().any(|m| m == "agent-signing-keys"),
+        "{mounts:?}"
+    );
+    let installed = Installed::with_secrets(Some(&mounts));
     let maint_pw = installed.privileged.join("db-maint.pw");
     let maint_pw = maint_pw.to_string_lossy();
     let maint = installed.load(&[
@@ -164,9 +214,22 @@ fn the_trial_configuration_loads_for_serve_worker_and_migrate() {
     ]);
     assert!(maint.database.maint_url().is_ok());
     assert!(maint.database.maint_password().expect("readable").is_some());
+    assert_eq!(
+        maint
+            .agent
+            .signing_keys()
+            .expect("key file readable")
+            .expect("configured")
+            .signing_kid(),
+        1
+    );
     assert!(
         maint.database.reject_privileged_logins().is_err(),
         "serve / worker would refuse the maint configuration (ADR-0018)"
+    );
+    assert!(compose.contains("FORGE_DATABASE_MAINT_URL: postgres://forge_maint@db:5432/forge"));
+    assert!(
+        compose.contains("./secrets-privileged/db-maint.pw:/run/forge/privileged/db-maint.pw:ro")
     );
 }
 
@@ -239,21 +302,26 @@ fn deploy_registers_the_agent_signing_key_once() {
     assert!(setup.contains(
         "for name in cursor-keys audit-seal-keys web-session-keys ci-secret-keys webhook-secret-keys agent-signing-keys; do"
     ));
-    let check = deploy
-        .find("SELECT count(*) FROM forge.agent_signing_keys WHERE kid = '$kid'")
-        .expect("the registered check");
+    // forge itself decides "already registered" (and refuses another key):
+    // no count in the shell, and a failure fails the deploy.
+    assert!(!deploy.contains("forge.agent_signing_keys WHERE"));
     let register = deploy
-        .find("--profile ops run --rm maint admin agent-key register --kid \"$kid\"")
-        .expect("the registration");
-    let live = deploy.find("DONE=1").expect("the deploy is done");
+        .find(
+            "--profile ops run --rm maint admin agent-key register --kid \"$kid\" \\\n    || die ",
+        )
+        .expect("the registration, fatal");
+    let migrate = deploy
+        .find("--profile ops run --rm migrate")
+        .expect("the migrate");
+    let cutover = deploy
+        .find("up -d --wait --wait-timeout 240 serve worker")
+        .expect("the cutover");
+    let trap = deploy.find("trap on_failure EXIT").expect("the trap");
     assert!(
-        live < check && check < register,
-        "registered after the deploy, only when missing"
+        trap < migrate && migrate < register && register < cutover,
+        "registered after migrate, before the new version is live, under on_failure"
     );
-    assert!(compose.contains("FORGE_DATABASE_MAINT_URL: postgres://forge_maint@db:5432/forge"));
-    assert!(
-        compose.contains("./secrets-privileged/db-maint.pw:/run/forge/privileged/db-maint.pw:ro")
-    );
+    assert!(compose.contains("maint:"));
 }
 
 #[test]

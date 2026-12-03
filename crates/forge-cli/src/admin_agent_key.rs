@@ -14,10 +14,22 @@
 //! the file's highest (the one that signs). `retire --kid N` stops it
 //! signing (it still verifies what it signed); `revoke --kid N --reason`
 //! refuses every signature it made (runbook agent-supply-chain).
+//!
+//! `register` is idempotent and verifies its result (the deploy runs it on
+//! every deploy): it reads `forge.agent_signing_keys` with the app login
+//! (forge_maint cannot read the table) and
+//! - succeeds without a change when the kid is registered with the file's
+//!   public key (`already registered`), also when a concurrent register
+//!   inserted it first;
+//! - refuses with `FG-AGENT-0014` `key_mismatch` when the kid is registered
+//!   with another public key, `key_revoked` when it is revoked, and
+//!   `signing_key_retired` when the file's signing kid is retired (the
+//!   doctor check `agent.signing_keys` would fail on each);
+//! - otherwise registers it and reads it back with the same rules.
 
 use forge_core::config::Config;
 use forge_core::RequestId;
-use forge_db::agent_marketplace::{manage_signing_key, KeyAction};
+use forge_db::agent_marketplace::{manage_signing_key, signing_keys, KeyAction, StoredSigningKey};
 use forge_db::Db;
 use forge_errors::{ErrorCode, ForgeError};
 
@@ -51,9 +63,10 @@ pub fn run(
                 .keys()
                 .find(|k| k.kid == *kid)
                 .ok_or_else(|| not_in_file(*kid))?;
-            (*kid, Some(key.public_key.clone())) // clone: the call borrows it
+            let signing = file.signing_kid() == *kid;
+            return register(cfg, *kid, &key.public_key, signing, request_id);
         }
-        KeyCommand::Retire { kid } | KeyCommand::Revoke { kid, .. } => (*kid, None),
+        KeyCommand::Retire { kid } | KeyCommand::Revoke { kid, .. } => (*kid, None::<String>),
     };
     if let KeyCommand::Revoke { reason, .. } = command {
         let n = reason.trim().chars().count();
@@ -95,4 +108,155 @@ pub fn run(
         );
         Ok(format!("agent signing key {kid} {verb}\n"))
     })
+}
+
+/// Where kid `kid` stands in `forge.agent_signing_keys` against the file's
+/// public key (pure: the tests feed the rows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// No row for the kid.
+    Missing,
+    /// Registered with the file's public key and usable.
+    Registered,
+    /// A row that makes the doctor check fail: the reason.
+    Refused(&'static str),
+}
+
+fn standing(stored: &[StoredSigningKey], kid: u32, public_key: &str, signing: bool) -> Standing {
+    let kid_text = kid.to_string();
+    let Some(row) = stored.iter().find(|s| s.kid == kid_text) else {
+        return Standing::Missing;
+    };
+    if row.public_key != public_key {
+        Standing::Refused("key_mismatch")
+    } else if row.revoked {
+        Standing::Refused("key_revoked")
+    } else if signing && row.retired {
+        Standing::Refused("signing_key_retired")
+    } else {
+        Standing::Registered
+    }
+}
+
+fn refused(reason: &'static str, kid: u32) -> ForgeError {
+    forge_core::agent_signing::key_file_invalid(reason)
+        .with_context("kid", kid)
+        .with_context("runbook", "agent-signing-key")
+}
+
+/// `register --kid N`, idempotent and verified (module docs).
+fn register(
+    cfg: &Config,
+    kid: u32,
+    public_key: &str,
+    signing: bool,
+    request_id: &RequestId,
+) -> Result<String, ForgeError> {
+    block_on(async {
+        let db = Db::connect(&cfg.database).await?;
+        let done = register_with(&db, cfg, kid, public_key, signing, request_id).await;
+        db.close().await;
+        done
+    })
+}
+
+async fn register_with(
+    db: &Db,
+    cfg: &Config,
+    kid: u32,
+    public_key: &str,
+    signing: bool,
+    request_id: &RequestId,
+) -> Result<String, ForgeError> {
+    match standing(&signing_keys(db).await?, kid, public_key, signing) {
+        Standing::Registered => return Ok(format!("agent signing key {kid} already registered\n")),
+        Standing::Refused(reason) => return Err(refused(reason, kid)),
+        Standing::Missing => {}
+    }
+    let kid_text = kid.to_string();
+    let mut maint = Db::connect_maint(&cfg.database).await?;
+    let inserted = manage_signing_key(
+        &mut maint,
+        &kid_text,
+        KeyAction::Register { public_key },
+        request_id,
+    )
+    .await;
+    maint.close().await;
+    // Read back: a concurrent register that inserted the same key first is
+    // a success; any other row (or none) is refused.
+    let after = standing(&signing_keys(db).await?, kid, public_key, signing);
+    match (inserted, after) {
+        (Ok(row), Standing::Registered) => {
+            tracing::warn!(
+                target: "forge_cli",
+                event = "forge.agent.signing_key_changed",
+                request_id = %request_id,
+                kid,
+                action = "registered",
+                key_row_id = row,
+                "agent signing key registered"
+            );
+            Ok(format!("agent signing key {kid} registered\n"))
+        }
+        (Err(e), Standing::Registered) => {
+            // Not hidden: the insert lost to a concurrent register of the
+            // same key, which the read-back just verified.
+            tracing::info!(
+                target: "forge_cli",
+                event = "forge.agent.signing_key_register_raced",
+                request_id = %request_id,
+                kid,
+                error_code = e.code().id(),
+                "agent signing key registered concurrently with the same key"
+            );
+            Ok(format!("agent signing key {kid} already registered\n"))
+        }
+        (_, Standing::Refused(reason)) => Err(refused(reason, kid)),
+        (Err(e), Standing::Missing) => Err(e),
+        (Ok(_), Standing::Missing) => Err(ForgeError::new(ErrorCode::Internal)
+            .with_context("reason", "registered_key_missing")
+            .with_context("kid", kid)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(kid: &str, key: &str, retired: bool, revoked: bool) -> StoredSigningKey {
+        StoredSigningKey {
+            kid: kid.to_owned(),
+            public_key: key.to_owned(),
+            retired,
+            revoked,
+        }
+    }
+
+    #[test]
+    fn register_is_idempotent_and_refuses_another_key() {
+        let stored = [
+            row("1", "AAA=", false, false),
+            row("2", "BBB=", true, false),
+        ];
+        assert_eq!(standing(&stored, 1, "AAA=", true), Standing::Registered);
+        assert_eq!(standing(&stored, 3, "CCC=", true), Standing::Missing);
+        assert_eq!(
+            standing(&stored, 1, "XXX=", true),
+            Standing::Refused("key_mismatch")
+        );
+        // A retired kid is fine unless it is the one that signs.
+        assert_eq!(standing(&stored, 2, "BBB=", false), Standing::Registered);
+        assert_eq!(
+            standing(&stored, 2, "BBB=", true),
+            Standing::Refused("signing_key_retired")
+        );
+        let revoked = [row("1", "AAA=", false, true)];
+        assert_eq!(
+            standing(&revoked, 1, "AAA=", false),
+            Standing::Refused("key_revoked")
+        );
+        let e = refused("key_mismatch", 1);
+        assert_eq!(e.code(), ErrorCode::SigningKeyFileInvalid);
+    }
 }

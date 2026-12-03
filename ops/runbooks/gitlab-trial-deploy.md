@@ -47,7 +47,7 @@ GitStation を PFS の試験サーバーに社内 GitLab の CI/CD（`build:imag
    | `FG-DB-0004 reason=db_ahead` | 新しいマイグレーションの入った DB で古い版を起動した | 下の「DB を戻す」 |
    | `FG-AUTH-0015`、ログインが戻ってこない | Keycloak に届かない、issuer の不一致、redirect URI の不一致 | runbook `oidc-login`、`.env` の `OIDC_ISSUER` / `PUBLIC_URL` |
    | `secret …/agent-signing-keys has no '<kid> <64 hex>' line` | 計画 16 A5 の版の前に `setup-server.sh` を再実行していない、または鍵ファイルの形の誤り | `sudo bash setup-server.sh --check`（README「この版からの更新」）。runbook `agent-signing-key` |
-   | `registering agent signing key kid <N> failed` | 新しい版は**動いたまま**。保守の接続（`maint`、`db-maint.pw`）か鍵ファイル（FG-AGENT-0014） | `docker exec gitstation-trial-serve forge doctor` の `agent.signing_keys`。直してからもう一度配置する（登録済みの kid は飛ばす）。runbook `agent-signing-key` |
+   | `agent signing key kid <N> is not registered with the key file's public key` | 段 6b（migrate の後、起動の前）。直前の行の FG-AGENT-0014（`key_mismatch`: DB の公開鍵とファイルが違う、`key_revoked`、`signing_key_retired`）か、保守の接続（`maint`、`db-maint.pw`）の誤り。配置は失敗し `on_failure` が動く | 読み取り: `SELECT kid, public_key, retired_at, revoked_at FROM forge.agent_signing_keys`。`key_mismatch` は鍵ファイルを作り直した疑い（runbook `agent-signing-key`、説明がつかなければ `agent-supply-chain`）。直してからもう一度配置する（登録済みで同じ鍵の kid は何もしない） |
    | `/healthz is not reachable from this host` | `PUBLISH_ADDR` の誤り、ファイアウォール、3306 の衝突 | `ss -ltnp` で 3306 を使うプロセス |
 
 ## Mitigate
@@ -137,7 +137,7 @@ README の「自前の CI/CD の戻し方」の 1〜5 を順に行う（自動�
 - ジョブのログの最後が `[deploy …] done: <sha> is live on http://<PUBLISH_ADDR>:3306`。`deployed.log` に 1 行増えている。
 - ブラウザで `PUBLIC_URL` を開き、Keycloak でログインできる（`gstn_3306_session` のクッキーができる）。
 - `docker exec gitstation-trial-serve forge doctor` の FAIL が 0（`auth.oidc` は平文 HTTP の warn、`backup.*` は warn でよい）。
-  `agent.signing_keys` が `ok`（`deploy.sh` の最後の段が鍵ファイルの kid を登録する。ログ `agent signing keys registered`）。
+  `agent.signing_keys` が `ok`（`deploy.sh` の段 6b が鍵ファイルの kid を登録・確かめる。ログ `agent signing keys registered and verified`）。
 - 試しのリポジトリに `git clone` / `git push` できる（`http://<サーバー>:3306/<グループ>/<プロジェクト>.git`、パスワードはトークン）。
 - 自前の CI/CD を入れたとき: `demo/hello-app` の `main` への push → パイプライン成功 → `dev` のデプロイが `succeeded`、サーバーで
   `curl -s http://127.0.0.1:<ポート>/version` がその SHA。`public/health` を壊す push で `rolled_back`（FG-DEPLOY-0005）になり、`/version` が前の SHA に戻る。

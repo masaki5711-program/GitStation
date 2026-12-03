@@ -164,9 +164,9 @@ systemctl enable --now gitlab-runner-gitstation
 
 `forge.toml` に `agent.signing_keys_file`（エージェントの部品の公開の署名の鍵、計画 16 A5）が入ったので、`deploy.sh` は
 `secrets/agent-signing-keys` が無いと**何も止めずに** preflight で止まる。この版を配置する前に、root で `sudo bash setup-server.sh`
-をもう一度実行する（鍵 `1 <64 桁の 16 進数>` を作る。値は表示しない。既存の秘密は変えない）。配置の最後（新しい版が動き始めた後）に
-`deploy.sh` が、鍵ファイルの kid のうち `forge.agent_signing_keys` に無いものだけを `maint` の使い捨てのコンテナで
-`forge admin agent-key register --kid <N>` する（2 回目からは何もしない）。配置の後、`docker exec gitstation-trial-serve forge doctor`
+をもう一度実行する（鍵 `1 <64 桁の 16 進数>` を作る。値は表示しない。既存の秘密は変えない）。`deploy.sh` は migrate の後・新しい版の
+起動の前に、鍵ファイルのすべての kid を `maint` の使い捨てのコンテナで `forge admin agent-key register --kid <N>` する（登録済みで
+同じ公開鍵なら何もしない。別の公開鍵・失効なら FG-AGENT-0014 で配置が失敗する）。配置の後、`docker exec gitstation-trial-serve forge doctor`
 の `agent.signing_keys` が `ok`（`loaded; new versions are signed with kid 1`）であること。
 
 ## エージェントの部品の公開（計画 16 A5・A5b）
