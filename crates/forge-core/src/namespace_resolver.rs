@@ -225,6 +225,13 @@ pub struct ProjectRecord {
     /// API reaches it by the project id). Read by the same statement; used
     /// only after `authorize()` allowed.
     pub repository: ProjectRepository,
+    /// The owner project when this project is linked as its wiki (plan 20
+    /// W-C, `forge.project_wikis.wiki_project_id`; ADR-0040 §5 amendment
+    /// 2026-12-03). Presentation only — never an authorization input: the
+    /// project list leaves a wiki out unless `include_wikis=true`, after
+    /// `authorize()` allowed the row. The owner's id is never shown to the
+    /// caller (a wiki-only member may not read the owner).
+    pub wiki_of: Option<ProjectId>,
 }
 
 /// Projects by id, for routes that address a project by id

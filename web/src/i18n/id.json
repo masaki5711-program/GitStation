@@ -1998,6 +1998,7 @@
     "kindProject": "Proyek",
     "kindMergeRequest": "Merge request",
     "kindOther": "Lainnya",
+    "kindWiki": "Halaman wiki",
     "prompt": "Ketik yang Anda cari. Bahasa Jepang juga bisa.",
     "tooShort": "Ketik minimal {{n}} karakter.",
     "shown_one": "Menampilkan {{count}} hasil",

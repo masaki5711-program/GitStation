@@ -687,7 +687,9 @@ pub async fn portal_user(
 /// The projects (live) where `user` holds a membership — directly, through
 /// an ancestor group or as the owner of the personal namespace — newest
 /// first, at most `limit` (≤ [`MAX_OPTIONS`]). Candidates only: the caller
-/// decides each with `authorize()`.
+/// decides each with `authorize()`. A project linked as another project's
+/// wiki (`forge.project_wikis`, plan 20 W-C) is no widget option: it is
+/// reached from its owner's Wiki tab (ADR-0040 §5 amendment 2026-12-03).
 pub async fn member_projects(
     db: &Db,
     user: UserId,
@@ -696,7 +698,9 @@ pub async fn member_projects(
     const QUERY: &str = "portal.member_projects";
     let sql = format!(
         "WITH RECURSIVE {}picked AS (SELECT DISTINCT r.project_id FROM related r \
-           JOIN forge.projects p ON p.id = r.project_id AND p.deleted_at IS NULL) \
+           JOIN forge.projects p ON p.id = r.project_id AND p.deleted_at IS NULL \
+           WHERE NOT EXISTS (SELECT 1 FROM forge.project_wikis w \
+                             WHERE w.wiki_project_id = r.project_id)) \
          SELECT project_id FROM picked ORDER BY project_id DESC LIMIT $3",
         crate::review::user_lists::related_ctes("$1", "$2")
     );

@@ -70,6 +70,49 @@ fn project_list_sends_limit_and_cursor_and_hints_the_next_page() {
 }
 
 #[test]
+fn project_list_include_wikis_sends_the_filter_and_marks_the_wiki() {
+    // Plan 20 W-C amendment: wikis are left out by default (nothing sent);
+    // --include-wikis asks for them, on every page of --all too.
+    let wiki = PROJECT.replace(r#""role":"owner"}"#, r#""role":"owner","wiki":true}"#);
+    let srv = Mock::start(move |r| {
+        if r.target.contains("cursor=c-1") {
+            ok(r#"{"items":[],"next_cursor":null,"has_more":false}"#)
+        } else {
+            ok(&format!(
+                r#"{{"items":[{wiki}],"next_cursor":"c-1","has_more":true}}"#
+            ))
+        }
+    });
+    let sb = Sandbox::new();
+    let h = gstn(&sb, &srv, &["project", "list", "--include-wikis"]);
+    assert_eq!(h.code, 0, "{}", h.stderr);
+    assert_eq!(
+        srv.seen().pop().unwrap().target,
+        "/api/v1/projects?include_wikis=true"
+    );
+    assert!(
+        h.stdout.lines().next().unwrap_or("").ends_with("true"),
+        "{}",
+        h.stdout
+    );
+    let o = gstn(
+        &sb,
+        &srv,
+        &["project", "list", "--include-wikis", "--all", "--json"],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(o.json()["items"][0]["wiki"], true);
+    let targets: Vec<String> = srv.seen().into_iter().map(|r| r.target).collect();
+    assert_eq!(
+        targets[targets.len() - 2..],
+        [
+            "/api/v1/projects?limit=100&include_wikis=true",
+            "/api/v1/projects?limit=100&include_wikis=true&cursor=c-1"
+        ]
+    );
+}
+
+#[test]
 fn project_list_all_follows_the_cursor_and_merges() {
     let srv = Mock::start(|r| {
         if r.target.contains("cursor=c-2") {

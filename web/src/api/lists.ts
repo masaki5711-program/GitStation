@@ -19,11 +19,18 @@ const SCOPE_QUERY: Record<ProjectScope, { membership?: 'true'; created_by?: 'me'
   created: { created_by: 'me' },
 };
 
+/**
+ * The projects of a list. A project linked as another project's wiki is no
+ * repository of its own (plan 20 W-C amendment, ADR-0040 §5): the server
+ * leaves it out unless asked (`include_wikis`, never asked here) and the
+ * list drops any it still gets, so every count is the count of what shows.
+ * The wiki is reached from its owner's Wiki tab.
+ */
 export function projectsQuery(api: ApiClient, scope: ProjectScope = 'all') {
   return queryOptions({
     queryKey: ['projects', scope],
-    queryFn: ({ signal }) =>
-      fetchAllPages<Project>((cursor) =>
+    queryFn: async ({ signal }) => {
+      const all = await fetchAllPages<Project>((cursor) =>
         call(() =>
           api.GET('/api/v1/projects', {
             signal,
@@ -36,7 +43,9 @@ export function projectsQuery(api: ApiClient, scope: ProjectScope = 'all') {
             },
           }),
         ),
-      ),
+      );
+      return { ...all, items: all.items.filter((p) => !p.wiki) };
+    },
   });
 }
 

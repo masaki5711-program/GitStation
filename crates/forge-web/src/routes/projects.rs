@@ -141,13 +141,18 @@ pub struct ProjectBody {
     /// (an administrator, or a reader of an internal project).
     #[schema(required = true)]
     pub role: Option<String>,
+    /// This project is linked as another project's wiki (plan 20 W-C): the
+    /// project list leaves it out unless `include_wikis=true`. The owner is
+    /// not named here (a wiki-only member may not read it).
+    pub wiki: bool,
 }
 
 /// The API shape of one project for the caller (the single builder):
 /// `id`, `namespace_id`, `path` (current full path), `name` (its last
-/// segment), `display_name`, `description`, `visibility`, `created_at` (UTC, RFC 3339) and
+/// segment), `display_name`, `description`, `visibility`, `created_at` (UTC, RFC 3339),
 /// `role` (the caller's effective role, `null` without one — an
-/// administrator or a reader of an internal project). The id, visibility
+/// administrator or a reader of an internal project) and `wiki` (linked as
+/// another project's wiki, plan 20 W-C). The id, visibility
 /// and role come from the proof; the rest from the same loaded row, whose
 /// id must be the proof's (`FG-SYS-0001 reason=project_details_mismatch`).
 /// Pending deletion is not a field: `authorize()` refuses `ProjectRead` on
@@ -216,6 +221,7 @@ fn body_of(
         visibility: visibility.as_str().to_owned(),
         created_at: record.created_at.clone(),
         role: role.map(|r| Role::as_str(r).to_owned()),
+        wiki: record.wiki_of.is_some(),
     }
 }
 

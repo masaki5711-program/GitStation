@@ -98,6 +98,7 @@ fn record(id: i64, role: Option<Role>, deleted: bool) -> ProjectRecord {
         description: String::new(),
         created_at: "2026-11-23T00:00:00Z".to_owned(),
         created_by: None,
+        wiki_of: None,
         repository: forge_core::ProjectRepository {
             id: forge_core::RepoId::new(id),
             state: forge_core::RepositoryState::Ready,
@@ -978,4 +979,36 @@ fn an_encoded_scope_comma_is_one_list() {
             "{raw}"
         );
     }
+}
+
+/// Plan 20 W-C amendment (2026-12-03): a wiki's pages are found and marked
+/// as a wiki; the wiki project's own entry is no hit (it is reached from
+/// its owner's Wiki tab, never as one more repository).
+#[test]
+fn wiki_pages_show_marked_and_the_wiki_project_entry_does_not() {
+    const WIKI: i64 = 8;
+    let mut wiki = record(WIKI, Some(Role::Reporter), false);
+    wiki.wiki_of = Some(ProjectId::new(READABLE));
+    let mut all = records();
+    all.push(wiki);
+    let found = vec![
+        candidate(SourceKind::Project, WIKI, "", "Web Wiki"),
+        candidate(SourceKind::Document, WIKI, "WIKI-0001.md", "設備の手順"),
+        candidate(SourceKind::Project, READABLE, "", "Web"),
+    ];
+    let decided = walk(&person(), &found, &all, &query(), 50, 200).expect("walk");
+    let shown: Vec<(String, i64, bool)> = decided
+        .items
+        .iter()
+        .map(|h| (h.kind.clone(), h.project_id, h.wiki))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("document".to_owned(), WIKI, true),
+            ("project".to_owned(), READABLE, false),
+        ]
+    );
+    assert_eq!(decided.items[0].path.as_deref(), Some("WIKI-0001.md"));
+    assert_eq!(decided.hidden, 1, "only the wiki's own project entry");
 }

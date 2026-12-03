@@ -140,3 +140,16 @@ M6（計画 20）は Wiki・個人ノート・横断検索（と最小の Issue�
 - **一覧**: 文書の API（`doctype=note`）を読む。API は ID の昇順なので、新しい順に並べるために全ページ（100 件 × 最大 20 ページ = 2000 件）を読んで逆にする。上限に当たったら「一部だけ」と出し、検索へ案内する（降順の API は今は足さない — 計ってから）。保存の直後は一覧を読み直すので、すぐ出る。
 - **検索**: 既存の検索 API に `scope=document&project=<ノートのプロジェクト>` を付けて使う（新しいルートは無い）。索引は push の後に追いつくので、結果なしのときは「保存したばかりのメモは 1 分ほどで出ます」と「一覧に戻る」を出す。
 - **E2E**: 計画の `quick_note_saved_and_found` は、ほかの画面と同じく vitest のジャーニー（本物のクライアント + 模擬のルート表 + axe）で書いた。本物のサーバーでの Playwright は未了（`e2e-runner` の項目）。
+
+## Amendment W-H（2026-12-03、Wiki を一覧に出さない）
+
+利用者の報告「Wiki を作ると新たなリポジトリが作られ、リポジトリが見た目上どんどん増える」への対応。§5 の保存と認可（W-C: 同じ名前空間の普通のプロジェクト、`forge.project_wikis`、片方向・1 段の役割の継承）は **変えない**。変えたのは見せ方だけ。
+
+- **読み**: プロジェクトを読む 5 つの文（`PROJECT_ACCESS_SQL`、一覧の頁、自分が作った頁、リポジトリの検索、id での読み）が同じ 1 文の中で `wiki_of`（`project_wikis` の主プロジェクト）を読む。`ProjectRecord::wiki_of` は **見せ方にだけ使い、認可の入力にしない**。新しいマイグレーションは無い（データの移行も無い。既存の Wiki も自動で一覧から消える）。
+- **一覧から外す**: `GET /api/v1/projects`（全・`membership=true`・`created_by=me`。Web のホーム / `/-/projects`・グループの画面・サイドバー、`gstn project list`）は Wiki の行を `prove(ProjectRead)` が許した **後** に外す。`include_wikis=true` で戻す（`true` / `false` だけ、ほかは `FG-WEB-0006 param=include_wikis rule=invalid_value`、グループの一覧では `unknown_parameter`）。後で掛けるので、この引数は見える範囲を広げない（権限の表の行は変わらない。`ProjectList` / `ProjectRead` のまま）。`include_wikis=true` はカーソルの purpose に入る（設定したときだけ足すので、既存のカーソルはそのまま開く）。ごみ箱（`state=pending_deletion`）は Wiki も残す（主プロジェクトのタブからは戻せないため）。
+- **ほかの候補の一覧**: ポータルのウィジェットの候補（`portal::member_projects`）は SQL で Wiki を外す（候補を狭めるだけで、各行は呼び出し側が `authorize()` で決める）。Kanflow の結び付けの候補（`GET /api/v1/repositories`）は `RepositorySearch` が許した後に外す。
+- **検索**: Wiki のプロジェクト自身の「プロジェクト」の 1 件は出さない（`walk_for` で隠す。読めるプロジェクトなので、隠しても数は漏れない）。ページと MR は今まで通り出て、`SearchHit.wiki: true` の印が付く（Amendment X1 の「印は足さない」を置き換える）。Web は「Wiki のページ」と表示し、`{ID}.md` のページは Wiki のタブのそのページ（`/<wiki>/-/wiki/<ID>`）で開く。
+- **形**: `ProjectBody.wiki`（bool）を足した。主プロジェクトの id・パスは出さない — W4 の「Wiki で聞いても主プロジェクトを返さない」（Wiki だけのメンバーは主プロジェクトを読めないことがある）と同じ理由。このため依頼の「管理者の一覧で『<主> の Wiki』と出す」は、管理者向けのプロジェクト一覧が無いこともあり `wiki: true` の印に留めた（主プロジェクトは `GET /api/v1/projects/<主>/wiki` か runbook の SQL で分かる）。
+- **入口**: 主プロジェクトの「Wiki」タブ（プロジェクトのサイドバーとタブの帯、既存）、直接の URL（`GET /api/v1/projects/<wiki>` は今まで通り）、検索。Web の一覧は念のため `wiki: true` の行を落とすので、数は常に出ている行の数。
+- **既知の限り**: 主プロジェクトを読めない Wiki だけのメンバーには、一覧に Wiki が出ない。入口は直接の URL と検索（と `include_wikis=true`）。困る報告があれば「主プロジェクトを読めない人には一覧に出す」を計ってから足す。
+- **テスト**: `forge-web/tests/lists.rs::a_linked_wiki_is_left_out_of_the_list_but_opens_by_url`（既定の 3 つの一覧から外れる、`include_wikis` で出る・広げない、URL で開く、外すと戻る）、`lists_tests.rs`（引数の厳密さ・カーソル・ごみ箱）、`search_tests.rs::wiki_pages_show_marked_and_the_wiki_project_entry_does_not`、`forge-db` の `every_project_read_names_the_wiki_owner` と `a_linked_wiki_is_no_member_project_option`、`gstn` の `project_list_include_wikis_sends_the_filter_and_marks_the_wiki`、Web の `home` / `search` / `wiki` のテスト。

@@ -311,3 +311,88 @@ async fn the_db_is_the_page_loader() {
     );
     t.drop_now().await;
 }
+
+/// Plan 20 W-C amendment (2026-12-03): every project read (the page, the
+/// search, the by-ids read and the single-object loader) says which project
+/// a linked wiki belongs to, from the same statement; unlinked, nothing.
+#[tokio::test]
+async fn every_project_read_names_the_wiki_owner() {
+    let t = FreshDb::migrated().await;
+    let olga = user(&t, "olga").await;
+    let web = project(
+        &t,
+        "web",
+        olga.namespace_id,
+        olga.user_id,
+        Visibility::Private,
+    )
+    .await;
+    let wiki = project(
+        &t,
+        "web-wiki",
+        olga.namespace_id,
+        olga.user_id,
+        Visibility::Private,
+    )
+    .await;
+    t.commit_audited(
+        ("project", web.project_id.get()),
+        &[format!(
+            "INSERT INTO forge.project_wikis (project_id, wiki_project_id, linked_by) \
+         VALUES ({}, {}, {})",
+            web.project_id.get(),
+            wiki.project_id.get(),
+            olga.user_id.get()
+        )],
+    )
+    .await;
+    let viewer = olga.user_id;
+    let owner_of = |records: &[ProjectRecord]| -> Vec<(ProjectId, Option<ProjectId>)> {
+        records.iter().map(|r| (r.id, r.wiki_of)).collect()
+    };
+    let linked = vec![
+        (web.project_id, None),
+        (wiki.project_id, Some(web.project_id)),
+    ];
+    let page = project_page(&t.db, None, viewer, None, 10)
+        .await
+        .expect("page");
+    assert_eq!(owner_of(&page), linked);
+    let mine = project_page(&t.db, None, viewer, Some(viewer), 10)
+        .await
+        .expect("created page");
+    assert_eq!(owner_of(&mine), linked);
+    let found = project_search(&t.db, viewer, "web", None, 10)
+        .await
+        .expect("search");
+    assert_eq!(owner_of(&found), linked);
+    let by_ids = project_records(&t.db, &[web.project_id, wiki.project_id], viewer)
+        .await
+        .expect("by ids");
+    // Newest first.
+    assert_eq!(
+        owner_of(&by_ids),
+        vec![
+            (wiki.project_id, Some(web.project_id)),
+            (web.project_id, None)
+        ]
+    );
+    let single = load_project(&t.db, wiki.project_id, Some(viewer))
+        .await
+        .expect("by id")
+        .expect("exists");
+    assert_eq!(single.wiki_of, Some(web.project_id));
+    // Unlinked: an ordinary project again.
+    t.commit_audited(
+        ("project", web.project_id.get()),
+        &["DELETE FROM forge.project_wikis".to_owned()],
+    )
+    .await;
+    let page = project_page(&t.db, None, viewer, None, 10)
+        .await
+        .expect("page");
+    assert_eq!(
+        owner_of(&page),
+        vec![(web.project_id, None), (wiki.project_id, None)]
+    );
+}

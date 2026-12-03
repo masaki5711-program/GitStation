@@ -1998,6 +1998,7 @@
     "kindProject": "プロジェクト",
     "kindMergeRequest": "MR",
     "kindOther": "その他",
+    "kindWiki": "Wiki のページ",
     "prompt": "探したい言葉を入れてください。日本語でも探せます。",
     "tooShort": "{{n}} 文字以上で探してください。",
     "shown_one": "{{count}} 件を表示しています",

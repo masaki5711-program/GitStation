@@ -58,6 +58,18 @@
 //!   applied after `ProjectRead` allowed the row and is part of the
 //!   cursor's purpose (appended only when set, so existing cursors keep
 //!   their purpose).
+//! - **Wikis are left out** (plan 20 W-C, ADR-0040 §5 amendment
+//!   2026-12-03): a project linked as another project's wiki
+//!   (`forge.project_wikis`) is reached from its owner's Wiki tab, by URL
+//!   and by search, never as one more repository in a list. Without
+//!   `include_wikis=true` such a row is skipped **after** `authorize()`
+//!   allowed it (so the parameter can only narrow or restore what the
+//!   caller may already read, never widen it); with it, the row shows with
+//!   `wiki: true`. The trash view (`state=pending_deletion`) always keeps
+//!   a wiki, so a deleted wiki stays restorable. Only `true` / `false` are accepted (`param=include_wikis
+//!   rule=invalid_value` otherwise; the group list has no such parameter:
+//!   `param=query rule=unknown_parameter`). `include_wikis=true` is part
+//!   of the cursor's purpose (appended only when set).
 //!
 //! The answer is `{items, next_cursor, has_more}`; a project item is
 //! [`crate::routes::projects::project_view`]'s body, the one builder `GET /api/v1/projects/{id}` uses.
@@ -128,6 +140,11 @@ pub const PROJECTS_QUERY: &[QueryParam] = &[
     QueryParam {
         name: "created_by",
         description: "me: only projects the caller created (the only accepted value; never another user's id)",
+        integer_range: None,
+    },
+    QueryParam {
+        name: "include_wikis",
+        description: "true: also list projects linked as another project's wiki (left out by default; marked wiki: true). Never shows a project the caller may not read",
         integer_range: None,
     },
 ];
@@ -440,8 +457,13 @@ impl List {
                 "live"
             }
         );
-        if filter.created_by_me {
+        let purpose = if filter.created_by_me {
             format!("{purpose}:created_by=me")
+        } else {
+            purpose
+        };
+        if filter.include_wikis {
+            format!("{purpose}:include_wikis=true")
         } else {
             purpose
         }
@@ -455,6 +477,9 @@ pub(crate) struct Filter {
     pub(crate) pending_deletion: bool,
     /// `created_by=me` (projects only, plan 15 MR5).
     pub(crate) created_by_me: bool,
+    /// `include_wikis=true` (projects only, plan 20 W-C amendment): also
+    /// the projects linked as another project's wiki.
+    pub(crate) include_wikis: bool,
 }
 
 impl Filter {
@@ -462,6 +487,7 @@ impl Filter {
         membership: false,
         pending_deletion: false,
         created_by_me: false,
+        include_wikis: false,
     };
 }
 
@@ -477,8 +503,9 @@ pub(crate) fn parse_filters(query: Option<&str>, list: List) -> Result<Filter, F
         let param: &'static str = match (key, list) {
             ("state", List::Projects) => "state",
             ("created_by", List::Projects) => "created_by",
+            ("include_wikis", List::Projects) => "include_wikis",
             ("membership", _) => "membership",
-            ("state" | "created_by", List::Groups) => {
+            ("state" | "created_by" | "include_wikis", List::Groups) => {
                 return Err(param_invalid("query", "unknown_parameter"))
             }
             _ => continue,
@@ -494,6 +521,8 @@ pub(crate) fn parse_filters(query: Option<&str>, list: List) -> Result<Filter, F
             ("state", "live") => filter.pending_deletion = false,
             // Only `me`: the caller, never another user's id.
             ("created_by", "me") => filter.created_by_me = true,
+            ("include_wikis", "true") => filter.include_wikis = true,
+            ("include_wikis", "false") => filter.include_wikis = false,
             (param, _) => return Err(param_invalid(param, "invalid_value")),
         }
     }
@@ -522,7 +551,7 @@ pub(crate) fn parse_query(query: Option<&str>) -> Result<ListQuery, ForgeError> 
         let slot = match key {
             "limit" => &mut limit,
             "cursor" => &mut cursor,
-            "membership" | "state" | "created_by" => continue,
+            "membership" | "state" | "created_by" | "include_wikis" => continue,
             _ => return Err(param_invalid("query", "unknown_parameter")),
         };
         if slot.replace(value).is_some() {
@@ -700,6 +729,13 @@ fn show_project(
         return Ok(None);
     }
     if filter.created_by_me && record.created_by != Some(viewer) {
+        return Ok(None);
+    }
+    // A wiki is reached from its owner (plan 20 W-C amendment): skipped
+    // after `prove` allowed it, so the flag can never widen the list. The
+    // trash (`state=pending_deletion`) keeps it: a deleted wiki must stay
+    // restorable, and its owner's tab cannot reach it any more.
+    if record.wiki_of.is_some() && !filter.include_wikis && !filter.pending_deletion {
         return Ok(None);
     }
     project_body(&proof, record).map(Some)

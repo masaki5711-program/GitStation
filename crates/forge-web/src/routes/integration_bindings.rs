@@ -10,6 +10,9 @@
 //!   assertion — could bind (Maintainer and above), whose path or name
 //!   contains `q`. Every candidate is decided with `authorize()`; nothing is
 //!   said about the others (no count, no hint: no existence oracle).
+//!   A project linked as another project's wiki is no candidate (plan 20
+//!   W-C amendment 2026-12-03: a wiki is not a repository of its own in
+//!   any picker); it is left out after `authorize()` allowed it.
 //! - `GET /api/v1/integrations/{id}/bindings?kanflow_project_id=`
 //!   (`IntegrationBindingList`): the repositories bound to the integration
 //!   (to one kanflow project). The integration's own service account.
@@ -413,6 +416,10 @@ pub async fn search(state: AppState, request: Dispatched<InstanceCtx>) -> Respon
                         continue
                     }
                     Err(e) => return Err(e),
+                }
+                // A wiki is reached from its owner, never picked on its own.
+                if record.wiki_of.is_some() {
+                    continue;
                 }
                 items.push(BindableRepository {
                     id: record.id.get(),

@@ -165,6 +165,7 @@ impl forge_core::ProjectAccessLoader for World {
             description: "synthetic".to_owned(),
             created_at: "2026-11-01T00:00:00Z".to_owned(),
             created_by: None,
+            wiki_of: None,
             repository: k.repository(),
         });
         Box::pin(async move { Ok(answer) })
