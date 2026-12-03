@@ -129,6 +129,19 @@ enabled = true
 client_id = "portal"
 
 [agent]
+# Plan 16 A5 (ADR-0032 Amendment A5): the Ed25519 seed the server signs
+# published agent part versions with (`1 <64 hex>`, 0600, the runner user;
+# setup-server.sh creates it, deploy.sh registers its public key with
+# `forge admin agent-key register` through the one-shot `maint` service;
+# runbook agent-signing-key). The parts project is the default
+# `marketplace/parts` (agent.parts_repository not set).
+signing_keys_file = "/run/forge/secrets/agent-signing-keys"
+# The hosts an MCP part may reach (the static scan refuses any other host,
+# FG-AGENT-0013 mcp_host_not_allowed): the production Kanflow's MCP
+# endpoint http://pp-21.ymma.emi.yamaha.co.jp:3000/api/mcp. The URL must be
+# literal in the part: `${KANFLOW_URL:-…}` does not parse as a URL and is
+# refused. mcp-gitstation (`gstn mcp`, stdio) names no host.
+mcp_allowed_hosts = "pp-21.ymma.emi.yamaha.co.jp"
 # Plan 16 A5b: the server-decided hook test job of marketplace parts runs in this
 # digest-pinned image (official node:22-alpine, pinned 2026-11-30). Publishing
 # also needs a GitStation runner that can pull from docker.io.

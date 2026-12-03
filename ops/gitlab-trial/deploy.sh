@@ -12,7 +12,8 @@
 # this commit's compose.yml and forge.toml into /srv/gitstation → start the
 # database → pg_dump backup (newest 10 kept) → stop serve and worker →
 # database bootstrap when missing or older than this commit's
-# (ops/db/bootstrap) → forge db migrate → start serve and worker and wait
+# (ops/db/bootstrap) → forge db migrate → register and verify every kid of
+# the agent signing key file (plan 16 A5) → start serve and worker and wait
 # until /readyz answers → append deployed.log.
 #
 # Never `down -v`, never removes a volume or a backup of this run. Any
@@ -59,12 +60,18 @@ owner_only() { # <path>: owned by me, no group / other bits
 
 # Rows of forge._sqlx_migrations (0 before the first migration). A change
 # across the migrate step means the schema moved on in this run.
+# Fails (non-zero, nothing printed) when the database does not answer or
+# answers something else than expected: never a silent 0.
 migrations_applied() {
-  if [ "$(psql_su forge -tAc "SELECT to_regclass('forge._sqlx_migrations') IS NOT NULL")" = "t" ]; then
-    psql_su forge -tAc 'SELECT count(*) FROM forge._sqlx_migrations'
-  else
-    echo 0
-  fi
+  local exists n
+  exists="$(psql_su forge -tAc "SELECT to_regclass('forge._sqlx_migrations') IS NOT NULL")" || return 1
+  case "$exists" in
+    t) n="$(psql_su forge -tAc 'SELECT count(*) FROM forge._sqlx_migrations')" || return 1 ;;
+    f) n=0 ;;
+    *) return 1 ;;
+  esac
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$n"
 }
 
 # ── 0. preflight (nothing changes before all of it passes) ──
@@ -85,6 +92,7 @@ if ! { [ -d "$REPOS" ] && [ -O "$REPOS" ] && [ -w "$REPOS" ]; }; then
 fi
 for f in secrets/db-app.pw secrets/cursor-keys secrets/audit-seal-keys secrets/web-session-keys \
          secrets/ci-secret-keys secrets/webhook-secret-keys secrets/oidc-client-secret secrets/act-as-hmac-keys \
+         secrets/agent-signing-keys \
          secrets-privileged/db-migrate.pw secrets-privileged/db-maint.pw secrets-privileged/pg-superuser.pw; do
   [ -s "$DEPLOY_DIR/$f" ] || die "secret $DEPLOY_DIR/$f is missing or empty (setup-server.sh; oidc-client-secret: README 手順 3)"
   owner_only "$DEPLOY_DIR/$f" || die "secret $DEPLOY_DIR/$f must be owned by $(id -un) with mode 600 (setup-server.sh)"
@@ -99,6 +107,11 @@ if grep -Eq '^ssh_key_file = "/run/forge/secrets/deploy-ssh-key"' "$SRC/ops/gitl
 elif [ ! -s "$DEPLOY_DIR/$DEPLOY_KEY" ]; then
   log "WARNING: no $DEPLOY_DIR/$DEPLOY_KEY ([deploy] is not enabled in forge.toml; setup-server.sh creates it)"
 fi
+# The agent signing key file: `<kid> <64 hex>` lines (read with grep -q:
+# nothing of it is printed). Step 6b registers its kids.
+AGENT_KEYS="$DEPLOY_DIR/secrets/agent-signing-keys"
+grep -Eq '^[[:space:]]*[1-9][0-9]{0,4}[[:space:]]+[0-9a-f]{64}[[:space:]]*$' "$AGENT_KEYS" \
+  || die "secret $AGENT_KEYS has no '<kid> <64 hex>' line (setup-server.sh generates it; runbook agent-signing-key)"
 # The role passwords go into SQL at the bootstrap: hex only (setup-server.sh generates them).
 for f in secrets/db-app.pw secrets-privileged/db-migrate.pw secrets-privileged/db-maint.pw; do
   grep -Eqx '[0-9a-f]{32,128}' "$DEPLOY_DIR/$f" || die "$f must be one line of hex (setup-server.sh generates it)"
@@ -162,7 +175,10 @@ else
   log "no database 'forge' yet: first deploy, nothing to back up"
 fi
 APPLIED_BEFORE=0
-[ "$DB_EXISTS" = "1" ] && APPLIED_BEFORE="$(migrations_applied)"
+if [ "$DB_EXISTS" = "1" ]; then
+  APPLIED_BEFORE="$(migrations_applied)" \
+    || die "cannot count the applied migrations of database 'forge' (nothing was stopped)"
+fi
 
 # From here on every exit (die, a failed command, a signal) goes through
 # on_failure until the deploy is done.
@@ -174,11 +190,14 @@ on_failure() {
   [ "$code" -eq 0 ] && code=1
   log "FAILED (exit $code)"
   compose "$IMAGE_TAG" ps -a || true
-  compose "$IMAGE_TAG" logs --no-color --tail 80 serve worker migrate || true
+  compose "$IMAGE_TAG" logs --no-color --tail 80 serve worker migrate maint || true
   local after
   after="$(migrations_applied 2>/dev/null)" || after=unknown
   if [ -z "$PREV_TAG" ] || [ "$PREV_TAG" = "$IMAGE_TAG" ]; then
     log "no previous version to start (backup of this run: ${BACKUP:-none}; migrations $APPLIED_BEFORE → $after)"
+  elif [ "$after" = unknown ]; then
+    log "cannot tell whether this run applied a migration (the database did not answer the count; before: $APPLIED_BEFORE): nothing is restarted, since the previous version $PREV_TAG may refuse a newer schema (FG-DB-0004 db_ahead)."
+    log "Check the database (docker compose ps db; SELECT count(*) FROM forge._sqlx_migrations), then start $PREV_TAG or fix forward: runbook gitlab-trial-deploy (backup of this run: ${BACKUP:-none})."
   elif [ "$after" != "$APPLIED_BEFORE" ]; then
     log "this run changed the schema (migrations $APPLIED_BEFORE → $after): the previous version $PREV_TAG would refuse it (FG-DB-0004 db_ahead), so nothing is restarted."
     log "Fix forward (deploy a fixed commit) or restore the database: runbook gitlab-trial-deploy 「DB を戻す」 (backup of this run: ${BACKUP:-none})."
@@ -230,6 +249,24 @@ fi
 # ── 6. migrate (forge_migrator, only the migrate service sees its password) ──
 log "migrate"
 compose "$IMAGE_TAG" --profile ops run --rm migrate
+
+# ── 6b. the agent marketplace's signing keys (plan 16 A5, runbook agent-signing-key) ──
+# `forge admin agent-key register` in the one-shot maint service, for every
+# kid of the key file: idempotent and verified by forge itself (a kid
+# registered with the file's public key: no change; registered with another
+# key, revoked, or the signing kid retired: FG-AGENT-0014 and a non-zero
+# exit; otherwise it registers and reads the row back; a concurrent register
+# of the same key counts as done). Before the cutover, so a refused key
+# fails the job before the new version is live (on_failure as for a failed
+# migrate). Only the kid numbers are read from the file (digits only).
+KIDS="$(sed -n 's/^[[:space:]]*\([1-9][0-9]\{0,4\}\)[[:space:]].*/\1/p' "$AGENT_KEYS")"
+[ -n "$KIDS" ] || die "no kid in $AGENT_KEYS (runbook agent-signing-key)"
+for kid in $KIDS; do
+  log "agent signing key kid $kid"
+  compose "$IMAGE_TAG" --profile ops run --rm maint admin agent-key register --kid "$kid" \
+    || die "agent signing key kid $kid is not registered with the key file's public key (FG-AGENT-0014 in the line above; runbook agent-signing-key)"
+done
+log "agent signing keys registered and verified"
 
 # ── 7. the new version ──
 log "start serve worker"

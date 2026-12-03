@@ -112,6 +112,36 @@ services:
     mem_limit: 512m
     cpus: 1
 
+  # One-shot: the `forge admin` commands that need the maintenance login
+  # forge_maint (ADR-0018 §1). deploy.sh runs
+  #   --profile ops run --rm maint admin agent-key register --kid <N>
+  # for every kid of secrets/agent-signing-keys after migrate, before the
+  # cutover (idempotent and verified by forge; plan 16 A5, runbook
+  # agent-signing-key). Only this service sees the maintenance
+  # password (serve / worker refuse a configuration with it).
+  maint:
+    <<: *forge
+    container_name: gitstation-trial-maint
+    profiles: [ops]
+    restart: "no"
+    command: ["admin", "--help"]
+    environment:
+      <<: *forge-env
+      FORGE_DATABASE_MAINT_URL: postgres://forge_maint@db:5432/forge
+      FORGE_DATABASE_MAINT_PASSWORD_FILE: /run/forge/privileged/db-maint.pw
+    # Only the files the command needs (same paths as in serve): the
+    # configuration's load-time reads (the app password, the OIDC client
+    # secret), the key file, and the maintenance password. register reads
+    # forge.agent_signing_keys with the app login (forge_maint cannot).
+    volumes:
+      - ./forge.toml:/etc/forge/forge.toml:ro
+      - ./secrets/db-app.pw:/run/forge/secrets/db-app.pw:ro
+      - ./secrets/oidc-client-secret:/run/forge/secrets/oidc-client-secret:ro
+      - ./secrets/agent-signing-keys:/run/forge/secrets/agent-signing-keys:ro
+      - ./secrets-privileged/db-maint.pw:/run/forge/privileged/db-maint.pw:ro
+    mem_limit: 256m
+    cpus: 1
+
   serve:
     <<: *forge
     container_name: gitstation-trial-serve
