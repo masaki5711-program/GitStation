@@ -92,7 +92,8 @@ admin_role = "admin"
 # by its service name: plain http stays on this host (a single-label host
 # name; a dotted name or an address would need https).
 [auth.directory]
-enabled = false
+# PFS identity-api MR !51 deployed 2026-12-03 (IDENTITY_MEMBER_CLIENTS=gitstation).
+enabled = true
 members_url = "http://identity-api:8080"
 # app_code defaults to auth.oidc.client_id (gitstation).
 
