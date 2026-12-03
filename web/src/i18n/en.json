@@ -1998,6 +1998,7 @@
     "kindProject": "Projects",
     "kindMergeRequest": "Merge requests",
     "kindOther": "Other",
+    "kindWiki": "Wiki page",
     "prompt": "Type what you are looking for. Japanese works too.",
     "tooShort": "Type at least {{n}} characters.",
     "shown_one": "Showing {{count}} result",

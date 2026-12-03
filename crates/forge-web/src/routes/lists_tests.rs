@@ -524,3 +524,178 @@ fn created_by_me_is_a_project_filter() {
         4
     );
 }
+
+// ── Plan 20 W-C amendment (2026-12-03): wikis are left out of the list ──
+
+fn listed(id: i64, role: Option<forge_core::Role>, wiki_of: Option<i64>) -> ProjectRecord {
+    ProjectRecord {
+        id: ProjectId::new(id),
+        access: forge_core::ProjectAccess {
+            visibility: forge_core::Visibility::Private,
+            role,
+            pending_deletion: false,
+        },
+        namespace_id: forge_core::NamespaceId::new(id * 10),
+        path: forge_core::NamespacePath::parse(&format!("acme/p{id}")).expect("path"),
+        display_name: format!("Project {id}"),
+        description: "synthetic".to_owned(),
+        created_at: "2026-12-03T09:00:00Z".to_owned(),
+        created_by: None,
+        wiki_of: wiki_of.map(ProjectId::new),
+        repository: forge_core::ProjectRepository {
+            id: forge_core::RepoId::new(id),
+            state: forge_core::RepositoryState::Ready,
+        },
+    }
+}
+
+fn person(id: i64) -> Principal {
+    Principal::authenticated(
+        UserId::new(id),
+        false,
+        true,
+        forge_auth::Credential::Session,
+        forge_auth::AccountKind::Human,
+    )
+}
+
+fn shown(filter: &Filter, record: &ProjectRecord) -> Option<ProjectBody> {
+    show_project(&person(1), UserId::new(1), filter, record).expect("decided")
+}
+
+#[test]
+fn a_linked_wiki_is_left_out_unless_include_wikis() {
+    let owner = listed(1, Some(forge_core::Role::Developer), None);
+    let wiki = listed(2, Some(forge_core::Role::Developer), Some(1));
+    // Default: the owner shows, its wiki does not.
+    let body = shown(&Filter::NONE, &owner).expect("owner listed");
+    assert!(!body.wiki);
+    assert!(
+        shown(&Filter::NONE, &wiki).is_none(),
+        "a wiki is not listed"
+    );
+    // Also under the other filters.
+    let member = Filter {
+        membership: true,
+        ..Filter::NONE
+    };
+    assert!(shown(&member, &wiki).is_none());
+    // include_wikis=true: listed, marked as a wiki.
+    let all = Filter {
+        include_wikis: true,
+        ..Filter::NONE
+    };
+    let body = shown(&all, &wiki).expect("wiki listed with include_wikis");
+    assert!(body.wiki);
+    assert_eq!(body.id, 2);
+    // The trash keeps a deleted wiki restorable (Owner: ProjectRestore).
+    let mut deleted = listed(2, Some(forge_core::Role::Owner), Some(1));
+    deleted.access.pending_deletion = true;
+    let trash = Filter {
+        pending_deletion: true,
+        ..Filter::NONE
+    };
+    assert!(shown(&trash, &deleted).expect("restorable").wiki);
+    assert!(shown(&Filter::NONE, &deleted).is_none());
+    // Unlinked (no owner any more): an ordinary listed project again.
+    let unlinked = listed(2, Some(forge_core::Role::Developer), None);
+    assert!(!shown(&Filter::NONE, &unlinked).expect("listed again").wiki);
+}
+
+#[test]
+fn include_wikis_never_widens_the_list() {
+    // A private wiki the caller holds no role on stays hidden with the flag.
+    let hidden_wiki = listed(3, None, Some(1));
+    let all = Filter {
+        include_wikis: true,
+        ..Filter::NONE
+    };
+    assert!(shown(&all, &hidden_wiki).is_none());
+    assert!(shown(&Filter::NONE, &hidden_wiki).is_none());
+}
+
+#[test]
+fn include_wikis_is_a_strict_project_filter_bound_into_the_cursor() {
+    let f = parse_filters(Some("include_wikis=true&limit=5"), List::Projects).expect("true");
+    assert!(f.include_wikis);
+    assert_eq!(
+        parse_query(Some("include_wikis=true&limit=4"))
+            .expect("paging")
+            .limit,
+        4
+    );
+    assert!(
+        !parse_filters(Some("include_wikis=false"), List::Projects)
+            .expect("false")
+            .include_wikis
+    );
+    for (list, query, param, expected) in [
+        (
+            List::Projects,
+            "include_wikis=1",
+            "include_wikis",
+            "invalid_value",
+        ),
+        (
+            List::Projects,
+            "include_wikis=",
+            "include_wikis",
+            "invalid_value",
+        ),
+        (
+            List::Projects,
+            "include_wikis=true&include_wikis=true",
+            "include_wikis",
+            "repeated",
+        ),
+        (
+            List::Groups,
+            "include_wikis=true",
+            "query",
+            "unknown_parameter",
+        ),
+    ] {
+        let err = parse_filters(Some(query), list).expect_err(query);
+        assert_eq!(
+            rule(&err),
+            (
+                ErrorCode::RequestInvalid,
+                param.to_owned(),
+                expected.to_owned()
+            ),
+            "{query}"
+        );
+    }
+    // The purpose grows only when set (existing cursors keep theirs) and a
+    // cursor of one view does not open the other.
+    let alice = UserId::new(1);
+    let all = Filter {
+        include_wikis: true,
+        ..Filter::NONE
+    };
+    assert_eq!(
+        List::Projects.purpose(alice, &all),
+        "projects.list:user=1:membership=false:state=live:include_wikis=true"
+    );
+    assert_eq!(
+        List::Projects.purpose(alice, &Filter::NONE),
+        "projects.list:user=1"
+    );
+    let keys = keys();
+    let cursor = next_cursor(&keys, List::Projects, alice, &all, Some(9))
+        .expect("seal")
+        .expect("a cursor");
+    let err = open_cursor(
+        &keys,
+        List::Projects,
+        alice,
+        &Filter::NONE,
+        Some(&cursor),
+        AGE,
+    )
+    .expect_err("another filter");
+    assert!(err
+        .context()
+        .iter()
+        .any(|(k, v)| *k == "rule" && v == "tag"));
+}

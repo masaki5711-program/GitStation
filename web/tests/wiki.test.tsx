@@ -336,6 +336,16 @@ describe('project wiki tab', () => {
     );
   });
 
+  it('the owner project shows its Wiki as a tab, not as another repository (plan 20 W-C amendment)', async () => {
+    const server = mockServer(wikiRoutes());
+    await renderApp({ fetch: server.fetch, path: '/acme/forge-web/-/tree' });
+    await waitFor(() => {
+      const links = screen.getAllByRole('link', { name: 'Wiki' });
+      expect(links.length).toBeGreaterThan(0);
+      for (const link of links) expect(link.getAttribute('href')).toBe('/acme/forge-web/-/wiki');
+    });
+  });
+
   it('lists the pages as a folder tree and shows one page', async () => {
     const server = mockServer(wikiRoutes());
     await renderApp({ fetch: server.fetch, path: '/acme/forge-web/-/wiki', lang: 'en' });

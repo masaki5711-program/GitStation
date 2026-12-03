@@ -214,11 +214,19 @@
           "name": "--all",
           "repeatable": false,
           "required": false
+        },
+        {
+          "description": "Also list projects linked as another project's wiki (left out by default; marked wiki: true).",
+          "kind": "flag",
+          "name": "--include-wikis",
+          "repeatable": false,
+          "required": false
         }
       ],
       "examples": [
         "gstn project list --json",
-        "gstn project list --all --fields id,path"
+        "gstn project list --all --fields id,path",
+        "gstn project list --include-wikis --fields id,path,wiki"
       ],
       "name": "project list",
       "output": {
@@ -313,6 +321,9 @@
               "private",
               "internal"
             ]
+          },
+          "wiki": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -412,6 +423,9 @@
               "private",
               "internal"
             ]
+          },
+          "wiki": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -497,6 +511,9 @@
               "private",
               "internal"
             ]
+          },
+          "wiki": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -582,6 +599,9 @@
               "private",
               "internal"
             ]
+          },
+          "wiki": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -795,6 +815,9 @@
               "private",
               "internal"
             ]
+          },
+          "wiki": {
+            "type": "boolean"
           }
         },
         "required": [

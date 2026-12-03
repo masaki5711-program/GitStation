@@ -461,3 +461,41 @@ async fn the_widget_reads_name_members_projects_and_their_newest_state() {
     );
     assert!(!people.contains(&eve));
 }
+
+/// Plan 20 W-C amendment (2026-12-03): a project linked as another
+/// project's wiki is no widget option; unlinked, it is one again.
+#[tokio::test]
+async fn a_linked_wiki_is_no_member_project_option() {
+    let t = FreshDb::migrated().await;
+    let olga = person(&t, "olga", None, false).await;
+    let web = project_of(&t, olga, "acme").await;
+    let wiki = project_of(&t, olga, "acme-wiki").await;
+    assert_eq!(
+        member_projects(&t.db, olga, 200).await.expect("before"),
+        vec![wiki, web]
+    );
+    t.commit_audited(
+        ("project", web.get()),
+        &[format!(
+            "INSERT INTO forge.project_wikis (project_id, wiki_project_id, linked_by) \
+         VALUES ({}, {}, {})",
+            web.get(),
+            wiki.get(),
+            olga.get()
+        )],
+    )
+    .await;
+    assert_eq!(
+        member_projects(&t.db, olga, 200).await.expect("linked"),
+        vec![web]
+    );
+    t.commit_audited(
+        ("project", web.get()),
+        &["DELETE FROM forge.project_wikis".to_owned()],
+    )
+    .await;
+    assert_eq!(
+        member_projects(&t.db, olga, 200).await.expect("unlinked"),
+        vec![wiki, web]
+    );
+}

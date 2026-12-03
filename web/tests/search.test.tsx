@@ -195,6 +195,26 @@ describe('search: the results screen', () => {
     expect(screen.getByText('2 件を表示しています').getAttribute('role')).toBe('status');
   });
 
+  it('a wiki page is labelled as one and opens in the Wiki tab (plan 20 W-C amendment)', async () => {
+    const server = mockServer(
+      routes(() =>
+        pageOf([
+          hit({ kind: 'document', iid: null, wiki: true, project_path: 'olga/web-wiki', path: 'ops/WIKI-0002.md', title: '設備の手順' }),
+          hit({ kind: 'document', iid: null, wiki: true, project_path: 'olga/web-wiki', path: 'はじめに.md', title: 'はじめに' }),
+          hit({ kind: 'document', iid: null, wiki: false, project_path: 'acme/forge-web', path: 'SPEC-1.md', title: '仕様' }),
+        ]),
+      ),
+    );
+    await renderApp({ fetch: server.fetch, path: '/-/search?q=%E8%A8%AD%E5%82%99' });
+    const page = await screen.findByRole('link', { name: '設備の手順' });
+    expect(page.getAttribute('href')).toBe('/olga/web-wiki/-/wiki/WIKI-0002');
+    expect(within(page.closest('li') as HTMLElement).getByText('Wiki のページ')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'はじめに' }).getAttribute('href')).toBe('/olga/web-wiki/-/wiki');
+    const spec = screen.getByRole('link', { name: '仕様' });
+    expect(spec.getAttribute('href')).toBe('/acme/forge-web');
+    expect(within(spec.closest('li') as HTMLElement).getByText('その他')).toBeTruthy();
+  });
+
   it('reads in English', async () => {
     const server = mockServer(routes(() => pageOf([])));
     await renderApp({ fetch: server.fetch, path: '/-/search?q=zzz', lang: 'en' });

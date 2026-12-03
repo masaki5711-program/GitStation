@@ -11430,6 +11430,10 @@
           "visibility": {
             "description": "`private` or `internal`.",
             "type": "string"
+          },
+          "wiki": {
+            "description": "This project is linked as another project's wiki (plan 20 W-C): the\nproject list leaves it out unless `include_wikis=true`. The owner is\nnot named here (a wiki-only member may not read it).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -11441,7 +11445,8 @@
           "description",
           "visibility",
           "created_at",
-          "role"
+          "role",
+          "wiki"
         ],
         "type": "object"
       },
@@ -13734,6 +13739,10 @@
           "updated_at": {
             "description": "The source's last change, UTC, RFC 3339.",
             "type": "string"
+          },
+          "wiki": {
+            "description": "The hit's project is linked as another project's wiki (plan 20\nW-C): a wiki page. The UI labels it as a wiki; the owner is not\nnamed (a wiki-only member may not read it).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -13745,7 +13754,8 @@
           "path",
           "snippet",
           "updated_at",
-          "truncated"
+          "truncated",
+          "wiki"
         ],
         "type": "object"
       },
@@ -21774,6 +21784,15 @@
             "description": "me: only projects the caller created (the only accepted value; never another user's id)",
             "in": "query",
             "name": "created_by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true: also list projects linked as another project's wiki (left out by default; marked wiki: true). Never shows a project the caller may not read",
+            "in": "query",
+            "name": "include_wikis",
             "required": false,
             "schema": {
               "type": "string"

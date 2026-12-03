@@ -58,6 +58,7 @@ fn fetch_list(
     cursor: Option<(&'static str, String)>,
     all: bool,
     shape: &PageShape,
+    filter: Option<(&'static str, &'static str)>,
 ) -> Result<Value> {
     let mut query: Vec<(String, String)> = Vec::new();
     match (limit, all) {
@@ -67,6 +68,9 @@ fn fetch_list(
     }
     if let Some((k, v)) = cursor {
         query.push((k.to_string(), v));
+    }
+    if let Some((k, v)) = filter {
+        query.push((k.to_string(), v.to_string()));
     }
     if all {
         Ok(
@@ -139,6 +143,16 @@ const PROJECT_KEYS: [&str; 6] = [
     "role",
     "namespace_id",
 ];
+/// `project list --include-wikis`: the wiki mark as the last column.
+const PROJECT_WIKI_KEYS: [&str; 7] = [
+    "id",
+    "path",
+    "display_name",
+    "visibility",
+    "role",
+    "namespace_id",
+    "wiki",
+];
 const GROUP_KEYS: [&str; 6] = ["id", "path", "display_name", "role", "namespace_id", "name"];
 const MEMBER_KEYS: [&str; 5] = ["user_id", "username", "display_name", "role", "active"];
 
@@ -166,8 +180,22 @@ fn edit_body(display_name: Option<&String>, description: Option<&String>) -> Res
 pub fn project(cli: &Cli, cmd: &ProjectCommand, env: EnvFn<'_>, io: &mut Io<'_>) -> Result<()> {
     match cmd {
         ProjectCommand::List(a) => {
-            let body = list(cli, env, io, "/api/v1/projects", a)?;
-            let human = list_human(&body, "items", "next_cursor", "--cursor", &PROJECT_KEYS);
+            let c = client(cli, env, io)?;
+            let body = fetch_list(
+                &c,
+                "/api/v1/projects",
+                a.list.limit,
+                a.list.cursor.clone().map(|v| ("cursor", v)),
+                a.list.all,
+                &LIST_PAGES,
+                a.include_wikis.then_some(("include_wikis", "true")),
+            )?;
+            let keys: &[&str] = if a.include_wikis {
+                &PROJECT_WIKI_KEYS
+            } else {
+                &PROJECT_KEYS
+            };
+            let human = list_human(&body, "items", "next_cursor", "--cursor", keys);
             emit(io, cli, body, &human)
         }
         ProjectCommand::View(a) => {
@@ -357,6 +385,7 @@ fn list(cli: &Cli, env: EnvFn<'_>, io: &mut Io<'_>, path: &str, a: &ListArgs) ->
         a.cursor.clone().map(|v| ("cursor", v)),
         a.all,
         &LIST_PAGES,
+        None,
     )
 }
 
@@ -754,6 +783,7 @@ pub fn member(cli: &Cli, cmd: &MemberCommand, env: EnvFn<'_>, io: &mut Io<'_>) -
                 after.map(|n| ("after", n.to_string())),
                 *all,
                 &MEMBER_PAGES,
+                None,
             )?;
             let human = list_human(&body, "members", "next_after", "--after", &MEMBER_KEYS);
             emit(io, cli, body, &human)

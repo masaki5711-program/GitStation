@@ -96,6 +96,7 @@ fn record(id: i64, visibility: Visibility, role: Option<Role>, deleted: bool) ->
         description: "synthetic".to_owned(),
         created_at: "2026-10-31T09:00:00Z".to_owned(),
         created_by: None,
+        wiki_of: None,
         repository: forge_core::ProjectRepository {
             id: forge_core::RepoId::new(id),
             state: forge_core::RepositoryState::Ready,
@@ -242,6 +243,7 @@ async fn a_reader_gets_the_project_view_and_it_is_never_shared_cached() {
             "visibility": "private",
             "created_at": "2026-10-31T09:00:00Z",
             "role": "reporter",
+            "wiki": false,
         })
     );
     assert_eq!(

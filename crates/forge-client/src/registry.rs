@@ -54,7 +54,7 @@ const fn arg(
     }
 }
 
-const PROJECT_FIELDS: &str = r#"{"type":"object","required":["id","namespace_id","path","name","display_name","description","visibility","created_at","role"],"properties":{"id":{"type":"integer"},"namespace_id":{"type":"integer"},"path":{"type":"string"},"name":{"type":"string"},"display_name":{"type":"string"},"description":{"type":"string"},"visibility":{"enum":["private","internal"]},"created_at":{"type":"string"},"role":{"type":["string","null"]}}}"#;
+const PROJECT_FIELDS: &str = r#"{"type":"object","required":["id","namespace_id","path","name","display_name","description","visibility","created_at","role"],"properties":{"id":{"type":"integer"},"namespace_id":{"type":"integer"},"path":{"type":"string"},"name":{"type":"string"},"display_name":{"type":"string"},"description":{"type":"string"},"visibility":{"enum":["private","internal"]},"created_at":{"type":"string"},"role":{"type":["string","null"]},"wiki":{"type":"boolean"}}}"#;
 const PROJECT_SCHEMA: &str = PROJECT_FIELDS;
 const PROJECT_PAGE_SCHEMA: &str = r#"{"type":"object","required":["items","next_cursor","has_more"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id","namespace_id","path","name","display_name","description","visibility","created_at","role"]}},"next_cursor":{"type":["string","null"]},"has_more":{"type":"boolean"}}}"#;
 const GROUP_SCHEMA: &str = r#"{"type":"object","required":["id","namespace_id","parent_id","path","name","display_name","description","created_at","role"],"properties":{"id":{"type":"integer"},"namespace_id":{"type":"integer"},"parent_id":{"type":["integer","null"]},"path":{"type":"string"},"name":{"type":"string"},"display_name":{"type":"string"},"description":{"type":"string"},"created_at":{"type":"string"},"role":{"type":["string","null"]}}}"#;
@@ -136,8 +136,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             arg("--limit", "option", false, "Rows per page, 1..=100 (server default 20; 100 with --all)."),
             arg("--cursor", "option", false, "Continue after this next_cursor (not with --all)."),
             arg("--all", "flag", false, "Follow next_cursor and merge every page (bounded)."),
+            arg("--include-wikis", "flag", false, "Also list projects linked as another project's wiki (left out by default; marked wiki: true)."),
         ],
-        examples: &["gstn project list --json", "gstn project list --all --fields id,path"],
+        examples: &["gstn project list --json", "gstn project list --all --fields id,path", "gstn project list --include-wikis --fields id,path,wiki"],
         scopes: &["read_api"],
         routes: &["GET /api/v1/projects"],
         output: PROJECT_PAGE_SCHEMA,

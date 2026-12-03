@@ -8533,6 +8533,12 @@ export interface components {
             role: string | null;
             /** @description `private` or `internal`. */
             visibility: string;
+            /**
+             * @description This project is linked as another project's wiki (plan 20 W-C): the
+             *     project list leaves it out unless `include_wikis=true`. The owner is
+             *     not named here (a wiki-only member may not read it).
+             */
+            wiki: boolean;
         };
         /** @description A page of projects. */
         ProjectPage: {
@@ -9464,6 +9470,12 @@ export interface components {
             truncated: boolean;
             /** @description The source's last change, UTC, RFC 3339. */
             updated_at: string;
+            /**
+             * @description The hit's project is linked as another project's wiki (plan 20
+             *     W-C): a wiki page. The UI labels it as a wiki; the owner is not
+             *     named (a wiki-only member may not read it).
+             */
+            wiki: boolean;
         };
         /**
          * @description A page of hits. There is no total: it would count what the caller
@@ -14053,6 +14065,8 @@ export interface operations {
                 state?: string;
                 /** @description me: only projects the caller created (the only accepted value; never another user's id) */
                 created_by?: string;
+                /** @description true: also list projects linked as another project's wiki (left out by default; marked wiki: true). Never shows a project the caller may not read */
+                include_wikis?: string;
             };
             header?: never;
             path?: never;

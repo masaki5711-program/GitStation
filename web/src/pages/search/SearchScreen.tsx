@@ -10,6 +10,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 
+import { isDocId } from '../../api/documents';
 import {
   MIN_QUERY_CHARS,
   SEARCH_KINDS,
@@ -30,7 +31,10 @@ import { EmptyState } from '../../ui/EmptyState';
 import { PageHeader } from '../../ui/PageHeader';
 import styles from './SearchScreen.module.css';
 
-function kindLabel(t: TFunction, kind: string): string {
+function kindLabel(t: TFunction, kind: string, wiki = false): string {
+  // A wiki's page (plan 20 W-C amendment): the wiki is no repository of its
+  // own, so its pages say what they are.
+  if (wiki && kind === 'document') return t('search.kindWiki');
   switch (kind) {
     case 'project':
       return t('search.kindProject');
@@ -41,9 +45,17 @@ function kindLabel(t: TFunction, kind: string): string {
   }
 }
 
-/** The address of a hit: a merge request's page, else its project's. */
+/**
+ * The address of a hit: a merge request's page; a wiki page in the Wiki tab
+ * (`{ID}.md` is page `{ID}`, else the wiki's page list); else its project's.
+ */
 function hitUrl(hit: SearchHit): string {
   if (hit.kind === 'merge_request' && hit.iid !== null) return pullUrl(hit.project_path, hit.iid);
+  if (hit.wiki && hit.kind === 'document') {
+    const wiki = `/${encodePath(hit.project_path)}/-/wiki`;
+    const stem = (hit.path ?? '').split('/').pop()?.replace(/\.md$/, '') ?? '';
+    return isDocId(stem) ? `${wiki}/${stem}` : wiki;
+  }
   return `/${encodePath(hit.project_path)}`;
 }
 
@@ -60,7 +72,7 @@ function Hit({ hit }: { hit: SearchHit }) {
   return (
     <li className={styles.item}>
       <p className={styles.titleLine}>
-        <span className={styles.kind}>{kindLabel(t, hit.kind)}</span>
+        <span className={styles.kind}>{kindLabel(t, hit.kind, hit.wiki)}</span>
         <Link to={hitUrl(hit)} className={styles.title}>
           {hit.title}
         </Link>

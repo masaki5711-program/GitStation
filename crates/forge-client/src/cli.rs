@@ -503,6 +503,17 @@ impl Visibility {
     }
 }
 
+/// `gstn project list`: paging and the wiki filter.
+#[derive(Args, Debug)]
+pub struct ProjectListArgs {
+    #[command(flatten)]
+    pub list: ListArgs,
+    /// Also list projects linked as another project's wiki (plan 20 W-C;
+    /// left out by default, marked `wiki: true`).
+    #[arg(long)]
+    pub include_wikis: bool,
+}
+
 /// Paging of a list command.
 #[derive(Args, Debug)]
 pub struct ListArgs {
@@ -526,8 +537,8 @@ pub struct IdArg {
 
 #[derive(Subcommand, Debug)]
 pub enum ProjectCommand {
-    /// List the projects you can see.
-    List(ListArgs),
+    /// List the projects you can see (wikis left out unless --include-wikis).
+    List(ProjectListArgs),
     /// Show one project.
     View(IdArg),
     /// Create a project in a namespace.

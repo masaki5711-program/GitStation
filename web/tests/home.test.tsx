@@ -55,6 +55,18 @@ describe('my projects (/-/projects)', () => {
     expect(await screen.findByText('あなたが作ったプロジェクトはまだありません。')).toBeTruthy();
   });
 
+  it('a project linked as a wiki is not listed and include_wikis is never asked (plan 20 W-C amendment)', async () => {
+    const wiki = { ...PROJECT, id: 21, path: 'acme/forge-web-wiki', display_name: 'Forge Web Wiki', wiki: true };
+    const server = mockServer(lists([PROJECT, wiki]));
+    await renderApp({ fetch: server.fetch, path: PROJECTS });
+    await screen.findByText('Forge Web');
+    expect(screen.queryByText('Forge Web Wiki')).toBeNull();
+    expect(screen.queryByText('acme/forge-web-wiki')).toBeNull();
+    for (const call of server.to('GET', '/api/v1/projects')) {
+      expect(call.query.get('include_wikis')).toBeNull();
+    }
+  });
+
   it('filters the list by name or path', async () => {
     const other = { ...PROJECT, id: 9, path: 'acme/press-line', display_name: 'Press Line' };
     const server = mockServer(lists([PROJECT, other]));

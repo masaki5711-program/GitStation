@@ -20,6 +20,10 @@
 //!   (and `MergeRequestList` / `RepoBrowse`) allow it on the same facts;
 //!   nothing of a hit
 //!   (title, path, snippet) is built before that.
+//! - **A wiki's own entry is left out** (plan 20 W-C, ADR-0040 §5
+//!   amendment 2026-12-03): a project linked as another project's wiki
+//!   gives no `project` hit (it is reached from its owner's Wiki tab); its
+//!   pages and merge requests show as usual, marked `wiki: true`.
 //! - **No count**: the answer never says how many matched. A page scans
 //!   at most [`SCAN_BUDGET`] candidates.
 //! - **An AI audience** (`is_agent_audience`, plan 06 D-5) gets no
@@ -151,6 +155,10 @@ pub struct SearchHit {
     pub updated_at: String,
     /// The indexed text was cut (only its first part is searchable).
     pub truncated: bool,
+    /// The hit's project is linked as another project's wiki (plan 20
+    /// W-C): a wiki page. The UI labels it as a wiki; the owner is not
+    /// named (a wiki-only member may not read it).
+    pub wiki: bool,
 }
 
 /// A page of hits. There is no total: it would count what the caller
@@ -374,6 +382,7 @@ fn hit(candidate: &SearchCandidate, record: &ProjectRecord, query: &SearchQuery)
         },
         updated_at: candidate.updated_at.clone(), // clone: the candidate is borrowed
         truncated: candidate.truncated,
+        wiki: record.wiki_of.is_some(),
     }
 }
 
@@ -438,7 +447,9 @@ pub(crate) fn walk_for(
             }
         };
         let shown = match candidate.kind {
-            SourceKind::Project => allow.project,
+            // A wiki is no repository of its own in the results (plan 20
+            // W-C amendment): its pages show, its project entry does not.
+            SourceKind::Project => allow.project && record.wiki_of.is_none(),
             SourceKind::MergeRequest => allow.merge_requests,
             SourceKind::Document => allow.documents,
         } && !(agent && candidate.classification == "confidential");

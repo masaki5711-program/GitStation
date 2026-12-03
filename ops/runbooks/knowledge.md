@@ -51,6 +51,32 @@ A failure after the creation leaves an unlinked project named in the error's
    human approval for production) and runs `gstn wiki create` again, or
    creates it under another path (`--path`).
 
+## Where a wiki shows (and where it does not)
+
+Since 2026-12-03 (ADR-0040 Amendment W-H) a linked wiki project is **left out
+of project lists**: `GET /api/v1/projects` (all, `membership=true`,
+`created_by=me`; the web home, `/-/projects`, group pages and sidebar;
+`gstn project list`), the portal widgets' project options and the Kanflow
+repository picker (`GET /api/v1/repositories`). Search shows its pages
+(`wiki: true`, "Wiki のページ") but no entry for the wiki project itself.
+Nothing was migrated: the rule reads `forge.project_wikis` on every list.
+
+- "My wiki disappeared from the list": expected. It opens from the owner
+  project's **Wiki** tab, by its URL, or by search. A member of the wiki only
+  (no role on the owner) sees it by URL and search only.
+- To see wikis in a list (tooling, audits): `GET /api/v1/projects?include_wikis=true`
+  or `gstn project list --include-wikis` (each row `wiki: true`). It never
+  shows a project the caller may not read.
+- Which project owns a wiki: the SQL above (`wiki_project_id = <id>`), or
+  `GET /api/v1/projects/<owner>/wiki`. The API never names the owner on the
+  wiki's own row.
+- A deleted wiki still shows in the trash (`state=pending_deletion`) so it
+  can be restored.
+- After an unlink the project is an ordinary one and is listed again.
+- While the **owner** project is in the trash (pending deletion) its Wiki tab
+  is refused, so the wiki is listed again as an ordinary project; restoring
+  the owner hides it again.
+
 ## Unlink, and deleting either side
 
 - `gstn wiki unlink` / `DELETE /api/v1/projects/{id}/wiki` removes the link
