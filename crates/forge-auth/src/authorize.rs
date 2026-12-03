@@ -1790,6 +1790,19 @@ pub(crate) fn decide(
             people_only()?;
             need(Role::Developer, project.role)
         }
+        // Plan 23 (ADR-0043): asking for a translation of what one reads —
+        // a merge request (as its read) or a wiki page (as the browse of
+        // the wiki project); a person's.
+        (Action::TranslationRequest, Resource::MergeRequest { .. }) => {
+            people_only()?;
+            authorize(principal, Action::MergeRequestRead, resource)
+                .map_err(|e| e.with_context("action", action.name()))
+        }
+        (Action::TranslationRequest, Resource::Project(_)) => {
+            people_only()?;
+            authorize(principal, Action::RepoBrowse, resource)
+                .map_err(|e| e.with_context("action", action.name()))
+        }
         // `llm.review`: a Maintainer's in a session (`is_session_only`),
         // people only; the auto-merge principal never reaches here.
         (Action::LlmSettingsManage, Resource::Project(p)) => {
@@ -2035,6 +2048,7 @@ pub(crate) fn decide(
             | Action::PortalWidgetRead
             | Action::AiAdviceFeedback
             | Action::AiReviewRerun
+            | Action::TranslationRequest
             | Action::LlmSettingsManage
             | Action::OpsDiagnosisRead
             | Action::LlmPause

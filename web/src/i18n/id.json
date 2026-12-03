@@ -2642,5 +2642,14 @@
     "made": "Dibuat {{at}}",
     "next": "Untuk memakainya, periksa perubahan branch draf, lalu bawa ke {{source}}.",
     "suggestionOnly": "Hanya saran. Merge request tidak berubah (tidak disetujui, di-merge, atau ditandai siap)."
+  },
+  "translation": {
+    "mark": "Terjemahan mesin (AI)",
+    "showing": "Halaman ini ditampilkan dengan terjemahan mesin (AI). Mungkin ada kesalahan.",
+    "original": "Menampilkan teks asli.",
+    "pending": "Menampilkan teks asli. Terjemahan dibuat saat GPU sedang kosong.",
+    "failed": "Terjemahan tidak dapat dimuat. Menampilkan teks asli.",
+    "showOriginal": "Tampilkan asli",
+    "showTranslation": "Tampilkan terjemahan"
   }
 }

@@ -15765,6 +15765,142 @@
         },
         "type": "object"
       },
+      "TranslationFieldBody": {
+        "additionalProperties": false,
+        "description": "One field.",
+        "properties": {
+          "body": {
+            "description": "The translation, Markdown like the source (`ready` only). Render\nwith the same sanitizer as the source; never as HTML.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "field": {
+            "description": "`title`, `description` or `note:<id>`.",
+            "type": "string"
+          },
+          "model": {
+            "description": "`name:tag` of the model (`ready` and `withheld`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt_version": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source_lang": {
+            "description": "`ja`, `en` or `id` (`null`: not known).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`ready`, `pending`, `unavailable`, `same_language`, `skipped` or\n`withheld`.",
+            "type": "string"
+          },
+          "translated_at": {
+            "description": "UTC.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "state",
+          "source_lang",
+          "body",
+          "model",
+          "prompt_version",
+          "translated_at"
+        ],
+        "type": "object"
+      },
+      "TranslationRequest": {
+        "additionalProperties": false,
+        "description": "`POST …/translations/requests`.",
+        "properties": {
+          "lang": {
+            "description": "`ja`, `en` or `id`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang"
+        ],
+        "type": "object"
+      },
+      "TranslationRequestBody": {
+        "additionalProperties": false,
+        "description": "What a request did.",
+        "properties": {
+          "iid": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lang": {
+            "type": "string"
+          },
+          "queued": {
+            "description": "Jobs written or moved ahead (0: everything was already asked, or\nthe instance does not translate).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "iid",
+          "lang",
+          "queued"
+        ],
+        "type": "object"
+      },
+      "TranslationsBody": {
+        "additionalProperties": false,
+        "description": "`GET …/merge-requests/{iid}/translations`.",
+        "properties": {
+          "enabled": {
+            "description": "Whether the instance translates (`llm.translate.enabled`).",
+            "type": "boolean"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/TranslationFieldBody"
+            },
+            "type": "array"
+          },
+          "iid": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "label": {
+            "description": "\"機械翻訳 (AI) / Machine translation (AI)\": shown beside every\ntranslation.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "The display language asked for.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "iid",
+          "lang",
+          "enabled",
+          "label",
+          "fields"
+        ],
+        "type": "object"
+      },
       "TreeBody": {
         "additionalProperties": false,
         "description": "One tree level.",
@@ -27081,6 +27217,124 @@
         },
         "summary": "Evaluate whether a merge request may merge now: every blocking reason in a fixed order, the approvals, the required checks, the discussions (a stable contract, schema_version 1; as the repository browse API)",
         "x-forge-action": "MergeRequestRead"
+      }
+    },
+    "/api/v1/projects/{id}/merge-requests/{iid}/translations": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_merge_requests_iid_translations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required: the display language, ja, en or id",
+            "in": "query",
+            "name": "lang",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationsBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A merge request's title, description and notes machine-translated by the local LLM into lang (ja, en or id; required): per field the state (ready with the translation as Markdown like the source, its source language, model, prompt version and time; pending; unavailable when the job gave up or the instance does not translate; same_language; skipped for short or mixed text; withheld for a confidential source read by an agent token, an act-as request or Forge-Context-Audience: agent — no body), and the machine-translation label shown beside every translation. Never acted on: a translation notifies, links and closes nothing",
+        "x-forge-action": "MergeRequestRead"
+      }
+    },
+    "/api/v1/projects/{id}/merge-requests/{iid}/translations/requests": {
+      "post": {
+        "operationId": "post_api_v1_projects_id_merge_requests_iid_translations_requests",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranslationRequestBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Ask for the translation of a merge request's title, description and notes into lang (people only: whoever reads the merge request; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent (a field already asked for its text is untouched; queued counts the jobs written or moved ahead); the worker translates while the GPU is idle. More than 30 new jobs a minute per person: 429 FG-WEB-0010",
+        "x-forge-action": "TranslationRequest",
+        "x-forge-max-body-bytes": 256
       }
     },
     "/api/v1/projects/{id}/merge-requests/{iid}/unapprove": {

@@ -42,7 +42,8 @@
 | [0036](0036-pfs-portal-widgets-and-news.md) | PFS ポータルのホームのウィジェットと新着 — ポータルの資格情報 `PortalWidgetRead`、ニュースの outbox | proposed（accepted は `feat/web-portal-widgets` のレビューの後） | 2026-11-17 |
 | [0037](0037-merge-path-throughput.md) | マージ経路のスループット — イベントで起こす待ち、プロセス内の文書の列車、変更パスを見た再計算 | proposed（accepted は計画 18 の S1〜S4 のレビューと負荷試験の後） | 2026-11-17 |
 | [0038](0038-org-based-access-and-approval.md) | 部・課・職位によるアクセス制限と承認 — 組織の台帳の写し、組織による所属（上限 Developer）、承認者の指定、確かめられないときは閉じる | proposed（PFS 側の前提と利用者の確認の後に accepted） | 2026-11-20 |
-| [0039](0039-local-llm-gateway.md) | ローカル LLM のゲートウェイ — `forge-core::llm` の契約、`forge-llm` の列と調停、データの境界、助言の見せ方 | proposed（accepted は計画 19 の L5-1〜L5-3 のレビューの後） | 2026-11-23 |
+| [0039](0039-local-llm-gateway.md) | ローカル LLM のゲートウェイ — `forge-core::llm` の契約、`forge-llm` の列と調停、データの境界、助言の見せ方。**Amendment 2026-12-03**: 一番下の段 `Idle`（昇格しない、空きの判定、占有の割合と 1 日の予算） | proposed（accepted は計画 19 の L5-1〜L5-3 のレビューの後） | 2026-11-23 |
 | [0040](0040-knowledge-wiki-notes-search.md) | ナレッジ — Wiki は結び付けた普通のプロジェクト、ノートは自分の非公開プロジェクト、検索はアプリ側の 2-gram と `tsvector` | proposed（accepted は K1〜K3 のレビューの後） | 2026-11-23 |
 | [0041](0041-edge-manifest-signature-waves-and-windows.md) | エッジのリリースのマニフェスト・署名の領域・波・停止の判定・保守の時間帯（`forge-edge`、計画 21 E1。0039 は計画 19 が使用）。**Amendment 2026-11-25**: 機器・展開は設定のツール。辞書・設定のスキーマ・ファームウェアは標準の機能とパターンで管理し、封筒は既定では作らない。波・停止・時間帯は退役の候補 | proposed（accepted は E1 のレビューの後） | 2026-11-24 |
 | [0042](0042-gstn-one-line-installer.md) | gstn の 1 行インストーラー — 公開のスクリプト `GET /-/gstn/install.ps1`・`install.sh`（`ClientInstallerRead`）、トークンは画面に出さず標準入力だけ、SHA-256 の照合 | proposed（accepted は `feat/web-gstn-installer` のレビューの後） | 2026-11-30 |
+| [0043](0043-content-translation.md) | 内容の翻訳 — 塊ごとの訳の保存（SHA-256 で使い回し、編集で無効）、原文と同じ見える範囲（エージェントには機密を出さない）、既定で訳を出し「機械翻訳 (AI)」の印、訳を判断・通知・ほかの LLM に使わない（計画 23） | proposed（accepted は計画 23 の P1〜P5 のレビューの後） | 2026-12-03 |

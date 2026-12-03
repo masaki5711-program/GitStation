@@ -3356,6 +3356,29 @@ fn merge_request_routes(registry: Registry<AppState>) -> Registry<AppState> {
             mr::ai_risk,
         )
         .responds::<mr::AiRiskBody>(Verb::Get, mr::AI_RISK)
+        // Plan 23 (ADR-0043): the content translations, read like the
+        // merge request; a confidential source's translation is withheld
+        // from agents; asking is a person's.
+        .route_with(
+            Verb::Get,
+            mr::TRANSLATIONS,
+            Action::MergeRequestRead,
+            "A merge request's title, description and notes machine-translated by the local LLM into lang (ja, en or id; required): per field the state (ready with the translation as Markdown like the source, its source language, model, prompt version and time; pending; unavailable when the job gave up or the instance does not translate; same_language; skipped for short or mixed text; withheld for a confidential source read by an agent token, an act-as request or Forge-Context-Audience: agent — no body), and the machine-translation label shown beside every translation. Never acted on: a translation notifies, links and closes nothing",
+            mr::TRANSLATIONS_OF,
+            mr::translations,
+        )
+        .responds::<mr::TranslationsBody>(Verb::Get, mr::TRANSLATIONS)
+        .queries(Verb::Get, mr::TRANSLATIONS, mr::TRANSLATIONS_QUERY)
+        .route_with_body(
+            Verb::Post,
+            mr::TRANSLATION_REQUESTS,
+            Action::TranslationRequest,
+            "Ask for the translation of a merge request's title, description and notes into lang (people only: whoever reads the merge request; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent (a field already asked for its text is untouched; queued counts the jobs written or moved ahead); the worker translates while the GPU is idle. More than 30 new jobs a minute per person: 429 FG-WEB-0010",
+            mr::TRANSLATION_REQUEST_MAX_BODY,
+            mr::TRANSLATION_REQUESTS_OF,
+            mr::request_translations,
+        )
+        .responds::<mr::TranslationRequestBody>(Verb::Post, mr::TRANSLATION_REQUESTS)
         // Plan 17 P17-10 (ADR-0039 Amendment P17-10b): the AI asset draft
         // beside a draft improvement merge request, read like it.
         .route_with(

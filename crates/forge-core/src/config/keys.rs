@@ -474,6 +474,46 @@ pub const KEYS: &[Key] = &[
     text("llm.kanflow_token_file", "FORGE_LLM_KANFLOW_TOKEN_FILE"),
     number("llm.kanflow_poll_ms", "FORGE_LLM_KANFLOW_POLL_MS"),
     text("llm.keep_alive", "FORGE_LLM_KEEP_ALIVE"),
+    // Plan 23 (ADR-0043): the content translation in the `Idle` tier.
+    boolean("llm.translate.enabled", "FORGE_LLM_TRANSLATE_ENABLED"),
+    text("llm.translate.languages", "FORGE_LLM_TRANSLATE_LANGUAGES"),
+    number(
+        "llm.translate.chunk_chars",
+        "FORGE_LLM_TRANSLATE_CHUNK_CHARS",
+    ),
+    number(
+        "llm.translate.num_predict",
+        "FORGE_LLM_TRANSLATE_NUM_PREDICT",
+    ),
+    number("llm.translate.timeout_ms", "FORGE_LLM_TRANSLATE_TIMEOUT_MS"),
+    number(
+        "llm.translate.duty_day_percent",
+        "FORGE_LLM_TRANSLATE_DUTY_DAY_PERCENT",
+    ),
+    number(
+        "llm.translate.duty_night_percent",
+        "FORGE_LLM_TRANSLATE_DUTY_NIGHT_PERCENT",
+    ),
+    text(
+        "llm.translate.night_window",
+        "FORGE_LLM_TRANSLATE_NIGHT_WINDOW",
+    ),
+    number(
+        "llm.translate.quiet_after_secs",
+        "FORGE_LLM_TRANSLATE_QUIET_AFTER_SECS",
+    ),
+    number(
+        "llm.translate.daily_gpu_seconds",
+        "FORGE_LLM_TRANSLATE_DAILY_GPU_SECONDS",
+    ),
+    text(
+        "llm.translate.slowdown_factor",
+        "FORGE_LLM_TRANSLATE_SLOWDOWN_FACTOR",
+    ),
+    number(
+        "llm.translate.backfill_days",
+        "FORGE_LLM_TRANSLATE_BACKFILL_DAYS",
+    ),
     // M4 C11: deployments over SSH (ADR-0031).
     text("deploy.ssh_key_file", "FORGE_DEPLOY_SSH_KEY_FILE"),
     text("deploy.ssh_program", "FORGE_DEPLOY_SSH_PROGRAM"),

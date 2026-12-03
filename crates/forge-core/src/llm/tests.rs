@@ -348,6 +348,7 @@ impl LlmProvider for Scripted {
                 content,
                 input_tokens: 100,
                 output_tokens: 10,
+                timing: None,
             })
         })
     }
@@ -359,6 +360,7 @@ fn chat_request(input: &PreparedInput) -> ChatRequest {
         system: "Review.".to_owned(),
         user: input.render(),
         num_ctx: 8192,
+        num_predict: None,
     }
 }
 
@@ -402,6 +404,27 @@ fn priorities_promote_and_have_deadlines() {
     for p in Priority::ALL {
         assert_eq!(Priority::parse(p.as_str()), Some(p));
     }
+}
+
+#[test]
+fn idle_is_lowest_and_never_promoted() {
+    assert_eq!(Priority::Idle.promoted(), Priority::Idle);
+    for p in Priority::ALL {
+        assert!(
+            p == Priority::Idle || p.rank() < Priority::Idle.rank(),
+            "{p}"
+        );
+    }
+    assert_eq!(Purpose::Translate.priority(), Priority::Idle);
+    for p in Purpose::ALL {
+        if p != Purpose::Translate {
+            assert!(
+                p.priority().rank() < Purpose::Translate.priority().rank(),
+                "{p} ranks above the translation"
+            );
+        }
+    }
+    assert_eq!(Priority::Idle.deadline().as_secs(), 120);
 }
 
 #[test]

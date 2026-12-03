@@ -18,6 +18,11 @@
 //!   `FG-LLM-0004` (the request's deadline passed in the queue),
 //!   `FG-LLM-0006` (findings dropped for their evidence, info). Paused:
 //!   [`Outcome::Paused`], nothing queued, no code (plan 19 §8.1).
+//! - [`Gateway::submit_idle`] (plan 23, ADR-0039 Amendment 2026-12-03):
+//!   one short call of the `Idle` tier (the content translation) — never
+//!   promoted, started only when nothing else waits or runs; the caller
+//!   asks [`idle::IdleGate`] first and gets the provider's timing back for
+//!   the next decision. No retry within the call.
 //! - [`background::spawn`]: the clock (promotions, throttling), Kanflow's
 //!   `ai-busy` ([`kanflow`]), whether a `gpu-eval` job runs, the model
 //!   digest every 10 min, and a metrics snapshot ([`metrics`]) every
@@ -31,7 +36,7 @@ use std::time::Duration;
 
 use forge_core::llm::{
     generate_checked, generate_checked_with, Advice, ChatRequest, FindingSeverity, LlmProvider,
-    ModelRef, OutputPolicy, PreparedInput, Priority, Purpose, SubjectKind,
+    ModelRef, OutputPolicy, PreparedInput, Priority, Purpose, ReplyTiming, SubjectKind,
 };
 use forge_core::{telemetry, ProjectId, RequestId, UserId};
 use forge_db::llm::{Ending, NewAdvice, NewRequest, Usage};
@@ -41,7 +46,9 @@ use tokio::time::Instant;
 
 pub mod background;
 pub mod bench;
+pub mod bench_translate;
 pub mod diagnoses;
+pub mod idle;
 pub mod kanflow;
 pub mod metrics;
 pub mod ollama;
@@ -124,6 +131,42 @@ pub struct Checked<T> {
     pub input_tokens: u32,
 }
 
+/// The bounds of one [`Gateway::submit_idle`] call (`llm.translate.*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdleLimits {
+    /// Ollama's `num_predict` (plan 23: at most 1 600).
+    pub num_predict: u32,
+    /// The whole call (plan 23: 60 s).
+    pub timeout: Duration,
+}
+
+/// One `Idle` call: its record, how long it took, what the provider said
+/// about its time (the idle gate's input) and the checked value or the
+/// failure (already logged by the gateway, with `request_id` and
+/// `error_code`).
+#[derive(Debug)]
+pub struct IdleCall<T> {
+    pub llm_request_id: i64,
+    pub elapsed: Duration,
+    pub timing: Option<ReplyTiming>,
+    pub timed_out: bool,
+    /// Other work was queued while it ran: the call was dropped (no
+    /// answer, not a failure of the model).
+    pub preempted: bool,
+    pub result: Result<T, ForgeError>,
+}
+
+/// What the idle gate reads of the gateway (`idle::Observation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdleSnapshot {
+    /// Paused, or stopped by a digest mismatch.
+    pub paused: bool,
+    pub waiting: usize,
+    pub running: usize,
+    pub last_other_end: Option<Instant>,
+    pub kanflow: Kanflow,
+}
+
 /// What [`Gateway::submit`] did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -146,6 +189,8 @@ struct State {
     paused: bool,
     /// The model digest did not match (FG-LLM-0003): nothing runs.
     stopped: bool,
+    /// An `Idle` call is in the provider now.
+    idle_running: bool,
     cond: Conditions,
 }
 
@@ -155,6 +200,9 @@ struct Inner {
     records: Arc<dyn Records>,
     metrics: Metrics,
     state: Mutex<State>,
+    /// Woken when other work is queued while an `Idle` call runs: the call
+    /// is dropped (plan 23 review: an idle call never holds a review back).
+    idle_preempt: tokio::sync::Notify,
 }
 
 /// The local LLM gateway (module docs). Cheap to clone.
@@ -199,6 +247,7 @@ impl Gateway {
             next_ticket: 1,
             paused: cfg.paused,
             stopped: false,
+            idle_running: false,
             cond: Conditions::default(),
         };
         Self {
@@ -207,6 +256,7 @@ impl Gateway {
                 provider,
                 records,
                 metrics: Metrics::default(),
+                idle_preempt: tokio::sync::Notify::new(),
                 state: Mutex::new(state),
             }),
         }
@@ -260,6 +310,18 @@ impl Gateway {
     pub fn queue_len(&self) -> (usize, usize) {
         let s = lock(&self.inner.state);
         (s.sched.waiting(), s.sched.running())
+    }
+
+    /// The gateway as the idle gate sees it.
+    pub fn idle_snapshot(&self) -> IdleSnapshot {
+        let s = lock(&self.inner.state);
+        IdleSnapshot {
+            paused: s.paused || s.stopped,
+            waiting: s.sched.waiting(),
+            running: s.sched.running(),
+            last_other_end: s.sched.last_other_end(),
+            kanflow: s.cond.kanflow,
+        }
     }
 
     /// New outside conditions (`None`: unchanged); waiting work may start.
@@ -367,6 +429,11 @@ impl Gateway {
         }
     }
 
+    fn release_idle(&self) {
+        lock(&self.inner.state).sched.finished_idle();
+        self.dispatch();
+    }
+
     fn release(&self, busy: Duration, review: bool) {
         lock(&self.inner.state)
             .sched
@@ -433,6 +500,151 @@ impl Gateway {
         self.conclude(id, &s, started, result).await.map(Some)
     }
 
+    /// One call of the `Idle` tier (module docs). `s.purpose` must start in
+    /// the `Idle` tier (`Purpose::Translate`); `s.policy` and
+    /// `s.deep_review` are not used. `check` reads the raw answer. A
+    /// failure inside the call (unreachable, timeout, a refused answer) is
+    /// logged here and returned in [`IdleCall::result`]; `Err` is a failure
+    /// before the call (the queue's deadline, the record), also logged.
+    /// `Ok(None)`: paused (nothing queued).
+    pub async fn submit_idle<T, F>(
+        &self,
+        mut s: Submission,
+        limits: IdleLimits,
+        check: F,
+    ) -> Result<Option<IdleCall<T>>, ForgeError>
+    where
+        F: Fn(&str) -> Result<T, ForgeError> + Send + Sync,
+        T: Send,
+    {
+        s.priority = Some(Priority::Idle);
+        let Some(id) = self.admit(&s).await? else {
+            return Ok(None);
+        };
+        let started = Instant::now();
+        let mut usage = Usage {
+            attempts: 1,
+            input_tokens: None,
+            output_tokens: None,
+        };
+        let mut timing = None;
+        let mut timed_out = false;
+        let mut preempted = false;
+        let result = match self.inner.records.running(id).await {
+            Err(e) => Err(e.with_context("step", "running_record")),
+            Ok(_) => {
+                let chat = ChatRequest {
+                    model: self.inner.cfg.model.name.clone(),
+                    system: s.prompt.system.clone(),
+                    user: s.input.render(),
+                    num_ctx: self.inner.cfg.num_ctx,
+                    num_predict: Some(limits.num_predict),
+                };
+                let preempt = self.inner.idle_preempt.notified();
+                tokio::pin!(preempt);
+                preempt.as_mut().enable();
+                let other_waits = {
+                    let mut st = lock(&self.inner.state);
+                    st.idle_running = true;
+                    st.sched.other_waiting()
+                };
+                let call = async {
+                    if other_waits {
+                        return None;
+                    }
+                    tokio::select! {
+                        r = tokio::time::timeout(limits.timeout, self.inner.provider.chat(&chat)) => Some(r),
+                        () = &mut preempt => None,
+                    }
+                };
+                let called = call.await;
+                lock(&self.inner.state).idle_running = false;
+                match called {
+                    None => {
+                        preempted = true;
+                        Err(ForgeError::new(ErrorCode::LlmUnavailable)
+                            .with_context("reason", "idle_preempted"))
+                    }
+                    Some(Err(_)) => {
+                        timed_out = true;
+                        Err(ForgeError::new(ErrorCode::LlmUnavailable)
+                            .with_context("reason", "idle_timeout")
+                            .with_context("timeout_s", limits.timeout.as_secs()))
+                    }
+                    Some(Ok(Err(e))) => Err(e),
+                    Some(Ok(Ok(reply))) => {
+                        timing = reply.timing;
+                        usage.input_tokens = i32::try_from(reply.input_tokens).ok();
+                        usage.output_tokens = i32::try_from(reply.output_tokens).ok();
+                        self.inner.metrics.add(
+                            metrics::TOKENS,
+                            label(&[("direction", "input")]),
+                            u64::from(reply.input_tokens),
+                        );
+                        self.inner.metrics.add(
+                            metrics::TOKENS,
+                            label(&[("direction", "output")]),
+                            u64::from(reply.output_tokens),
+                        );
+                        check(&reply.content)
+                    }
+                }
+            }
+        };
+        let elapsed = started.elapsed();
+        self.release_idle();
+        self.inner.metrics.observe(
+            metrics::REQUEST_DURATION,
+            label(&[("purpose", s.purpose.as_str())]),
+            elapsed,
+        );
+        match &result {
+            Ok(_) => {
+                self.end(id, Ending::Succeeded, usage, &s).await;
+                self.count(s.purpose, "ok");
+                tracing::info!(
+                    target: "forge_llm",
+                    event = "forge.llm.request_finished",
+                    request_id = %s.request_id,
+                    llm_request_id = id,
+                    purpose = %s.purpose,
+                    priority = "idle",
+                    outcome = "ok",
+                    elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    input_class = %s.input.class(),
+                    "an idle LLM call was checked"
+                );
+            }
+            Err(e) if preempted => {
+                // Expected: other work arrived. Recorded, not a failure.
+                self.end(id, Ending::Abandoned(e.code()), usage, &s).await;
+                self.count(s.purpose, "preempted");
+                tracing::info!(
+                    target: "forge_llm",
+                    event = "forge.llm.idle_preempted",
+                    request_id = %s.request_id,
+                    llm_request_id = id,
+                    purpose = %s.purpose,
+                    elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    "an idle LLM call was dropped for other work"
+                );
+            }
+            Err(e) => {
+                self.end(id, Ending::Failed(e.code()), usage, &s).await;
+                self.count(s.purpose, e.code().id());
+                self.log(e, &s, Some(id));
+            }
+        }
+        Ok(Some(IdleCall {
+            llm_request_id: id,
+            elapsed,
+            timing,
+            timed_out,
+            preempted,
+            result,
+        }))
+    }
+
     /// The record and the wait for a turn. `Ok(None)`: paused (nothing
     /// queued); an error was counted and logged (and the record ended).
     async fn admit(&self, s: &Submission) -> Result<Option<i64>, ForgeError> {
@@ -487,6 +699,10 @@ impl Gateway {
             st.next_ticket += 1;
             st.sched.enqueue(ticket, priority, queued_at);
             st.tickets.insert(ticket, tx);
+            if priority != Priority::Idle && st.idle_running {
+                // Other work waits for the slot an idle call holds: drop it.
+                self.inner.idle_preempt.notify_waiters();
+            }
             ticket
         };
         self.dispatch();
@@ -596,6 +812,7 @@ impl Gateway {
             system: s.prompt.system.clone(),
             user: s.input.render(),
             num_ctx: self.inner.cfg.num_ctx,
+            num_predict: None,
         };
         let bound = self.inner.cfg.call_timeout * 2 + Duration::from_secs(5);
         let checked = match tokio::time::timeout(
@@ -672,6 +889,7 @@ impl Gateway {
             system: s.prompt.system.clone(),
             user: s.input.render(),
             num_ctx: self.inner.cfg.num_ctx,
+            num_predict: None,
         };
         let bound = self.inner.cfg.call_timeout * 2 + Duration::from_secs(5);
         let generated = match tokio::time::timeout(

@@ -15,6 +15,7 @@ import { QueryError } from '../../components/QueryError';
 import controls from '../../components/controls.module.css';
 import { formatDateTime } from '../labels';
 import { MarkdownView } from '../MarkdownView';
+import { TranslatedMark, useFieldText } from './Translation';
 import { CommentForm } from './CommentForm';
 import { StateBadge } from './StateBadge';
 import type { ThreadToggle } from './useThreadToggle';
@@ -98,15 +99,13 @@ export function DiscussionThread({
               <span className={styles.noteAuthor}>{n.author.display_name}</span> {'·'}{' '}
               {formatDateTime(n.created_at, i18n.language)}
             </p>
-            <div className={styles.noteBody}>
-              <MarkdownView
-                source={n.body}
-                project={project}
-                refName={refName}
-                dir=""
-                headingOffset={headingLevel}
-              />
-            </div>
+            <NoteBody
+              id={n.id}
+              body={n.body}
+              project={project}
+              refName={refName}
+              headingLevel={headingLevel}
+            />
           </li>
         ))}
       </ol>
@@ -161,5 +160,28 @@ export function DiscussionThread({
         />
       )}
     </article>
+  );
+}
+
+/** One note's body, or its machine translation (the same renderer). */
+function NoteBody({
+  id,
+  body,
+  project,
+  refName,
+  headingLevel,
+}: {
+  id: number;
+  body: string;
+  project: string;
+  refName: string;
+  headingLevel: 3 | 4;
+}) {
+  const text = useFieldText(`note:${id}`, body);
+  return (
+    <div className={styles.noteBody}>
+      <TranslatedMark text={text} />
+      <MarkdownView source={text.text} project={project} refName={refName} dir="" headingOffset={headingLevel} />
+    </div>
   );
 }

@@ -50,6 +50,11 @@ pub(super) const NAMES: [&str; 4] = [ENDPOINT, MODEL, NUM_CTX, KANFLOW_GATE];
 pub(super) const QUEUE_AGE: &str = "llm.queue_age";
 /// Plan 22 stage 1: the auto-merge AI risk layer over the last day.
 pub(super) const MERGE_RISK: &str = "llm.merge_risk";
+/// Plan 23: the content translation's backlog, budget and last hold.
+pub(super) const TRANSLATE: &str = "llm.translate";
+/// A pending translation older than this is a warning (a day of idle GPU
+/// time should reach it).
+const TRANSLATE_OLDEST_WARN_SECS: i64 = 24 * 60 * 60;
 /// The window of [`MERGE_RISK`].
 const MERGE_RISK_WINDOW_SECS: i64 = 24 * 60 * 60;
 /// The availability the shadow period aims at (plan 22 §6, decision 2).
@@ -220,6 +225,8 @@ fn gate_line(answer: Result<Kanflow, ForgeError>) -> Check {
             KANFLOW_GATE,
             "busy: a Kanflow user waits (forge starts only interactive work)",
         ),
+        // Never a probe's answer (no gate configured is decided before).
+        Ok(Kanflow::NoGate) => ok(KANFLOW_GATE, "no Kanflow gate configured"),
         Ok(Kanflow::Unreachable) => warn(
             KANFLOW_GATE,
             &format!("the answer is not Kanflow's ai-busy: {THROTTLED}"),
@@ -254,6 +261,71 @@ pub(super) async fn merge_risk_check(db: &Db, llm: &LlmConfig) -> Check {
     match forge_db::llm::merge_risk::health(db, MERGE_RISK_WINDOW_SECS).await {
         Ok(h) => merge_risk_line(&h),
         Err(e) => fail(MERGE_RISK, e),
+    }
+}
+
+/// `llm.translate` (plan 23): skipped while off; otherwise the backlog,
+/// the oldest wait, today's GPU time against the budget and the last hold.
+pub(super) async fn translate_check(db: &Db, cfg: &Config) -> Check {
+    let llm = &cfg.llm;
+    if !llm.enabled {
+        return skip(TRANSLATE, DISABLED);
+    }
+    if !llm.translate.enabled {
+        return skip(
+            TRANSLATE,
+            "llm.translate.enabled is off: nothing is translated",
+        );
+    }
+    let health = match forge_db::llm::translate::health(db).await {
+        Ok(h) => h,
+        Err(e) => return fail(TRANSLATE, e),
+    };
+    let used =
+        match forge_db::llm::translate::gpu_seconds_today(db, &cfg.maintenance.time_zone).await {
+            Ok(u) => u,
+            Err(e) => return fail(TRANSLATE, e),
+        };
+    let hold = match forge_db::llm::translate::last_hold(db).await {
+        Ok(h) => h,
+        Err(e) => return fail(TRANSLATE, e),
+    };
+    translate_line(
+        &health,
+        used.as_secs(),
+        llm.translate.daily_gpu.as_secs(),
+        hold,
+    )
+}
+
+/// `llm.translate` from its parts (pure).
+fn translate_line(
+    h: &forge_db::llm::translate::Health,
+    used_s: u64,
+    budget_s: u64,
+    hold: Option<(String, i64)>,
+) -> Check {
+    let hold = hold.map_or_else(
+        || "no hold yet".to_owned(),
+        |(r, age)| format!("last hold {r} {age}s ago"),
+    );
+    let text = format!(
+        "enabled; {} pending ({} on demand), oldest {}s, {} failed, {} cached; GPU today {used_s}/{budget_s}s; {hold}",
+        h.pending,
+        h.on_demand,
+        h.oldest_wait_s.unwrap_or(0),
+        h.failed,
+        h.translations
+    );
+    if h.oldest_wait_s
+        .is_some_and(|s| s > TRANSLATE_OLDEST_WARN_SECS)
+    {
+        warn(
+            TRANSLATE,
+            &format!("{text} — waited over a day (runbook llm-translation)"),
+        )
+    } else {
+        ok(TRANSLATE, &text)
     }
 }
 
@@ -471,5 +543,31 @@ mod tests {
             .context()
             .iter()
             .any(|(k, v)| *k == "reason" && v == "queued_past_deadline"));
+    }
+
+    #[test]
+    fn the_translate_line_shows_backlog_budget_and_last_hold() {
+        let h = forge_db::llm::translate::Health {
+            pending: 3,
+            on_demand: 1,
+            failed: 0,
+            oldest_wait_s: Some(600),
+            translations: 12,
+        };
+        let line = translate_line(&h, 900, 7200, Some(("daytime_without_gate".to_owned(), 30)));
+        assert!(matches!(
+            line.outcome,
+            Outcome::Ok(ref d) if d.contains("3 pending (1 on demand)")
+                && d.contains("GPU today 900/7200s")
+                && d.contains("last hold daytime_without_gate")
+        ));
+        let old = forge_db::llm::translate::Health {
+            oldest_wait_s: Some(2 * 24 * 60 * 60),
+            ..h
+        };
+        assert!(matches!(
+            translate_line(&old, 0, 7200, None).outcome,
+            Outcome::Warn(ref d) if d.contains("llm-translation")
+        ));
     }
 }

@@ -274,6 +274,14 @@ pub fn serve(bind: &str, cfg: &Config) -> Result<String, ForgeError> {
             db.clone(),                          // clone: the pool handle is shared
             Arc::new(smart_http.browse.clone()), // clone: shares the ref cache
         )
+        // Plan 23: the content translations' settings (the reader chunks
+        // as the worker does).
+        .with_translation(forge_review::translations::TranslateSettings {
+            enabled: cfg.llm.enabled && cfg.llm.translate.enabled,
+            chunk_chars: usize::try_from(cfg.llm.translate.chunk_chars)
+                .unwrap_or(forge_core::llm::translate::MAX_CHUNK_CHARS),
+            languages: cfg.llm.translate.languages.clone(), // clone: the reader owns it
+        })
         // M3 R1b: the administrator's purge deletes version refs with the
         // same git and storage, and drops the same browse caches.
         .with_version_refs(

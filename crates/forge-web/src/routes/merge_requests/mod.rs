@@ -56,8 +56,10 @@ mod ai_draft;
 mod ai_review;
 // Plan 22 stage 1: the auto-merge AI risk record (shadow).
 mod ai_risk;
+// Plan 23: the content translations.
 mod approvals;
 mod auto_merge;
+mod translations;
 // M4 C14: the autofix line.
 mod autofix;
 mod conflicts;
@@ -144,6 +146,12 @@ pub use status::{
     status, MergeRequestStatusBody, StatusApprovalBody, StatusApprovalsBody, StatusCheckBody,
     StatusCodeownerBody, StatusCodeownersBody, StatusDiscussionsBody, StatusReasonBody,
     StatusReasonName, StatusRuleBody, StatusViewerBody, StatusWorkItemLinkBody, STATUS, STATUS_OF,
+};
+pub use translations::{
+    request_translations, translations, translations_body, TranslationFieldBody,
+    TranslationRequest, TranslationRequestBody, TranslationsBody, TRANSLATIONS, TRANSLATIONS_OF,
+    TRANSLATIONS_QUERY, TRANSLATIONS_SUFFIX, TRANSLATION_REQUESTS, TRANSLATION_REQUESTS_OF,
+    TRANSLATION_REQUESTS_SUFFIX, TRANSLATION_REQUEST_MAX_BODY,
 };
 pub use versions::{
     compare, version_diff, versions, VersionBody, VersionCompareBody, VersionDiffBody,

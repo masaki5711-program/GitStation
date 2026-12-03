@@ -30,6 +30,7 @@
 | `09-integrated-platform-design.md` | **統合プラットフォームの基本設計（ユーザーの設計書の整理版）**: エージェントビルダーとマーケットプレイス（W15）、プレビューとピン止めの指摘（W16）、**ポータルと Keycloak の共通のログイン（W17）**、Team Immunity Loop、元の設計書との食い違いの決定。元の設計書は `source/2026-10-31-integrated-platform-draft.md` | 全体の設計・ログイン |
 | `08-ux-simplicity.md` | UI の方針（入口 1 つ、承認待ち 1 か所、言い換え、使いやすさの確かめ方） | 画面を作る |
 | `22-ai-merge-risk-and-pipeline-fix.md` | **AI による自動マージの危険の判定（影 → 警告 → 停止）と、パイプラインの LLM 診断・修正の下書き・衝突の解消の下書き**（段 1〜5、2026-12-02 の利用者の決定 4 つ、ADR-0017 Amendment 2026-12-02） | 自動マージの AI の層・P-8・C-4 |
+| `23-content-translation.md` | **内容の翻訳**（MR の題・説明・コメント、Wiki を画面の言語で読む。GPU が空いているときだけ・少しずつ訳す段 `Idle`、2026-12-03 の利用者の決定 Q1〜Q6、ADR-0039 Amendment 2026-12-03・ADR-0043） | 多言語・LLM の空き時間 |
 | Kanflow `docs/plan/team-dev-implementation.md` | Kanflow 側の詳細（CI、ボード、触る範囲、AC の ID、フィードバックの輪、W12） | Kanflow の実装 |
 | Kanflow `docs/plan/ux-simplicity.md` | 08 の写し | Kanflow の画面 |
 | TMUX 版・Ver2 `docs/team-dev-implementation.md` | エージェントモデル側の詳細（core、宣言の自動化、引き継ぎ、窓口、spec-authoring） | エージェントモデルの実装 |

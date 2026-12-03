@@ -159,3 +159,15 @@ keep_alive = "168h"
 # take minutes.
 timeout_ms = 300000
 concurrency = 1
+
+[llm.translate]
+# Plan 23 (ADR-0043, ADR-0039 Amendment 2026-12-03): translate merge request
+# titles, descriptions and notes (and wiki pages) into ja / en / id in the
+# background, in the gateway's lowest `Idle` tier: only while the shared GPU
+# is idle (queue empty, Kanflow idle, the model loaded, 120 s after other
+# inference), at most 15 % of the time by day and 50 % at night
+# (20:00-07:00, maintenance.window_time_zone), 2 GPU-hours a day. The
+# production Kanflow has no `ai-busy` gate yet (404): until it does, the
+# translation runs in the night window only. Off until the user enables it
+# after the review (runbook llm-translation).
+enabled = false

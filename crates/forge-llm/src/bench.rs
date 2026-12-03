@@ -522,6 +522,7 @@ pub async fn run(
                         system: prompt.system.clone(), // clone: as above
                         user: input.render(),
                         num_ctx: cfg.num_ctx,
+                        num_predict: None,
                     };
                     let sent = [request.system.as_str(), request.user.as_str()]
                         .concat()

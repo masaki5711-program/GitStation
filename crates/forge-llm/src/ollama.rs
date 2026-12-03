@@ -15,7 +15,7 @@
 
 use std::time::Duration;
 
-use forge_core::llm::{ChatFuture, ChatReply, ChatRequest, LlmProvider};
+use forge_core::llm::{ChatFuture, ChatReply, ChatRequest, LlmProvider, ReplyTiming};
 use forge_errors::{ErrorCode, ForgeError};
 use serde_json::{json, Value};
 
@@ -199,6 +199,7 @@ impl OllamaProvider {
             content: content.to_owned(),
             input_tokens: tokens("prompt_eval_count"),
             output_tokens: tokens("eval_count"),
+            timing: parse_timing(&value),
         })
     }
 
@@ -224,6 +225,71 @@ impl OllamaProvider {
             .and_then(|m| m.get("digest"))
             .and_then(Value::as_str)
             .map(str::to_owned))
+    }
+}
+
+/// Ollama's durations of one chat (nanoseconds) as [`ReplyTiming`]
+/// (`None` without `total_duration`).
+pub fn parse_timing(value: &Value) -> Option<ReplyTiming> {
+    let nanos = |key: &str| value.get(key).and_then(Value::as_u64);
+    let total = nanos("total_duration")?;
+    Some(ReplyTiming {
+        total: Duration::from_nanos(total),
+        eval: Duration::from_nanos(nanos("eval_duration").unwrap_or(0)),
+        eval_count: nanos("eval_count").map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+    })
+}
+
+/// One model as `/api/ps` lists it (plan 23: the idle gate starts only
+/// when the configured model is loaded with the configured digest and
+/// context, so a call never causes a reload).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resident {
+    /// The digest Ollama reports (with or without `sha256:`).
+    pub digest: Option<String>,
+    pub context_length: Option<u64>,
+}
+
+/// `model` in an `/api/ps` body (`None`: not loaded).
+pub fn parse_resident(body: &[u8], model: &str) -> Result<Option<Resident>, ForgeError> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| unavailable("body_invalid"))?;
+    let models = value
+        .get("models")
+        .and_then(Value::as_array)
+        .ok_or_else(|| unavailable("body_invalid"))?;
+    Ok(models
+        .iter()
+        .find(|m| {
+            m.get("name").and_then(Value::as_str) == Some(model)
+                || m.get("model").and_then(Value::as_str) == Some(model)
+        })
+        .map(|m| Resident {
+            digest: m.get("digest").and_then(Value::as_str).map(str::to_owned),
+            context_length: m.get("context_length").and_then(Value::as_u64),
+        }))
+}
+
+/// The boxed future of [`ResidentProbe::resident`].
+pub type ResidentFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Option<Resident>, ForgeError>> + Send + 'a>,
+>;
+
+/// Where the idle gate reads which model is loaded (`/api/ps`).
+pub trait ResidentProbe: Send + Sync {
+    fn resident<'a>(&'a self, model: &'a str) -> ResidentFuture<'a>;
+}
+
+impl ResidentProbe for OllamaProvider {
+    fn resident<'a>(&'a self, model: &'a str) -> ResidentFuture<'a> {
+        Box::pin(async move {
+            let sent = self
+                .client
+                .get(format!("{}/api/ps", self.endpoint))
+                .send()
+                .await;
+            let bytes = read_body(sent, MAX_BODY_BYTES).await?;
+            parse_resident(&bytes, model)
+        })
     }
 }
 
@@ -270,6 +336,12 @@ fn chat_body(request: &ChatRequest, keep_alive: Option<&str>) -> Value {
     if let (Some(k), Some(map)) = (keep_alive, body.as_object_mut()) {
         map.insert("keep_alive".to_owned(), Value::String(k.to_owned()));
     }
+    if let (Some(n), Some(options)) = (
+        request.num_predict,
+        body.get_mut("options").and_then(Value::as_object_mut),
+    ) {
+        options.insert("num_predict".to_owned(), Value::from(n));
+    }
     body
 }
 
@@ -310,6 +382,7 @@ mod tests {
             system: "s".to_owned(),
             user: "u".to_owned(),
             num_ctx: 12_288,
+            num_predict: None,
         }
     }
 
@@ -323,6 +396,39 @@ mod tests {
         assert_eq!(body["stream"], false);
         assert_eq!(body["format"], "json");
         assert!(chat_body(&request(), None).get("keep_alive").is_none());
+    }
+
+    #[test]
+    fn num_predict_is_sent_only_when_bounded() {
+        assert!(chat_body(&request(), None)["options"]
+            .get("num_predict")
+            .is_none());
+        let mut bounded = request();
+        bounded.num_predict = Some(1600);
+        assert_eq!(chat_body(&bounded, None)["options"]["num_predict"], 1600);
+        assert_eq!(chat_body(&bounded, None)["options"]["num_ctx"], 12_288);
+    }
+
+    #[test]
+    fn timings_and_the_resident_model_are_read() {
+        let v: Value = serde_json::from_str(
+            r#"{"total_duration": 3000000000, "eval_duration": 2000000000, "eval_count": 100}"#,
+        )
+        .expect("json");
+        let t = parse_timing(&v).expect("timing");
+        assert_eq!(t.total, Duration::from_secs(3));
+        assert_eq!(t.tokens_per_second(), Some(50.0));
+        assert!(parse_timing(&serde_json::json!({})).is_none());
+        let ps = br#"{"models":[{"name":"qwen3:27b","model":"qwen3:27b","digest":"abc","context_length":8192}]}"#;
+        assert_eq!(
+            parse_resident(ps, "qwen3:27b").expect("parsed"),
+            Some(Resident {
+                digest: Some("abc".to_owned()),
+                context_length: Some(8192)
+            })
+        );
+        assert_eq!(parse_resident(ps, "other:1b").expect("parsed"), None);
+        assert!(parse_resident(b"<html>", "qwen3:27b").is_err());
     }
 
     #[test]

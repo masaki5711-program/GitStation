@@ -44,6 +44,7 @@ impl<F: Fn(&str) -> Result<String, ErrorCode> + Send + Sync> LlmProvider for Mod
                     content,
                     input_tokens: 10,
                     output_tokens: 10,
+                    timing: None,
                 }),
                 Err(code) => Err(ForgeError::new(code).with_context("reason", "scripted")),
             }
@@ -218,7 +219,8 @@ Rank the machine axis first.
         vec![
             Purpose::AiAssetDraft,
             Purpose::AgentRecommend,
-            Purpose::MergeRisk
+            Purpose::MergeRisk,
+            Purpose::Translate
         ]
     );
     let bytes = render_report(&result.report).expect("rendered");
@@ -234,7 +236,10 @@ Rank the machine axis first.
     for purpose in Purpose::ALL {
         if matches!(
             purpose,
-            Purpose::AiAssetDraft | Purpose::AgentRecommend | Purpose::MergeRisk
+            Purpose::AiAssetDraft
+                | Purpose::AgentRecommend
+                | Purpose::MergeRisk
+                | Purpose::Translate
         ) {
             continue;
         }

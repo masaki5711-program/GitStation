@@ -55,7 +55,7 @@ const SA_TOKEN: F = F::ServiceAccountTokenRequest {
 };
 
 #[rustfmt::skip]
-const GROUPS: [[Row; 2]; 62] = [
+const GROUPS: [[Row; 2]; 63] = [
     both!(A::ProjectVisibilityChange, OWNER.0, OWNER.1, F::MakeInternal),
     both!(A::ProtectedRefManage, MAINTAINER.0, MAINTAINER.1, F::ProtectionChange { from: None, to: Some(R::Maintainer) }),
     both!(A::ProjectTransfer, OWNER.0, OWNER.1, F::Transfer { target: Some(R::Owner) }),
@@ -158,6 +158,8 @@ const GROUPS: [[Row; 2]; 62] = [
     // gateway's pause are a person's.
     both!(A::AiAdviceFeedback, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
     both!(A::AiReviewRerun, MAINTAINER.0, MAINTAINER.1, F::Mr(MF::other())),
+    // Plan 23: asking for a translation.
+    both!(A::TranslationRequest, MAINTAINER.0, MAINTAINER.1, F::Mr(MF::other())),
     both!(A::LlmSettingsManage, ADMIN_SESSION.0, ADMIN_SESSION.1, F::PrivateProject),
     both!(A::LlmPause, ADMIN_TOKEN.0, ADMIN_TOKEN.1, F::Instance),
     both!(A::LlmResume, ADMIN_TOKEN.0, ADMIN_TOKEN.1, F::Instance),

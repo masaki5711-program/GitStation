@@ -248,6 +248,8 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         // Plan 22 stage 1: the AI merge risk layer (shadow, never a merge's).
         | ErrorCode::LlmMergeRiskUnavailable
         | ErrorCode::LlmMergeRiskEvidenceRejected
+        // Plan 23: the content translation (never a merge's).
+        | ErrorCode::TranslationOutputInvalid
         // Plan 19 L5-7: forge diagnose's (an operator command, never a merge's).
         | ErrorCode::DiagnoseSourceUnreadable
         // Plan 20 W1/W2: the wiki link (never a merge's).

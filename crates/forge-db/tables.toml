@@ -1180,6 +1180,25 @@ guarded = false
 kind = "derived"
 ro_columns = ["*"]
 
+# ── Plan 23 (20270120120000, ADR-0043): the content translation — translated
+# chunks shared by every text with the same chunk (dropped 30 days after no
+# finished job uses them), and the jobs that reference their sources by hash
+# (removed with the project by the purge, with the chunks only they used) ──
+[tables.content_translations]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
+[tables.translation_jobs]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
+[tables.translation_state]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
 # ── Plan 17 P17-7 (20270115110000, ADR-0031 Amendment P17-7): signed
 # pfs-ai-bundle releases — inserted with `ai_asset_release.created` on the
 # project in the same transaction; never changed or deleted (the guard), no

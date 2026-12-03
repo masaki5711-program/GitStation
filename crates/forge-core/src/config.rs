@@ -39,6 +39,8 @@ mod hosting;
 mod keys;
 // Plan 19 L5-3: `llm.*` (the local LLM gateway, ADR-0039).
 pub mod llm;
+// Plan 23: `llm.translate.*` (the content translation, ADR-0043).
+pub mod llm_translate;
 mod maintenance;
 // Plan 18 S3: `auto_merge.*` (the auto-merge worker's safety-net period).
 mod auto_merge;

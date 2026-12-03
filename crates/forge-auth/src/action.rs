@@ -778,6 +778,13 @@ actions! {
     /// §3.1): Developer and above, people only, `api`. The route limits it
     /// to 3 an hour per merge request (`FG-WEB-0010`).
     AiReviewRerun,
+    /// Ask for the translation of what one reads now (plan 23, ADR-0043):
+    /// a merge request's title, description and notes (decided as
+    /// `MergeRequestRead` on it) or a wiki page (as `RepoBrowse` on the
+    /// wiki project). People only (an agent's token, a service account, a
+    /// bot and act-as are refused), `api`. The route limits it per caller
+    /// and enqueues references only (idempotent).
+    TranslationRequest,
     /// A project's `llm.review` (`off` / `advisory` / `required`): a
     /// Maintainer's, a person's, in a web session only (like
     /// `AiAssetsSettingManage`), audited.
@@ -999,6 +1006,8 @@ impl Action {
                 // setting and the gateway's pause are a person's.
                 | Action::AiAdviceFeedback
                 | Action::AiReviewRerun
+                // Plan 23: asking for a translation is a person's.
+                | Action::TranslationRequest
                 | Action::LlmSettingsManage
                 | Action::LlmPause
                 | Action::LlmResume
@@ -1194,6 +1203,7 @@ impl Action {
             | Action::PipelinePlayProtected
             | Action::AiAdviceFeedback
             | Action::AiReviewRerun
+            | Action::TranslationRequest
             | Action::LlmPause
             | Action::LlmResume
             // Plan 16 §4: the builder and the lesson's merge request.
@@ -1413,6 +1423,7 @@ impl Action {
             // administrator's; no administrator right is lent, §3).
             | Action::AiAdviceFeedback
             | Action::AiReviewRerun
+            | Action::TranslationRequest
             | Action::LlmSettingsManage
             | Action::OpsDiagnosisRead
             | Action::LlmPause
@@ -1611,6 +1622,7 @@ impl Action {
             // Plan 19 §8.2: nor anything of the LLM.
             | Action::AiAdviceFeedback
             | Action::AiReviewRerun
+            | Action::TranslationRequest
             | Action::LlmSettingsManage
             | Action::OpsDiagnosisRead
             | Action::LlmPause

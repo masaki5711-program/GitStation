@@ -65,6 +65,7 @@ impl LlmTasks {
 pub(crate) fn start(
     cfg: &LlmConfig,
     agent: &AgentConfig,
+    time_zone: &str,
     db: &Db,
     storage: &Storage,
     stop: &watch::Receiver<bool>,
@@ -158,9 +159,36 @@ pub(crate) fn start(
             handles.push(super::merge_risk::spawn(
                 gateway.clone(), // clone: the task's own handle
                 db.clone(),      // clone: the task's own pool handle
-                review_source,
+                Arc::clone(&review_source),
                 stop.clone(), // clone: the task waits on its own receiver
             ));
+            let translate_review: Arc<dyn super::ai_review::ReviewSource> =
+                Arc::clone(&review_source);
+            // Plan 23: the content translation in the `Idle` tier (only
+            // with `llm.translate.enabled`; below everything else).
+            if cfg.translate.enabled {
+                handles.push(super::translate::spawn(
+                    super::translate::Translator::new(
+                        gateway.clone(),  // clone: the task's own handle
+                        db.clone(),       // clone: the task's own pool handle
+                        provider.clone(), // clone: the provider answers /api/ps
+                        Arc::new(super::translate::DbSources {
+                            db: db.clone(), // clone: the source's own pool handle
+                            // The class of a merge request is the AI first
+                            // pass's (the same loader and marks).
+                            review: Some(Arc::clone(&translate_review)),
+                            wiki: None,
+                        }),
+                        super::translate::Settings {
+                            cfg: cfg.translate.clone(), // clone: the task owns its settings
+                            time_zone: time_zone.to_owned(),
+                            model: model.clone(), // clone: as above
+                            num_ctx: cfg.num_ctx,
+                        },
+                    ),
+                    stop.clone(), // clone: the task waits on its own receiver
+                ));
+            }
             handles.push(background::spawn(
                 gateway.clone(), // clone: the task's own handle
                 db.clone(),      // clone: the task's own pool handle
@@ -179,6 +207,7 @@ pub(crate) fn start(
                 concurrency = cfg.concurrency,
                 paused = cfg.paused,
                 kanflow_gate = cfg.kanflow_busy_url.is_some(),
+                translate = cfg.translate.enabled,
                 "the local LLM gateway is running"
             );
         }
@@ -208,6 +237,18 @@ pub(crate) async fn upkeep(db: &Db, request_id: &RequestId) -> Result<(), ForgeE
             request_id = %request_id,
             abandoned,
             "live LLM requests a stopped worker left were abandoned"
+        );
+    }
+    // Plan 23 Q6: translations no finished job uses, 30 days on.
+    let translations = forge_db::llm::translate::sweep(db).await?;
+    if translations.translations > 0 || translations.jobs > 0 {
+        tracing::info!(
+            target: "forge_cli",
+            event = "forge.llm.translations_swept",
+            request_id = %request_id,
+            translations = translations.translations,
+            jobs = translations.jobs,
+            "unused translations and dead translation jobs were deleted"
         );
     }
     let swept = forge_db::llm::sweep_retention(db).await?;

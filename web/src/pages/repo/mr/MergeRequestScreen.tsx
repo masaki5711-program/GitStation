@@ -41,6 +41,12 @@ import { StateBadge, mrTone } from '../../../features/mr/StateBadge';
 import { FOCUS_FIRST_UNRESOLVED, StatusLine } from '../../../features/mr/StatusLine';
 import { useThreadToggle } from '../../../features/mr/useThreadToggle';
 import { useViewedHead, ViewedHeadProvider } from '../../../features/mr/viewedHead';
+import {
+  MrTranslationProvider,
+  TranslatedMark,
+  TranslationBar,
+  useFieldText,
+} from '../../../features/mr/Translation';
 import { pullUrl } from '../../../features/repoUrls';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
 import { RepoError } from '../common';
@@ -91,8 +97,10 @@ export function MergeRequestScreen({
 
   return (
     <ViewedHeadProvider projectId={projectId} project={project} iid={iid} mr={mr.data}>
+    <MrTranslationProvider projectId={projectId} iid={iid}>
     <Announcer>
       <Header mr={mr.data} />
+      <TranslationBar />
       {/* The primary action area: why it is stopped and what to press next. */}
       <StatusLine
         projectId={projectId}
@@ -153,6 +161,7 @@ export function MergeRequestScreen({
         </section>
       )}
     </Announcer>
+    </MrTranslationProvider>
     </ViewedHeadProvider>
   );
 }
@@ -173,12 +182,14 @@ export function openedParts(sentence: string): string[] {
 
 function Header({ mr }: { mr: MergeRequest }) {
   const { t, i18n } = useTranslation();
+  // The title is text (never markup): React escapes the translation too.
+  const title = useFieldText('title', mr.title);
   return (
     <header className={styles.header}>
       <PageHeader
         title={
           <>
-            {mr.title}{' '}
+            <span lang={title.translated ? i18n.language : undefined}>{title.text}</span>{' '}
             <span className={`${repo.titleNote} ${styles.number}`}>{t('mr.number', { iid: mr.iid })}</span>
           </>
         }
@@ -240,6 +251,23 @@ function isFocusRequest(state: unknown): boolean {
     state !== null &&
     'focus' in state &&
     state.focus === FOCUS_FIRST_UNRESOLVED.focus
+  );
+}
+
+/** The description, or its machine translation (the same renderer). */
+function Description({ mr, project }: { mr: MergeRequest; project: string }) {
+  const text = useFieldText('description', mr.description);
+  return (
+    <>
+      <TranslatedMark text={text} />
+      <MarkdownView
+        source={text.text}
+        project={project}
+        refName={mr.target_branch}
+        dir=""
+        headingOffset={2}
+      />
+    </>
   );
 }
 
@@ -344,13 +372,7 @@ function Overview({
         {mr.description.trim() === '' ? (
           <p className={repo.hint}>{t('mr.view.noDescription')}</p>
         ) : (
-          <MarkdownView
-            source={mr.description}
-            project={project}
-            refName={mr.target_branch}
-            dir=""
-            headingOffset={2}
-          />
+          <Description mr={mr} project={project} />
         )}
       </section>
       <section aria-labelledby="mr-threads-title">

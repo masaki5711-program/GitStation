@@ -27,13 +27,14 @@ pub trait BusySource: Send + Sync {
     fn poll(&self) -> BusyFuture<'_>;
 }
 
-/// No Kanflow gate configured: always idle.
+/// No Kanflow gate configured: [`Kanflow::NoGate`] (idle for every tier
+/// but `Idle`, whose gate runs at night only without a gate, plan 23 Q5).
 #[derive(Debug, Default)]
 pub struct NoGate;
 
 impl BusySource for NoGate {
     fn poll(&self) -> BusyFuture<'_> {
-        Box::pin(async { Kanflow::Idle })
+        Box::pin(async { Kanflow::NoGate })
     }
 }
 

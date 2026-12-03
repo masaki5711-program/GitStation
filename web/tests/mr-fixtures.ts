@@ -237,8 +237,15 @@ export function mrRoutes(over: Record<string, Handler> = {}): Record<string, Han
     [`GET ${MR_API}/3/conflicts`]: () => json(200, conflicts([])),
     // M5 L5-6: a project without the AI first pass (no section).
     [`GET ${MR_API}/3/ai-review`]: () => json(200, aiReview()),
+    // Plan 23: an instance that does not translate (no line, no request).
+    [`GET ${MR_API}/3/translations`]: () => json(200, translations()),
     ...over,
   });
+}
+
+/** `GET …/translations` (plan 23): by default translation is off. */
+export function translations(over: Record<string, unknown> = {}) {
+  return { iid: 3, lang: 'en', enabled: false, label: '機械翻訳 (AI) / Machine translation (AI)', fields: [], ...over };
 }
 
 /** `GET …/ai-review` (M5 L5-5 / L5-6): by default a project with the AI

@@ -4372,6 +4372,22 @@ fix = "Nothing for single records. A rising share of `downgraded`: roll the prom
 runbook = "llm-advice-quality"
 test = "stop_without_quoted_evidence_becomes_warn"
 
+# ── Plan 23 (ADR-0043, ADR-0039 Amendment 2026-12-03): the content translation ──
+
+[[error]]
+code = "FG-LLM-0011"
+name = "TranslationOutputInvalid"
+http_status = 422
+severity = "warn"
+user_message_ja = "この部分の機械翻訳は確認を通らなかったため使いません。原文を表示しています。"
+user_message_en = "The machine translation of this part did not pass the checks and is not used. The original is shown."
+user_message_id = "Terjemahan mesin untuk bagian ini tidak lolos pemeriksaan dan tidak dipakai. Teks asli ditampilkan."
+cause = "Plan 23 (ADR-0043): the worker's `translate` task asked the local LLM (the `Idle` tier) to translate one chunk of a merge request's title, description or note, or of a wiki page section, and code refused the answer. `reason`: `not_json` / `shape` / `empty` (not `{\"text\": \"...\"}`), `placeholder_missing` / `placeholder_repeated` / `placeholder_unknown` (a protected piece — code, URL, mention, issue reference — marked `⟦Pn⟧` was dropped, doubled or invented), `length_ratio` (the translation is less than 0.2 or more than 5 times the source: a summary, an answer or a padding instead of a translation), `new_url` / `new_mention` / `new_reference` (a link, `@name` or `#n` / `!n` not in the source — never allowed: a translation must not notify or link), `structure` (the counts of headings per level, list items, table rows or quote lines changed), `not_translated` (the answer is still in the source language). Typical of an instruction planted in the source that the model obeyed, or of a model that summarizes long text. There is no retry within the call (the Idle tier keeps calls short); the job is tried again later with backoff."
+diagnosis = "The gateway logs `forge.llm.request_finished` with `error_code=FG-LLM-0011`, `reason`, `purpose=translate`, `llm_request_id` and `request_id`; the worker adds `forge.llm.translation_rejected` (info) with the same `request_id`, `reason`, `subject_kind`, `subject_id`, `field`, `chunk_sha256`, `target_lang`, `prompt_version` and `request_id` (never the text). The job: SELECT state, attempts, next_attempt_at, last_error FROM forge.translation_jobs WHERE subject_kind = '<kind>' AND subject_id = <id>. A rising share after a prompt or model change: compare by prompt_version (`forge doctor` line `llm.translate`)."
+fix = "Nothing for single chunks: the screen shows the original for that part, the job is retried later and gives up after its attempts (state `failed`). A rising share: roll the prompt or model back (runbook llm-translation) and run the translate bench (`forge llm-bench` translate samples)."
+runbook = "llm-translation"
+test = "placeholders_must_appear_exactly_once"
+
 # ── Plan 20 W1/W2 (ADR-0040 §5): the project wiki link ──
 
 [[error]]
