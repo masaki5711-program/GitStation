@@ -77,6 +77,7 @@ impl Installed {
             write_secret(&secrets.join(&name), text);
         }
         write_secret(&privileged.join("db-migrate.pw"), "synthetic\n");
+        write_secret(&privileged.join("db-maint.pw"), "synthetic\n");
         let text = toml.replace(SECRETS, &format!("{base}/secrets/")).replace(
             "/var/lib/forge/repositories",
             &format!("{base}/repositories"),
@@ -150,6 +151,109 @@ fn the_trial_configuration_loads_for_serve_worker_and_migrate() {
         .migrate_password()
         .expect("readable")
         .is_some());
+
+    // The one-shot `maint` service (forge admin agent-key register).
+    let maint_pw = installed.privileged.join("db-maint.pw");
+    let maint_pw = maint_pw.to_string_lossy();
+    let maint = installed.load(&[
+        (
+            "FORGE_DATABASE_MAINT_URL",
+            "postgres://forge_maint@db:5432/forge",
+        ),
+        ("FORGE_DATABASE_MAINT_PASSWORD_FILE", maint_pw.as_ref()),
+    ]);
+    assert!(maint.database.maint_url().is_ok());
+    assert!(maint.database.maint_password().expect("readable").is_some());
+    assert!(
+        maint.database.reject_privileged_logins().is_err(),
+        "serve / worker would refuse the maint configuration (ADR-0018)"
+    );
+}
+
+/// Plan 16 A5: the trial can publish agent parts — the signing key file is
+/// configured and read (kid 1 signs), the parts project is the default, and
+/// the MCP allow-list names the production Kanflow host.
+#[test]
+fn the_trial_can_sign_agent_parts() {
+    let installed = Installed::new(); // the key file lives as long as this
+    let agent = installed.load(&[]).agent;
+    assert!(agent
+        .signing_keys_file
+        .as_deref()
+        .is_some_and(|p| p.ends_with("secrets/agent-signing-keys")));
+    let keys = agent
+        .signing_keys()
+        .expect("agent signing keys parse")
+        .expect("agent.signing_keys_file configured");
+    assert_eq!(keys.signing_kid(), 1, "setup-server.sh writes kid 1");
+    assert_eq!(agent.parts_repository, "marketplace/parts");
+    assert_eq!(agent.mcp_allowed_hosts, ["pp-21.ymma.emi.yamaha.co.jp"]);
+    assert!(
+        agent.hook_test_image.is_some(),
+        "A5b needs the hook test image"
+    );
+}
+
+fn mcp_part(json: &str, caps: &str) -> forge_agent::Part {
+    use forge_agent::{parse_part, TreeEntry, MANIFEST};
+    let manifest = format!(
+        "slug = \"mcp-x\"\nkind = \"mcp\"\nversion = \"1.0.0\"\ncapabilities = [{caps}]\nfiles = ['.mcp.json']\n"
+    );
+    parse_part(&[
+        TreeEntry::file(MANIFEST, manifest),
+        TreeEntry::file(".mcp.json", json),
+    ])
+    .unwrap_or_else(|p| panic!("part parses: {p:?}"))
+}
+
+/// The MCP parts against the trial's allow-list with the publish scan: the
+/// literal Kanflow URL passes, the `${KANFLOW_URL:-…}` form does not parse
+/// as a URL and is refused, and mcp-gitstation (stdio) names no host.
+#[test]
+fn the_trial_mcp_allow_list_passes_the_recommended_part_urls() {
+    let policy = forge_agent::ScanPolicy {
+        mcp_allowed_hosts: Installed::new().load(&[]).agent.mcp_allowed_hosts,
+    };
+    let kanflow = r#"{"mcpServers":{"kanflow":{"type":"http","url":"http://pp-21.ymma.emi.yamaha.co.jp:3000/api/mcp","headers":{"Authorization":"Bearer ${KANFLOW_TOKEN:-not-configured}"}}}}"#;
+    let got = forge_agent::scan(&mcp_part(kanflow, "\"network\""), &policy);
+    assert!(got.is_empty(), "{got:?}");
+    let placeholder = r#"{"mcpServers":{"kanflow":{"type":"http","url":"${KANFLOW_URL:-https://kanflow-url-not-configured.invalid}/api/mcp"}}}"#;
+    let got = forge_agent::scan(&mcp_part(placeholder, "\"network\""), &policy);
+    assert!(
+        got.iter().any(|p| p.reason == "mcp_host_not_allowed"),
+        "{got:?}"
+    );
+    let gitstation = r#"{"mcpServers":{"gitstation":{"type":"stdio","command":"gstn","args":["mcp"],"env":{"GSTN_TOKEN":"${GSTN_AGENT_TOKEN:-}"}}}}"#;
+    let got = forge_agent::scan(&mcp_part(gitstation, "\"exec\""), &policy);
+    assert!(got.is_empty(), "{got:?}");
+}
+
+/// deploy.sh registers the agent signing key idempotently (only a kid
+/// without a row) through the one-shot maint service, after the new
+/// version is live, and setup-server.sh creates the key like the others.
+#[test]
+fn deploy_registers_the_agent_signing_key_once() {
+    let deploy = code_lines(&read("ops/gitlab-trial/deploy.sh"));
+    let setup = read("ops/gitlab-trial/setup-server.sh");
+    let compose = read("ops/gitlab-trial/compose.yml");
+    assert!(setup.contains(
+        "for name in cursor-keys audit-seal-keys web-session-keys ci-secret-keys webhook-secret-keys agent-signing-keys; do"
+    ));
+    let check = deploy
+        .find("SELECT count(*) FROM forge.agent_signing_keys WHERE kid = '$kid'")
+        .expect("the registered check");
+    let register = deploy
+        .find("--profile ops run --rm maint admin agent-key register --kid \"$kid\"")
+        .expect("the registration");
+    let live = deploy.find("DONE=1").expect("the deploy is done");
+    assert!(
+        live < check && check < register,
+        "registered after the deploy, only when missing"
+    );
+    assert!(compose.contains("FORGE_DATABASE_MAINT_URL: postgres://forge_maint@db:5432/forge"));
+    assert!(
+        compose.contains("./secrets-privileged/db-maint.pw:/run/forge/privileged/db-maint.pw:ro")
+    );
 }
 
 #[test]
@@ -195,8 +299,8 @@ fn every_secret_is_mounted_created_and_checked() {
     }
     assert_eq!(
         compose.matches("./secrets-privileged/").count(),
-        2,
-        "only db and migrate mount a privileged file"
+        3,
+        "only db, migrate and maint mount a privileged file"
     );
     // Never a destructive compose command in the deploy (comments may say so).
     let code: String = deploy

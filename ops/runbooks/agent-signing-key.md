@@ -46,6 +46,12 @@
 3. `keys_invalid`: 行を直す（鍵の中身はログに出ない。`line` で場所が分かる）。
 4. `key_not_registered`: 新しい kid の公開鍵を登録してから署名に使う（`forge admin agent-key register --kid <N>`、退役は `retire --kid <N>`、失効は `revoke --kid <N> --reason <理由>`。保守の接続 `database.maint_url` の
    forge_maint だけが `forge.agent_signing_key_manage` を実行できる。forge_app は鍵の表を読むだけ）。
+   `register` は**一度だけ**: 登録済みの kid（または同じ公開鍵）をもう一度登録すると表の一意の制約で断られる（FG-DB の問い合わせの
+   誤り）。先に `SELECT count(*) FROM forge.agent_signing_keys WHERE kid = '<N>'` で確かめる。
+   PFS 試験サーバー（`ops/gitlab-trial`）では、`setup-server.sh` が鍵ファイル `/srv/gitstation/secrets/agent-signing-keys`
+   （`1 <64 桁の 16 進数>`、600、`gitstation-ci`）を作り、`deploy.sh` が配置の最後に未登録の kid だけを使い捨てのサービス `maint`
+   （`docker compose -p gitstation-trial … --profile ops run --rm maint admin agent-key register --kid <N>`、`db-maint.pw` が見えるのは
+   このコンテナだけ）で登録する。手で登録するときも同じコマンドを `gitstation-ci` として `/srv/gitstation` で流す。
 5. `key_mismatch`: ファイルの種が登録した公開鍵と合わない。取り違えか偽のファイル。説明がつかなければ改ざんの疑い:
    Runbook `agent-supply-chain`。
 6. `key_revoked`: 失効した鍵の行をファイルから消す。`signing_key_retired`: 新しい kid を足す（いちばん大きい kid が署名する）。

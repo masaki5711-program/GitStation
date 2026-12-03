@@ -25,13 +25,13 @@ MR やブランチのパイプラインは**作られない**（`.gitlab-ci.yml`
 | 配置先 | `/srv/gitstation`（所有者 `gitstation-ci`、750） |
 | 設定 | `/srv/gitstation/forge.toml`、`compose.yml`（配置のたびにコミットのものを写す。手で直さない） |
 | サーバーの値 | `/srv/gitstation/.env`（600）: `PUBLISH_ADDR`、`PUBLISH_PORT`（3306）、`PUBLIC_URL`、`OIDC_ISSUER`。秘密は書かない |
-| 秘密 | `/srv/gitstation/secrets/`（700、中身 600）: `db-app.pw`、`cursor-keys`、`audit-seal-keys`、`web-session-keys`、`ci-secret-keys`、`webhook-secret-keys`、`oidc-client-secret`、`act-as-hmac-keys`（代理実行の鍵。`1:<base64> active` の 1 行、runbook `act-as`）、`deploy-ssh-key`（forge-deploy の ssh の秘密鍵。公開鍵は `/srv/gitstation/deploy-ssh-key.pub`、644） |
-| 特権の秘密 | `/srv/gitstation/secrets-privileged/`（700、中身 600）: `db-migrate.pw`、`db-maint.pw`、`pg-superuser.pw`。`migrate` と `db` のコンテナだけに見せる |
+| 秘密 | `/srv/gitstation/secrets/`（700、中身 600）: `db-app.pw`、`cursor-keys`、`audit-seal-keys`、`web-session-keys`、`ci-secret-keys`、`webhook-secret-keys`、`oidc-client-secret`、`act-as-hmac-keys`（代理実行の鍵。`1:<base64> active` の 1 行、runbook `act-as`）、`deploy-ssh-key`（forge-deploy の ssh の秘密鍵。公開鍵は `/srv/gitstation/deploy-ssh-key.pub`、644）、`agent-signing-keys`（エージェントの部品の公開の署名の鍵。`1 <64 桁の 16 進数>` の 1 行、runbook `agent-signing-key`） |
+| 特権の秘密 | `/srv/gitstation/secrets-privileged/`（700、中身 600）: `db-migrate.pw`、`db-maint.pw`、`pg-superuser.pw`。`db-migrate.pw` は `migrate`、`db-maint.pw` は `maint`（`forge admin` の保守の接続の使い捨て）、`pg-superuser.pw` は `db` のコンテナだけに見せる |
 | リポジトリ | `/srv/gitstation/data/repositories`（bind mount、`gitstation-ci` の持ち物） |
 | DB | コンテナ `gitstation-trial-db`（`timescale/timescaledb:2.28.1-pg16`）、ボリューム `gitstation-trial-pgdata`。**公開しない**（ネットワーク `gitstation-trial-net` の中だけ） |
 | DB のバックアップ | `/srv/gitstation/backups/pre-deploy-<UTC>-<sha>.dump`（配置のたび、新しい 10 個） |
 | 配置の記録 | `/srv/gitstation/deployed.log`（時刻、sha、パイプライン、実行者、前の版） |
-| compose のプロジェクト名 | `gitstation-trial`（コンテナ `gitstation-trial-{db,serve,worker,migrate}`） |
+| compose のプロジェクト名 | `gitstation-trial`（コンテナ `gitstation-trial-{db,serve,worker,migrate,maint}`） |
 | 公開 | `PUBLISH_ADDR:3306` → serve の 8080。ブラウザは `PUBLIC_URL`（`http://<サーバー>:3306`） |
 | イメージ | `gitstation/forge:<短い sha>`。使用中のものと新しい 3 個を残す |
 
@@ -161,6 +161,41 @@ systemctl enable --now gitlab-runner-gitstation
 
 `forge.toml` に `[deploy]` が入ったので、`deploy.sh` は `secrets/deploy-ssh-key` が無いと**何も止めずに** preflight で止まる。
 この版を配置する前に、root で `sudo bash setup-server.sh` をもう一度実行する（鍵を作り、**公開鍵だけ**を表示する。既存の秘密は変えない）。
+
+`forge.toml` に `agent.signing_keys_file`（エージェントの部品の公開の署名の鍵、計画 16 A5）が入ったので、`deploy.sh` は
+`secrets/agent-signing-keys` が無いと**何も止めずに** preflight で止まる。この版を配置する前に、root で `sudo bash setup-server.sh`
+をもう一度実行する（鍵 `1 <64 桁の 16 進数>` を作る。値は表示しない。既存の秘密は変えない）。配置の最後（新しい版が動き始めた後）に
+`deploy.sh` が、鍵ファイルの kid のうち `forge.agent_signing_keys` に無いものだけを `maint` の使い捨てのコンテナで
+`forge admin agent-key register --kid <N>` する（2 回目からは何もしない）。配置の後、`docker exec gitstation-trial-serve forge doctor`
+の `agent.signing_keys` が `ok`（`loaded; new versions are signed with kid 1`）であること。
+
+## エージェントの部品の公開（計画 16 A5・A5b）
+
+公開の鍵（上）のほかに、部品の版を公開するには次が要る。
+
+| 要るもの | 中身 |
+|---|---|
+| 部品のプロジェクト | `marketplace/parts`（`agent.parts_repository` の既定）。グループ `marketplace` とその中のプロジェクトを作り、`gstn part import --out` の並び（`<slug>/`）で入れる。公開・昇格は**グループ `marketplace` の Maintainer** で、tag を押した人・tagger・コミットの author / committer の**誰でもない人**（二人の目、FG-AGENT-0009）。`network` の能力の部品（`mcp-kanflow`）は**管理者**だけ |
+| tag のコミット | 既定の枝（MR を通ったもの）にあり、そのコミットの**いちばん新しいパイプラインが `succeeded`**（FG-AGENT-0004 `pipeline_missing` / `pipeline_not_green`）。`marketplace/parts` に `.forge-ci.yml` が要る |
+| フックの試験（A5b） | 最初の公開で、サーバーがタグなしのジョブ `hook_test`（`agent.hook_test_image` の `node`、ネットワークなし）を始めて断る（`started`）。**GitStation の Runner**（タグなしのジョブはどの Runner も取る。上の `trial-1` でよい）が `docker.io` からイメージを取って通したら、もう一度公開する（FG-AGENT-0017） |
+| MCP の行き先 | `agent.mcp_allowed_hosts = "pp-21.ymma.emi.yamaha.co.jp"`（本番の Kanflow）。部品の URL は**そのまま書く**: `http://pp-21.ymma.emi.yamaha.co.jp:3000/api/mcp`。`${KANFLOW_URL:-…}` の形は URL として読めないので FG-AGENT-0013 `mcp_host_not_allowed` で断られる。`mcp-gitstation`（`gstn mcp`、stdio）は行き先の名前を持たないのでそのまま通る |
+
+`marketplace/parts` の `.forge-ci.yml` は、Runner `trial-1`（タグ `trial-demo`、イメージは `docker.io/library/` のダイジェスト固定だけ、
+ジョブはネットワークなし）で通るものにする。例:
+
+```yaml
+version: 1
+stages: [check]
+jobs:
+  check:
+    stage: check
+    image: docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    timeout: 5m
+    script:
+      - test -n "$(ls -d */ 2>/dev/null)"
+```
+
+（部品の lint とスキャンは公開のときにサーバーが同じコードで行うので、CI では足りない検査だけを足す。）
 
 ## 自前の CI/CD（GitStation の Runner と自動デプロイ）
 

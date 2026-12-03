@@ -13,6 +13,9 @@
 #   - generated secrets (0600): the forge keys as in runbook linux-install
 #     step 5, the role passwords of forge_app / forge_migrator / forge_maint
 #     and the PostgreSQL superuser password
+#   - the agent marketplace's signing key secrets/agent-signing-keys (0600,
+#     `1 <64 hex seed>`, plan 16 A5): the seed is never printed; deploy.sh
+#     registers its public key (runbook agent-signing-key)
 #   - /srv/gitstation/.env (0600) from a template the operator then edits
 #   - the forge-deploy ssh key (ed25519): the private half
 #     secrets/deploy-ssh-key (0600), the public half deploy-ssh-key.pub
@@ -114,7 +117,9 @@ secret() { # <path> <kind: keyline|hex>
   rm -f "$tmp"
   log "generated $1"
 }
-for name in cursor-keys audit-seal-keys web-session-keys ci-secret-keys webhook-secret-keys; do
+# agent-signing-keys: the Ed25519 seed the server signs published agent part
+# versions with (ADR-0032 A5; same `<kid> <64 hex>` line).
+for name in cursor-keys audit-seal-keys web-session-keys ci-secret-keys webhook-secret-keys agent-signing-keys; do
   secret "$GS_DIR/secrets/$name" keyline
 done
 secret "$GS_DIR/secrets/db-app.pw" hex

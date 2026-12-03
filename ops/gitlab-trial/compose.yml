@@ -112,6 +112,30 @@ services:
     mem_limit: 512m
     cpus: 1
 
+  # One-shot: the `forge admin` commands that need the maintenance login
+  # forge_maint (ADR-0018 §1). deploy.sh runs
+  #   --profile ops run --rm maint admin agent-key register --kid <N>
+  # for a kid of secrets/agent-signing-keys not yet registered (plan 16 A5,
+  # runbook agent-signing-key). Only this service sees the maintenance
+  # password (serve / worker refuse a configuration with it).
+  maint:
+    <<: *forge
+    container_name: gitstation-trial-maint
+    profiles: [ops]
+    restart: "no"
+    command: ["admin", "--help"]
+    environment:
+      <<: *forge-env
+      FORGE_DATABASE_MAINT_URL: postgres://forge_maint@db:5432/forge
+      FORGE_DATABASE_MAINT_PASSWORD_FILE: /run/forge/privileged/db-maint.pw
+    volumes:
+      - ./forge.toml:/etc/forge/forge.toml:ro
+      - ./secrets:/run/forge/secrets:ro
+      - ./secrets-privileged/db-maint.pw:/run/forge/privileged/db-maint.pw:ro
+      - ./data/repositories:/var/lib/forge/repositories
+    mem_limit: 256m
+    cpus: 1
+
   serve:
     <<: *forge
     container_name: gitstation-trial-serve
