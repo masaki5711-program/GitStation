@@ -114,10 +114,10 @@ fn the_trial_configuration_loads_for_serve_worker_and_migrate() {
     assert!(base.is_plain_http(), "the trial is plain http");
     let oidc = serve.auth.oidc.as_ref().expect("auth.oidc configured");
     assert!(oidc.allow_insecure_issuer);
-    // ADR-0021 amendment 2026-12-02: the directory sync stays off until
-    // the PFS identity-api MR is deployed, and points at the identity-api
-    // container on the portal's network (never the LAN).
-    assert!(!serve.auth.directory.enabled);
+    // ADR-0021 amendment 2026-12-02: the directory sync is on since the
+    // PFS identity-api endpoint was deployed (2026-12-03), and points at the
+    // identity-api container on the portal's network (never the LAN).
+    assert!(serve.auth.directory.enabled);
     assert_eq!(
         serve.auth.directory.members_url.as_deref(),
         Some("http://identity-api:8080")
