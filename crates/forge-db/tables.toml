@@ -302,7 +302,9 @@ ro_columns = ["id", "user_id", "issuer", "linked_at", "last_login_at"]
 # user.identity_linked (MR4) is audited on the user.
 audit_resource = "user"
 audit_id_column = "user_id"
-unaudited_columns = ["last_login_at"]
+# directory_unverified (20270119143100): cleared by the sign-in in a change
+# audited as user.identity_verified.
+unaudited_columns = ["last_login_at", "directory_unverified"]
 txn_audited_columns = []
 # ── end M2 MR3 ──
 
@@ -1203,3 +1205,11 @@ audit_resource = "project"
 audit_id_column = "project_id"
 unaudited_columns = []
 txn_audited_columns = []
+
+# ── ADR-0021 amendment 2026-12-02 (20270119143000): the last run of the
+# worker task `directory_sync` (one row, counts and the last error only;
+# doctor's auth.directory) ──
+[tables.directory_sync_state]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]

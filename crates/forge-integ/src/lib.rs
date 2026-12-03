@@ -54,6 +54,8 @@ pub mod webhooks;
 pub mod portal_news;
 // ADR-0038 §1: the copy of the PFS organisation master.
 pub mod org_master;
+// ADR-0021 amendment 2026-12-02: the PFS portal's members, pre-provisioned.
+pub mod portal_members;
 // ── end M3 I2 ──
 // ── M3 O2: the push mirror's administration ──
 pub mod mirror;

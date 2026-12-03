@@ -392,6 +392,22 @@ pub const KEYS: &[Key] = &[
         "auth.oidc.link_auth_sources",
         "FORGE_AUTH_OIDC_LINK_AUTH_SOURCES",
     ),
+    // ADR-0021 amendment 2026-12-02: the PFS portal's members, pre-provisioned.
+    boolean("auth.directory.enabled", "FORGE_AUTH_DIRECTORY_ENABLED"),
+    text(
+        "auth.directory.members_url",
+        "FORGE_AUTH_DIRECTORY_MEMBERS_URL",
+    ),
+    text("auth.directory.ca_file", "FORGE_AUTH_DIRECTORY_CA_FILE"),
+    text("auth.directory.app_code", "FORGE_AUTH_DIRECTORY_APP_CODE"),
+    number(
+        "auth.directory.interval_secs",
+        "FORGE_AUTH_DIRECTORY_INTERVAL_SECS",
+    ),
+    number(
+        "auth.directory.timeout_ms",
+        "FORGE_AUTH_DIRECTORY_TIMEOUT_MS",
+    ),
     // M3 S2: the HMAC keys of acting for a person (ADR-0025 §5.2).
     text(
         "auth.act_as_hmac_keys_file",

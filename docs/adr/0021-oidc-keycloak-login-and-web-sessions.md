@@ -808,3 +808,82 @@ forge-core の設定のテスト。新しいエラーコードは無い（FG-AUT
   `oidc` の旗はどのセッションでも（新しいサインインではすぐ、既存のセッションでは 330 秒以内に）権利にならない。
 - LOW: `forge admin user admin-source --source oidc` は、CLI の管理者が 0 人になるなら FG-AUTH-0009 `last_admin`。
 - LOW: `forge doctor` の `users.administration`（FG-AUTH-0010 `no_admin`）は CLI の管理者だけを数える。
+
+## Amendment（accepted、2026-12-02）— PFS のポータルで許可された人を、サインインの前に利用者にする（§4 の「最初のログインで作る」を補う）
+
+**背景。** 利用者は今まで最初のサインイン（§3、§4）でしか作られなかった。そのため、まだ一度もサインインしていない人は
+メンバーの追加（`GET /api/v1/users?search=`、画面 `settings/Members.tsx`）の候補に出ない。利用者の要望（2026-12-02）:
+「リポジトリにメンバー追加をする時に検索でメンバー候補が出てこないので出すようにしてほしい。メンバーは Soraポータルの
+ユーザー管理でチェックされているメンバーです」。利用者の選択: GitStation は Keycloak の管理 API を直接読まず、PFS の
+identity-api の新しいエンドポイント（PFS 側で並行して作る）を読む。
+
+**決定。**
+
+1. **読む先（PFS の契約）。** `GET {auth.directory.members_url}/api/v1/apps/{app_code}/members?page=N&pageSize=100`
+   （ページは 1 から）、`Authorization: Bearer` は gitstation クライアントの client_credentials のトークン（ポータルの
+   ニュース・組織の台帳と同じ `ServiceTokens`、同じシークレット）。答えは identity-api の `ok()` の封筒
+   `{success: true, data: {items: [{sub, username, displayName, email|null, staffId|null, enabled}]}, error: null,
+   meta: {total, page, pageSize}}`。すべてのページのすべての項目を確かめてから書く（`forge_integ::portal_members`）。
+   1 ページでも失敗すれば何も書かない。上限は 20 000 人。
+2. **設定 `[auth.directory]`（既定は切）。** `enabled`、`members_url`（identity-api の基底。https、または
+   ループバックの http、または `allow_insecure_http = true` のときだけ LAN の http — `auth.oidc.allow_insecure_issuer`
+   と同じ考え）、`ca_file`（https に必須、http には不可）、`app_code`（既定は `auth.oidc.client_id`）、`interval_secs`
+   （既定 600、60〜86 400）、`timeout_ms`（既定 5 000、500〜30 000）。`enabled` には `auth.oidc` と
+   `claims_source = access_token` が要る（FG-SYS-0002 `needs_auth_oidc` / `needs_access_token_claims`）: 結び付けは
+   社員番号だけ（下の 3）なので、サインインも同じ規則でなければならない。
+3. **結び付けの規則はサインインと同じ（`forge_db::identities::directory::provision`）。** 一覧の 1 人ずつ、1 つの変更で:
+   - `(issuer, sub)` が結び付いている → その利用者。`enabled` で人間の有効な利用者なら、表示名だけポータルに合わせる
+     （監査 `user.display_name_synced`、`{"source":"directory"}`。名前そのものは書かない）。
+   - 結び付いていない・`enabled = false` → 何もしない（`not_enabled` に数える）。切られた人は作らない。
+   - それ以外 → サインインの `login_steps`（`EmployeeNumberOnly`、`auth.oidc.auto_link` と `link_auth_sources` も同じ）:
+     社員番号だけで既存の利用者に結ぶ（メールでは結ばない。管理者、ほかの身元を持つ人、`auth_source` が対象外の人には
+     結ばない）か、社員番号を小文字にした名前で新しい人間を作る（**管理者には決してしない**）。監査はサインインと同じ
+     `user.created` / `user.identity_linked` で `via = directory`（新しい `IdentityLinkVia::Directory`）、actor は system。
+     `user_identities.last_login_at` は NULL のまま（本人がサインインしたときに入る）。
+   - 規則が拒んだ人（FG-AUTH-0014 の `reason`。加えて、無効の既存の利用者は `account_disabled`、bot は `not_human`）は
+     飛ばして理由ごとに数え、続ける。DB の失敗だけが実行を止める（それまでの人の変更は残る。削除はしない）。
+4. **消さない・切らない。** 一覧から消えた人、`enabled = false` になった人の利用者は、この版では無効にも削除にもしない
+   （数えてログに出すだけ）。サインインはもともと `access` のロールが無い人を拒む（§4 のアドミッション）。退職などの
+   後始末は runbook `user-offboarding` のまま。
+5. **最初のサインイン。** 事前に作った人がサインインすると、§4 の手順 1（`(issuer, subject)` が結び付いている）で
+   その利用者がそのまま使われる（`Existing`。重複を作らない）。
+6. **ワーカーの仕事 `directory_sync`（`forge worker`）。** 起動で 1 回、その後は `interval_secs` ごと。失敗は 30 秒 × 2^n
+   （最長は間隔）で再試行し、連続の最初・中身が変わったとき・1 分ごとにだけログに出す（`FG-AUTH-0032`
+   `forge.auth.directory_sync_failed`）。書いた回は info の `forge.auth.directory_synced`（件数だけ）。飛ばした人は件数が
+   変わったときだけ warn の FG-AUTH-0014（`forge.auth.directory_skipped`、`reasons` は `理由:件数`）。名前・メール・
+   社員番号・subject・トークンはログに出さない。
+7. **新しいエラーコード FG-AUTH-0032 `DirectorySyncFailed`（warn）。** `reason`: `token`（FG-INT-0024 の `detail`）、
+   `connect` / `connect_timeout` / `timeout` / `redirect` / `request`、`status`（`status`。401 / 403 はトークンを捨てる）、
+   `invalid_body`（`detail`: envelope・item・field（`field`・`index`）・duplicate・too_many・page_mismatch）、ほかに
+   doctor の `never_synced` / `stale`。runbook は `oidc-login` の「ポータルの利用者の事前登録」。
+8. **doctor。** 新しい表 `forge.directory_sync_state`（1 行、派生、件数と最後の失敗だけ。マイグレーション
+   `20270119143000`）を `forge doctor` の行 `auth.directory` が読む: 切なら skip、成功が一度も無い・間隔の 3 倍より古い
+   なら FG-AUTH-0032（`never_synced` / `stale`、最後のエラー付き）、成功のあとに失敗が続いていれば warn、それ以外は
+   件数と最後の成功からの秒数。
+9. **HTTP の経路は増やさない。** 検索（`UserSearch`）は今までどおり。権限の表の行は変わらない。
+
+**検討した案。** (a) Keycloak の管理 API を GitStation が直接読む（利用者が選ばなかった。管理の資格を GitStation に
+置くことになる）。(b) 画面で未登録の人を検索するたびに PFS に問い合わせる（検索のたびに外部の呼び出しと個人データ。
+権限の表に経路が増える）。(c) **採用**: ワーカーが定期的に一覧を読み、サインインと同じ規則で事前に作る。
+
+**結果。** 確かめ方: forge-db `identities::directory::tests`（検索に出る・表示名の追従・社員番号での結び付けとメールでは
+結ばない・名前の衝突などの飛ばしと件数・切られた人と消えた人は触らない・事前に作った人の最初のサインインが同じ利用者・
+状態の行）、forge-integ `portal_members::tests`（項目と封筒の検査、ページ送り、失敗の理由と何も書かないこと）、forge-cli
+`worker::directory_sync::tests`（本物の HTTP の代役での 1 回の実行、タイムアウト・500・401 と後退、飛ばしのログは件数が
+変わったときだけ）と `doctor::directory::tests`、forge-core の設定のテスト。
+
+**残る幅。** ポータルで許可してから候補に出るまで最長 `interval_secs`（既定 10 分）。PFS の identity-api のエンドポイントが
+入るまでは `enabled = false` のまま（試験サーバーの `ops/gitlab-trial/forge.toml` は無効の雛形だけ）。
+
+**レビューで変えた点（2026-12-02、独立レビュー: HIGH 2・MEDIUM 6）。** 上の 2・3・5・6 を次のとおり改める。
+
+| # | 重さ | 指摘 | 変えたこと |
+|---|---|---|---|
+| 1 | HIGH | 一覧の社員番号は署名が無いのに、それで既存の利用者に `(issuer, sub)` を結び、後のサインインがその結び付きを `Existing` として信じる（別人の取り違え） | 同期は**既存の利用者に決して結ばない**。社員番号を持つ利用者がいれば飛ばす（FG-AUTH-0014 の数え方で `existing_user_signs_in_first`）。その人は今までどおり自分のサインイン（署名されたトークン）で結ばれる。同期が作った身元は `user_identities.directory_unverified = true`（マイグレーション `20270119143100`、監査しない列）。最初のサインインはトークンの社員番号が利用者の社員番号と同じとき（大文字小文字を問わない）だけ受け入れ、`directory_unverified` を外して監査 `user.identity_verified`（`{"issuer","email_updated"}`）を書く。違う・無いときは FG-AUTH-0014 `directory_link_mismatch` で拒み、結び付きは信じない（未確認のまま）。ポータルのウィジェットの照合（`portal_user`）も同じ検査をする（FG-AUTH-0027 `directory_link_mismatch`） |
+| 2 | HIGH | LAN の平文 http（`allow_insecure_http`） | `allow_insecure_http` は削除。http はループバックか**ドットの無い 1 語のホスト名**（同じホストの共有の Docker ネットワークのコンテナ名）だけ。ほかは https（`ca_file`）。試験サーバーでは **worker だけ**が外部ネットワーク `iotpf-portal_ui-net` に入り、identity-api のコンテナを `http://identity-api:8080` で読む（BankMasalah と同じ形。`ops/gitlab-trial/compose.yml`、`forge.toml` は `enabled = false` のまま） |
+| 3 | MEDIUM | 一覧の中で同じ社員番号が 2 人 | その社員番号の人は全員飛ばす（`staff_id_duplicate`） |
+| 4 | MEDIUM | 一覧のメールを作った利用者に保存する | **一部だけ対応**: 人間の利用者はメールが必須（`users_human_email` の CHECK、通知が前提にする）なので、作るときは一覧のメール（Keycloak の利用者のメールと同じ出どころ）を入れる。最初のサインインの確認で、トークンのメールが違い、ほかの誰も使っていなければトークンのメールに置き換える（`email_updated`）。CHECK を緩める変更はこの MR ではしない |
+| 5 | MEDIUM | `upper(employee_number)` の比較に索引が無い | `users_employee_number_upper`（`upper(employee_number)`、一意ではない: 今の一意の索引は大文字小文字を区別し、違いだけの 2 件はサインインが `employee_number_ambiguous` で拒む） |
+| 6 | MEDIUM | 実行全体の期限と、結び付いた身元の読み出しの上限が無い | 1 回の実行は `interval_secs` まで（FG-AUTH-0032 `reason=deadline`）。結び付いた身元は一覧の subject だけを 1 000 件ずつ読む |
+| 7 | MEDIUM | 複数の worker が同時に同期する | セッションの勧告ロック（`pg_try_advisory_lock`、プールから外した接続。閉じれば必ず外れる）。取れなければ info `forge.auth.directory_sync_busy` で飛ばす |
+| 8 | MEDIUM | 失敗した回でもそれまでの人は書かれている | runbook に明記（1 人 1 変更、次の回は同じ結果に収束する） |

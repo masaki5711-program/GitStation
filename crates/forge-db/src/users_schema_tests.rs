@@ -367,7 +367,7 @@ async fn every_audited_table_has_its_audit_trigger() {
                 name: "user_identities".into(),
                 audit_resource: AuditResource::Literal("user".into()),
                 audit_id_column: "user_id".into(),
-                unaudited_columns: s(&["last_login_at"]),
+                unaudited_columns: s(&["last_login_at", "directory_unverified"]),
                 txn_audited_columns: vec![],
             },
             // ADR-0021 amendment 2026-11-20: the org claims' snapshot.

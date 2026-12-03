@@ -22,6 +22,8 @@ mod auth;
 // M4 C6: `ci.*`.
 mod ci;
 mod database;
+// ADR-0021 amendment 2026-12-02: the PFS portal's members, pre-provisioned.
+mod directory;
 // M4 C11: `deploy.*`.
 mod deploy;
 // `clients.*`: the distributed `gstn` binaries.
@@ -77,6 +79,7 @@ pub use ci::{CiConfig, GpuEvalPolicy};
 pub use clients::{ClientsConfig, DIR_KEY as CLIENTS_DIR_KEY};
 pub use database::{DatabaseConfig, PrivilegedMember, PRIVILEGED_ROLES};
 pub use deploy::{DeployConfig, SSH_KEY_FILE_KEY as DEPLOY_SSH_KEY_FILE_KEY};
+pub use directory::DirectoryConfig;
 pub use feed::{FeedConfig, REQUIRE_SINK_COMPARE_KEY};
 pub use git_http::{GitHttpConfig, FETCH_REQUEST_MAX_LIMIT};
 pub use git_pack::GitPackConfig;
@@ -277,6 +280,8 @@ impl Config {
     /// git idle timeout would cut a slow Smart HTTP body before git's own
     /// (documented) idle limit.
     fn validate_across(self) -> Result<Self, ForgeError> {
+        // ADR-0021 amendment 2026-12-02: the directory links like the sign-in.
+        self.auth.directory.check_oidc(self.auth.oidc.as_ref())?;
         // ADR-0038 §1: the org master is read from the portal's registry.
         self.org.check_registry(
             self.portal.registry_url.as_deref(),

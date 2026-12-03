@@ -2546,3 +2546,39 @@ fn jobs_safety_poll_has_a_default_and_a_range() {
     let err = load(None, &env(&[("FORGE_JOBS_POLL", "7")])).expect_err("typo");
     assert_eq!(err.code(), ErrorCode::ConfigInvalid);
 }
+
+/// `[auth.directory]` (ADR-0021 amendment 2026-12-02): on, it needs the
+/// sign-in with `claims_source = access_token` (the link by the employee
+/// number alone); the app code defaults to the client id.
+#[test]
+fn auth_directory_needs_the_access_token_sign_in() {
+    let secret = file("synthetic-client-secret\n");
+    let secret_path = secret.path().to_string_lossy().into_owned();
+    let base = [
+        (
+            "FORGE_AUTH_OIDC_ISSUER",
+            "http://localhost:18180/realms/iotpf",
+        ),
+        ("FORGE_AUTH_OIDC_CLIENT_ID", "gitstation"),
+        ("FORGE_AUTH_OIDC_CLIENT_SECRET_FILE", secret_path.as_str()),
+        ("FORGE_AUTH_DIRECTORY_ENABLED", "true"),
+        ("FORGE_AUTH_DIRECTORY_MEMBERS_URL", "http://127.0.0.1:4200"),
+    ];
+    let with = |extra: &[(&'static str, &str)]| {
+        let mut pairs: Vec<(&str, &str)> = base.to_vec();
+        pairs.extend_from_slice(extra);
+        load(None, &env(&pairs))
+    };
+    assert_invalid(
+        &with(&[]).expect_err("id_token sign-in"),
+        "auth.directory.enabled",
+        "needs_access_token_claims",
+    );
+    let cfg = with(&[("FORGE_AUTH_OIDC_CLAIMS_SOURCE", "access_token")]).expect("pfs");
+    assert!(cfg.auth.directory.enabled);
+    assert_eq!(cfg.auth.directory.app_code_or("gitstation"), "gitstation");
+    assert_eq!(
+        cfg.auth.directory.members_url.as_deref(),
+        Some("http://127.0.0.1:4200")
+    );
+}

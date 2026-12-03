@@ -603,11 +603,13 @@ pub async fn portal_user(
             admin_from_idp,
         })
     };
-    let linked: Option<(i64, String, String, bool, bool)> = db
+    type LinkedRow = (i64, String, String, bool, bool, bool, Option<String>);
+    let linked: Option<LinkedRow> = db
         .within(QUERY, async {
             sqlx::query_as(
                 "SELECT u.id, u.kind, u.state, u.is_admin, \
-                 u.is_admin AND u.admin_source = 'oidc' FROM forge.user_identities i \
+                 u.is_admin AND u.admin_source = 'oidc', i.directory_unverified, \
+                 u.employee_number FROM forge.user_identities i \
                  JOIN forge.users u ON u.id = i.user_id \
                  WHERE i.issuer = $1 AND i.subject = $2",
             )
@@ -618,7 +620,17 @@ pub async fn portal_user(
             .map_err(|e| query_error(QUERY, e))
         })
         .await?;
-    if let Some((id, kind, state, is_admin, from_idp)) = linked {
+    if let Some((id, kind, state, is_admin, from_idp, unverified, stored)) = linked {
+        // ADR-0021 amendment 2026-12-02 (review): a link the directory sync
+        // made is trusted only when the verified token's employee number is
+        // the user's (the sign-in then confirms it for good).
+        let confirmed = match (employee_number.map(str::trim), stored.as_deref()) {
+            (Some(t), Some(s)) => !t.is_empty() && t.eq_ignore_ascii_case(s),
+            _ => false,
+        };
+        if unverified && !confirmed {
+            return Err(not_linked("directory_link_mismatch"));
+        }
         return to_user(id, &kind, &state, is_admin, from_idp);
     }
     let sources = match rules {

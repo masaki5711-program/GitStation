@@ -107,6 +107,8 @@ mod notify_lane;
 mod portal_news;
 // ADR-0038 §1: the copy of the PFS org master.
 mod org_master;
+// ADR-0021 amendment 2026-12-02: the PFS portal's members, pre-provisioned.
+mod directory_sync;
 // Plan 19 L5-3: the local LLM gateway and its records' upkeep.
 mod llm;
 // Plan 19 L5-5: the merge request first pass with the gateway.
@@ -235,6 +237,16 @@ pub fn worker(cfg: &Config) -> Result<String, ForgeError> {
                 stopped.clone(), // clone: the task waits on its own receiver
             )
         });
+        // ADR-0021 amendment 2026-12-02: the portal's members before they
+        // sign in (its token source and CA read now).
+        let members = crate::portal::directory_sync(cfg, &db)?.map(|sync| {
+            directory_sync::spawn(
+                db.clone(), // clone: the task's own pool handle
+                sync,
+                cfg.auth.directory.interval,
+                stopped.clone(), // clone: the task waits on its own receiver
+            )
+        });
         // Plan 19 L5-3: the LLM gateway (enabled only by llm.enabled) and the
         // records' upkeep (always).
         let llm = llm::start(&cfg.llm, &cfg.agent, &db, &storage, &stopped)?;
@@ -269,6 +281,9 @@ pub fn worker(cfg: &Config) -> Result<String, ForgeError> {
             task.abort();
         }
         if let Some(task) = org_master {
+            task.abort();
+        }
+        if let Some(task) = members {
             task.abort();
         }
         llm.abort();

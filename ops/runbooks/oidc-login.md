@@ -1,4 +1,4 @@
-# Runbook: oidc-login（FG-AUTH-0012 / FG-AUTH-0025 / FG-AUTH-0028 / FG-AUTH-0011 / FG-AUTH-0013 / FG-AUTH-0014 / FG-AUTH-0017 / FG-AUTH-0018 / FG-INT-0025 / FG-INT-0026 / FG-INT-0027 / FG-INT-0028 / FG-AUTH-0030）
+# Runbook: oidc-login（FG-AUTH-0012 / FG-AUTH-0025 / FG-AUTH-0028 / FG-AUTH-0011 / FG-AUTH-0013 / FG-AUTH-0014 / FG-AUTH-0017 / FG-AUTH-0018 / FG-INT-0025 / FG-INT-0026 / FG-INT-0027 / FG-INT-0028 / FG-AUTH-0030 / FG-AUTH-0032）
 
 ブラウザのログイン（Keycloak の OIDC、ADR-0021 §3・§9）が失敗するとき、バックチャネルのログアウト（FG-AUTH-0017、ADR-0021 §8）が
 断られるとき、5 分ごとのリフレッシュの確認でセッションが切れるとき（ADR-0021 §7、M2 MR5）の診断。
@@ -20,6 +20,8 @@
   （`iat` が 2 分より古い）、`missing_claim`（`claim`: iat、jti、events、sid_or_sub）、`events`、`nonce_present`、`replayed`、
   `replay_table_full`。
 - `error_code=FG-INT-0025`〜`FG-INT-0028`（PFS の組織の台帳の写し、ADR-0038 §1）: 下の「組織の台帳の写し」を見る。
+- `error_code=FG-AUTH-0032` DirectorySyncFailed（warn）と `forge.auth.directory_skipped`（FG-AUTH-0014）、または
+  「ポータルで許可した人がメンバーの追加の候補に出ない」: 下の「ポータルの利用者の事前登録」を見る（ADR-0021 Amendment 2026-12-02）。
 - 「組織の結び付けで入れたはずの人が入れない」「`FG-AUTH-0029`〜`FG-AUTH-0031` で結び付けを足せない」（ADR-0038 §2）:
   下の「組織による所属（結び付け）」を見る。
 - 「ログインしていたのに急に出された」の問い合わせ: ログの `forge.auth.session_refresh_revoked`（`why`: invalid_grant、
@@ -288,6 +290,71 @@ ADR-0038 §1（段 A）。worker の `org_master_sync` が PFS registry-api の�
 - 人を選ぶ画面と MR の承認者の一覧: 主所属の「部 / 課」の名前（画面の言語。英語・インドネシア語の名前が無ければ日本語）。
   写しに無ければ今までどおりコード。その人の写しが不正・古い、または台帳の写しが古いときは、名前の横に
   「最終確認時点」と出す（API の `stale: true`。判定には使わない）。社員番号（`head_staff_id`）は読み取りのプール（`forge_ro`）からも見えない。
+
+## ポータルの利用者の事前登録
+
+ADR-0021 Amendment 2026-12-02。worker の `directory_sync` が、PFS のポータルのユーザー管理で GitStation を許可された人の
+一覧（PFS identity-api の `GET {auth.directory.members_url}/api/v1/apps/{app_code}/members?page=N&pageSize=100`）を、
+GitStation のクライアント（`auth.oidc.client_id`）の client credentials のトークンで読み、**サインインと同じ規則**で
+利用者を作る・結ぶ。これで、まだ一度もサインインしていない人もメンバーの追加の検索に出る。
+
+- 設定（`[auth.directory]`）: `enabled`（既定 false）、`members_url`（identity-api の基底。https か、http はループバックか
+  ドットの無い 1 語のコンテナ名だけ — 試験サーバーは `http://identity-api:8080`。worker だけが PFS の Docker ネットワーク
+  `iotpf-portal_ui-net` に入る）、`ca_file`（https のとき必須）、`app_code`（既定は
+  `auth.oidc.client_id`）、`interval_secs`（既定 600）、`timeout_ms`（既定 5000）。`auth.oidc` と
+  `claims_source = access_token` が無いと起動しない（FG-SYS-0002 `needs_auth_oidc` / `needs_access_token_claims`）。
+- PFS 側の前提: identity-api に `/api/v1/apps/{appCode}/members` があり、gitstation のクライアントのトークンを受け付けること。
+- 規則: `(issuer, sub)` が結び付いていればその利用者（表示名だけポータルに合わせる。監査 `user.display_name_synced`）。
+  そうでなければ、社員番号（`staffId`）を持つ利用者がいれば**結ばずに飛ばす**（`existing_user_signs_in_first`: その人は
+  自分のサインインで結ばれる）。いなければ社員番号の小文字の名前で新しく作る（管理者にはしない。監査 `user.created` /
+  `user.identity_linked` の `via = directory`）。`enabled = false` の人、同じ社員番号が一覧に 2 人以上いる人
+  （`staff_id_duplicate`）は作らない。
+- 作った身元は `directory_unverified`。最初のサインインはトークンの社員番号が同じときだけ受け入れて確認する（監査
+  `user.identity_verified`、トークンのメールに置き換え）。違えば FG-AUTH-0014 `directory_link_mismatch`（ポータルの
+  ウィジェットは FG-AUTH-0027 `directory_link_mismatch`）。直し方は runbook `oidc-identity-link`。
+- worker は 1 つずつ（勧告ロック。取れなければ `forge.auth.directory_sync_busy`）。1 回は `interval_secs` まで
+  （`reason=deadline`）。
+- **消さない・切らない**: 一覧から消えた人・切られた人の利用者はそのまま（サインインは `access` のロールで拒まれる）。
+  後始末は runbook `user-offboarding`。
+- 1 ページでも読めなければ **何も書かない**。次の試行は 1 分、2 分、… と倍にして `interval_secs` まで待つ。
+- 一覧を読んだあとの書き込みは 1 人ずつの変更なので、途中で失敗（DB の失敗、`deadline`）した回でも、それまでの人は
+  書かれたまま残る。次の回は同じ規則で同じ結果に収束する（もう作った人は結び付き済みとして扱う）ので、手で戻す必要は無い。
+
+### 見分け方（読み取りだけ）
+
+1. `forge doctor` の `auth.directory`: 一覧の人数・飛ばした人数・切られた人数と最後の成功からの秒数。成功が一度も無い
+   （`never_synced`）・間隔の 3 倍より古い（`stale`）は FG-AUTH-0032、最後の成功のあとに失敗が続けば warn（最後のコードと理由）。
+2. ログ `forge.auth.directory_sync_failed`（FG-AUTH-0032、warn。`reason`、`detail`、`status`、`page`、`failures`。
+   トークン・名前・メール・社員番号・subject は出ない）:
+   - `token`: トークンを取れない（`detail` に FG-INT-0024 の理由）。runbook `portal-widgets` の FG-INT-0024 と同じ。
+   - `connect` / `connect_timeout` / `timeout` / `redirect` / `request`: 届かない。
+   - `status`（`status`）: 401 / 403 = identity-api が gitstation のトークンを受け付けない、404 = エンドポイントがまだ無いか
+     `app_code` が違う、5xx = PFS 側の障害。
+   - `invalid_body`（`detail` = envelope / item / field（`field`・`index`）/ duplicate / too_many / page_mismatch）: 契約に合わない。
+   - 回復: `forge.auth.directory_sync_recovered`。書いた回: `forge.auth.directory_synced`（件数）。
+3. 飛ばした人: warn の FG-AUTH-0014 `forge.auth.directory_skipped`（`reasons` = `理由:件数`、件数が変わったときだけ）。
+   理由の意味は FG-AUTH-0014 と同じ（`employee_number_missing` = ポータルに社員番号が無い、`username_unavailable` =
+   社員番号の名前が別の利用者に使われている、`privileged_account` = 管理者、`email_missing` / `email_taken` ほか。
+   `account_disabled` = 社員番号の利用者が無効）。個人はログに出ないので、直すときは runbook `oidc-identity-link` で
+   PFS の一覧と GitStation の利用者を突き合わせる。
+4. DB（読み取りだけ）:
+   `SELECT last_attempt_at, last_success_at, failures, last_error_code, last_reason, members, created_users, linked_users, renamed_users, skipped, not_enabled FROM forge.directory_sync_state;`
+   `SELECT created_at, details FROM forge.audit_log WHERE action = 'user.identity_linked' AND details->>'via' = 'directory' ORDER BY id DESC LIMIT 20;`
+
+### 直し方
+
+- `status` 401 / 403: PFS の運用者に identity-api が gitstation のクライアントを受け付ける設定を頼む。`auth.oidc.client_id`
+  が realm `iotpf` の `gitstation` であることも確かめる。
+- `status` 404: PFS の identity-api の MR が入っているか、`auth.directory.app_code` がポータルのアプリのコードか確かめる。
+- 届かない: `auth.directory.members_url`、`ca_file`、ネットワーク、PFS 側の稼働。
+- 飛ばした人: ポータルで社員番号を登録してもらう（`employee_number_missing`）、または runbook `oidc-identity-link` の
+  手順で結ぶ（承認された手順として `forge admin user link-identity`）。
+- 止めたいとき（承認された手順として）: `auth.directory.enabled = false` にして worker を再起動する。作った利用者は残る。
+
+### 見え方
+
+- メンバーの追加の検索: ポータルで許可された人は、最長 `interval_secs`（既定 10 分）で候補に出る（ユーザー名は社員番号の
+  小文字、表示名はポータルの名前）。最初のサインインで同じ利用者が使われる。
 
 ## 組織による所属（結び付け）
 

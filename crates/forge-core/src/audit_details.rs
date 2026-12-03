@@ -544,6 +544,16 @@ pub enum AuditDetails {
         from: crate::AdminSource,
         to: crate::AdminSource,
     },
+    /// `user.display_name_synced` (ADR-0021 amendment 2026-12-02): the
+    /// worker's `directory_sync` set a linked person's display name to the
+    /// portal's (`{"source":"directory"}`; never the name itself).
+    UserDisplayNameSynced,
+    /// `user.identity_verified` (ADR-0021 amendment 2026-12-02): the
+    /// person's first sign-in confirmed an identity the directory sync had
+    /// linked (the verified token's employee number is the user's);
+    /// `email_updated`: the account's e-mail was set to the token's.
+    /// `{"issuer","email_updated"}`; never the subject or the e-mail.
+    UserIdentityVerified { issuer: String, email_updated: bool },
 }
 
 /// How an identity came to be linked (`user.identity_linked`'s `via`).
@@ -555,6 +565,10 @@ pub enum IdentityLinkVia {
     FirstLogin,
     /// `forge admin user link-identity` (§4 2a).
     Operator,
+    /// The worker's `directory_sync` before the first sign-in (ADR-0021
+    /// amendment 2026-12-02): by the employee number, or with the user it
+    /// created.
+    Directory,
 }
 
 impl IdentityLinkVia {
@@ -563,6 +577,7 @@ impl IdentityLinkVia {
             Self::EmployeeNumber => "employee_number",
             Self::FirstLogin => "first_login",
             Self::Operator => "operator",
+            Self::Directory => "directory",
         }
     }
 }
@@ -665,6 +680,8 @@ impl AuditDetails {
             Self::UserCreatedOnLogin { .. } => "user.created",
             Self::UserIdentityLinked { .. } => "user.identity_linked",
             Self::UserAdminChanged { .. } => "user.admin_changed",
+            Self::UserDisplayNameSynced => "user.display_name_synced",
+            Self::UserIdentityVerified { .. } => "user.identity_verified",
             Self::UserAdminSourceChanged { .. } => "user.admin_source_changed",
             Self::MergeRequest(change) => change.action(),
             Self::MergeRequestVersion(change) => change.action(),
@@ -789,7 +806,9 @@ impl AuditDetails {
             | Self::UserCreatedOnLogin { .. }
             | Self::UserIdentityLinked { .. }
             | Self::UserAdminChanged { .. }
-            | Self::UserAdminSourceChanged { .. } => None,
+            | Self::UserAdminSourceChanged { .. }
+            | Self::UserDisplayNameSynced
+            | Self::UserIdentityVerified { .. } => None,
         }
     }
 
@@ -803,6 +822,8 @@ impl AuditDetails {
     /// SessionsPurged `{"user_id","purged_sessions"}`,
     /// AdminBootstrapped `{"created","namespace_id"}`,
     /// UserAdminChanged `{"from","to","source"}`, UserAdminSourceChanged `{"from","to"}`,
+    /// UserDisplayNameSynced `{"source":"directory"}`,
+    /// UserIdentityVerified `{"issuer","email_updated"}`,
     /// GroupCreated `{"namespace_id","parent_namespace_id","owner_id"}`,
     /// ProjectCreated `{"project_id","namespace_id","parent_namespace_id",
     /// "repository_id","visibility","owner_id"}`,
@@ -1224,6 +1245,14 @@ impl AuditDetails {
                 "from": from.as_str(),
                 "to": to.as_str(),
             }),
+            Self::UserDisplayNameSynced => serde_json::json!({ "source": "directory" }),
+            Self::UserIdentityVerified {
+                issuer,
+                email_updated,
+            } => serde_json::json!({
+                "issuer": issuer,
+                "email_updated": email_updated,
+            }),
             Self::MergeRequest(change) => change.to_value(),
             Self::MergeRequestVersion(change) => change.to_value(),
             Self::ApprovalRule(change) => change.to_value(),
@@ -1358,6 +1387,8 @@ impl AuditDetails {
             | Self::UserIdentityLinked { .. }
             | Self::UserAdminChanged { .. }
             | Self::UserAdminSourceChanged { .. }
+            | Self::UserDisplayNameSynced
+            | Self::UserIdentityVerified { .. }
             | Self::MergeRequest(_)
             | Self::MergeRequestVersion(_)
             | Self::ApprovalRule(_)

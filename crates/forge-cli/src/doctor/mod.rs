@@ -53,6 +53,8 @@ mod ci_runners;
 mod ci_secrets;
 // M4 C11: deployment targets, pins and the deploy key.
 mod deploy;
+// ADR-0021 amendment 2026-12-02: the portal's members, pre-provisioned.
+mod directory;
 // Plan 15 MR 3: groups stored wider than their parent (info).
 mod groups;
 // M3 I1c: the integrations' event feed.
@@ -371,6 +373,7 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
     let org_claims = oidc::org_claims_check(db, cfg).await;
     let admin_role = oidc::admin_role_check(db, cfg).await;
     let org_master = org::master_check(db, cfg).await;
+    let auth_directory = directory::directory_check(db, cfg).await;
     let agent_keys = agent::signing_keys_check(db, cfg).await;
     let agent_revoked = agent::revoked_in_use_check(db, cfg, root).await;
     let llm_queue = llm::queue_check(db, &cfg.llm).await;
@@ -426,6 +429,7 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
         org_claims,
         admin_role,
         org_master,
+        auth_directory,
         agent_keys,
         agent_revoked,
         llm_queue,
