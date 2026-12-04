@@ -19,7 +19,12 @@ const OID: &str = "cccccccccccccccccccccccccccccccccccccccc";
 fn mcp(srv: &Mock, messages: &[Value]) -> (Out, Vec<Value>) {
     let sb = Sandbox::new();
     let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
-    let o = sb.run_env(&srv.url, &["mcp"], &input, &[("GSTN_TOKEN", TOKEN)]);
+    let o = sb.run_env(
+        &srv.url,
+        &["mcp"],
+        &input,
+        &[("GSTN_TOKEN", TOKEN), ("GSTN_MCP_ALLOW_PERSONAL", "1")],
+    );
     assert_eq!(o.code, 0, "{}", o.stderr);
     let out = o
         .stdout
@@ -744,7 +749,7 @@ fn new_tools_fail_with_the_error_shape_only() {
         "http://127.0.0.1:1",
         &["mcp"],
         &input,
-        &[("GSTN_TOKEN", TOKEN)],
+        &[("GSTN_TOKEN", TOKEN), ("GSTN_MCP_ALLOW_PERSONAL", "1")],
     );
     assert_eq!(o.code, 0, "{}", o.stderr);
     let out: Vec<Value> = o

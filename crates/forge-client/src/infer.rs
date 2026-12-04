@@ -50,10 +50,51 @@ fn not_inferred(reason: &str, dir: &Path) -> ClientError {
     )
 }
 
-/// `git remote get-url origin` in `dir` (argument vector, 10 s).
-pub fn origin_url(dir: &Path) -> Result<String> {
-    let mut child = Command::new("git")
-        .args(["remote", "get-url", "origin"])
+/// Variables that would point git at another repository or config than
+/// the folder's own (review P5): never inherited by the lookup.
+const GIT_ENV_SCRUBBED: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
+/// The user's home folder, above which (and at which) no repository is
+/// looked for.
+pub fn home_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env(var).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// `git remote get-url origin` in `dir` (argument vector, 10 s), with the
+/// git environment of the caller removed, no fsmonitor, and `home` as the
+/// ceiling: a stray `.git` in the home folder or above is never used.
+pub fn origin_url(dir: &Path, home: Option<&Path>) -> Result<String> {
+    let mut cmd = Command::new("git");
+    for var in GIT_ENV_SCRUBBED {
+        cmd.env_remove(var);
+    }
+    // `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` pairs, whatever n.
+    for (k, _) in std::env::vars_os() {
+        if k.to_str()
+            .is_some_and(|k| k.starts_with("GIT_CONFIG_KEY_") || k.starts_with("GIT_CONFIG_VALUE_"))
+        {
+            cmd.env_remove(k);
+        }
+    }
+    if let Some(h) = home {
+        cmd.env("GIT_CEILING_DIRECTORIES", h);
+    }
+    let mut child = cmd
+        .args(["-c", "core.fsmonitor=false", "remote", "get-url", "origin"])
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -107,9 +148,20 @@ fn other(reason: &str, remote_host: Option<&str>) -> ClientError {
     ClientError::local(ErrorCode::CliRemoteOtherServer, d)
 }
 
+/// An SSH remote: another host is `other_host`, the server's own
+/// `ssh_remote` (no SSH port is known to compare).
+fn ssh_refused(host: &str, server_host: &str) -> ClientError {
+    if host == server_host {
+        other("ssh_remote", Some(host))
+    } else {
+        other("other_host", Some(host))
+    }
+}
+
 /// The project path of `remote` when it is a clone URL of `server`.
-/// HTTP(S) URLs must match host and port; SSH URLs (`ssh://…`,
-/// `user@host:path`) the host name only (SSH has its own port).
+/// HTTP(S) URLs must match host and port. SSH URLs (`ssh://…`,
+/// `user@host:path`) are refused (`ssh_remote`): gstn knows no SSH port of
+/// the server, and a host name alone could be another service on it.
 pub fn project_path(server: &Url, remote: &str) -> Result<String> {
     let server_host = server.host_str().unwrap_or_default().to_ascii_lowercase();
     let path = if remote.contains("://") {
@@ -123,11 +175,7 @@ pub fn project_path(server: &Url, remote: &str) -> Result<String> {
                     return Err(other("other_host", Some(&host)));
                 }
             }
-            "ssh" | "git+ssh" => {
-                if host != server_host {
-                    return Err(other("other_host", Some(&host)));
-                }
-            }
+            "ssh" | "git+ssh" => return Err(ssh_refused(&host, &server_host)),
             _ => return Err(other("unrecognized_url", None)),
         }
         // Percent-encoded segments are decoded: the server matches the path.
@@ -137,7 +185,7 @@ pub fn project_path(server: &Url, remote: &str) -> Result<String> {
             .into_owned()
     } else {
         // scp-like `user@host:path`; a drive letter (`C:\…`) is a local path.
-        let Some((left, path)) = remote.split_once(':') else {
+        let Some((left, _path)) = remote.split_once(':') else {
             return Err(other("unrecognized_url", None));
         };
         let host = left
@@ -148,10 +196,7 @@ pub fn project_path(server: &Url, remote: &str) -> Result<String> {
         if host.len() < 2 || left.contains('/') || left.contains('\\') {
             return Err(other("unrecognized_url", None));
         }
-        if host != server_host {
-            return Err(other("other_host", Some(&host)));
-        }
-        path.to_string()
+        return Err(ssh_refused(&host, &server_host));
     };
     let trimmed = path.trim_matches('/');
     let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
@@ -217,7 +262,7 @@ pub fn infer(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Inferred> {
     let dir = repo_dir(env)?;
-    let url = origin_url(&dir)?;
+    let url = origin_url(&dir, home_dir(env).as_deref())?;
     let path = project_path(&cfg.host, &url)?;
     resolve(api, &path)
 }
@@ -241,11 +286,6 @@ mod tests {
                 "team/sub/app",
             ),
             ("https://GIT.example.internal/team/app", "team/app"),
-            (
-                "ssh://git@git.example.internal:2222/team/app.git",
-                "team/app",
-            ),
-            ("git@git.example.internal:team/app.git", "team/app"),
         ] {
             assert_eq!(project_path(&s, remote).expect(remote), want, "{remote}");
         }
@@ -262,7 +302,10 @@ mod tests {
             ("/srv/git/app.git", "unrecognized_url"),
             ("file:///srv/git/app.git", "unrecognized_url"),
             ("http://127.0.0.1:3306/", "path_invalid"),
-            ("git@127.0.0.1:team//app.git", "path_invalid"),
+            ("git@127.0.0.1:team/app.git", "ssh_remote"),
+            ("ssh://git@127.0.0.1:3306/team/app.git", "ssh_remote"),
+            ("ssh://git@127.0.0.1/team/app.git", "ssh_remote"),
+            ("http://127.0.0.1:3306/team//app.git", "path_invalid"),
         ] {
             let e = project_path(&s, remote).expect_err(remote);
             assert_eq!(e.code_id(), "FG-CLI-0013", "{remote}");

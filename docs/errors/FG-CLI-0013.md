@@ -16,7 +16,7 @@
 
 ## 原因 (cause)
 
-The project was to be read from `git remote get-url origin` (plan 24 P5), but the URL is not a clone URL of the configured server: `reason=other_host` (with `remote_host`: another host than gstn's `host`; for an `ssh://` or `git@host:` URL only the host name is compared, for an HTTP URL host and port), `reason=unrecognized_url` (not `http(s)://…`, `ssh://…` or `user@host:path`: a local path, for example), or `reason=path_invalid` (no project path after the host). The remote is never sent to the server.
+The project was to be read from `git remote get-url origin` (plan 24 P5), but the URL is not a clone URL of the configured server: `reason=other_host` (with `remote_host`: another host than gstn's `host`; host and port of an HTTP URL are compared), `reason=ssh_remote` (an `ssh://` or `git@host:path` origin: gstn knows no SSH port of the server, so an SSH remote is never taken for one of its projects — pass `--project`), `reason=unrecognized_url` (not `http(s)://…`, `ssh://…` or `user@host:path`: a local path, for example), or `reason=path_invalid` (no project path after the host). The remote is never sent to the server.
 
 ## 調べ方 (diagnosis)
 

@@ -2150,7 +2150,7 @@ severity = "info"
 user_message_ja = "このリポジトリの origin は、設定した GitStation のサーバーを指していません。--project でプロジェクトの番号を指定してください。"
 user_message_en = "This repository's origin does not point at the configured GitStation server. Give the project id with --project."
 user_message_id = "Origin repositori ini tidak mengarah ke server GitStation yang dikonfigurasi. Berikan id proyek dengan --project."
-cause = "The project was to be read from `git remote get-url origin` (plan 24 P5), but the URL is not a clone URL of the configured server: `reason=other_host` (with `remote_host`: another host than gstn's `host`; for an `ssh://` or `git@host:` URL only the host name is compared, for an HTTP URL host and port), `reason=unrecognized_url` (not `http(s)://…`, `ssh://…` or `user@host:path`: a local path, for example), or `reason=path_invalid` (no project path after the host). The remote is never sent to the server."
+cause = "The project was to be read from `git remote get-url origin` (plan 24 P5), but the URL is not a clone URL of the configured server: `reason=other_host` (with `remote_host`: another host than gstn's `host`; host and port of an HTTP URL are compared), `reason=ssh_remote` (an `ssh://` or `git@host:path` origin: gstn knows no SSH port of the server, so an SSH remote is never taken for one of its projects — pass `--project`), `reason=unrecognized_url` (not `http(s)://…`, `ssh://…` or `user@host:path`: a local path, for example), or `reason=path_invalid` (no project path after the host). The remote is never sent to the server."
 diagnosis = "The detail line carries `reason` and the remote's host (never the whole URL: it can hold a user name or a token). Compare `git remote get-url origin` with `gstn auth status` (the host)."
 fix = "Pass `--project <id>`, or run gstn with `--host` of the server that holds this repository. Exit code 2."
 test = "an_origin_on_another_server_is_not_guessed"
@@ -2180,6 +2180,19 @@ cause = "`gstn setup` (plan 24 P5) registers `gstn mcp` with Claude Code once at
 diagnosis = "The warning carries `reason` and `exit`. Run `claude mcp list` to see what Claude Code has; `claude mcp get gitstation` shows the entry."
 fix = "Run the printed `claude mcp add --scope user gitstation -- <gstn> mcp` yourself, or `gstn setup` again after fixing Claude Code."
 test = "a_failed_mcp_registration_is_a_warning"
+
+[[error]]
+code = "FG-CLI-0016"
+name = "CliAgentTokenRequired"
+http_status = 401
+severity = "info"
+user_message_ja = "gstn mcp には Claude Code 用のトークンが要ります。gstn setup を実行してください。"
+user_message_en = "gstn mcp needs a Claude Code token. Run gstn setup."
+user_message_id = "gstn mcp memerlukan token Claude Code. Jalankan gstn setup."
+cause = "`gstn mcp` (plan 24 P5) acts for an AI agent, and the server applies an agent's stop rules (ADR-0017: no approve, merge, resolve or deploy) only to a token issued with `is_agent`. So it uses, in this order, the Claude Code token `gstn setup` stored (`<host>#agent`), then the environment variable `GSTN_AGENT_TOKEN` (the one connection-setup writes), and never a person's token unless `GSTN_MCP_ALLOW_PERSONAL=1` is set. `reason=no_agent_token`: neither is there (`GSTN_TOKEN` alone does not count); the server does not start. `reason=not_agent`: the server says the `GSTN_AGENT_TOKEN` token is not an agent's (`GET /api/v1/user` answered `is_agent` false); every tool call is refused with this code and nothing else is sent."
+diagnosis = "The detail line carries `reason` and `host` (or `source`). `gstn auth status` shows the host; with the token in question, `GSTN_TOKEN=<it> gstn auth status --json` shows `is_agent`."
+fix = "Run `gstn setup` on this PC (it stores the Claude Code token and registers `gstn mcp`), or put a token issued with `is_agent` in `GSTN_AGENT_TOKEN`. To let `gstn mcp` act as yourself on purpose (the server then treats the agent as you), set `GSTN_MCP_ALLOW_PERSONAL=1`. Exit code 3."
+test = "mcp_without_an_agent_token_is_refused"
 
 # ── M3 R1a: merge requests (area REVIEW, ADR-0024; numbers in registration order, plan 11 §11.4) ──
 [[error]]

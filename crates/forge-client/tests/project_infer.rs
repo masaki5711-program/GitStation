@@ -142,6 +142,60 @@ fn an_origin_on_another_server_is_not_guessed() {
     assert!(srv.seen().is_empty(), "the remote is never sent");
 }
 
+/// Review P5: gstn knows no SSH port of the server, so an SSH origin (on
+/// whatever port) is never taken for one of its projects.
+#[test]
+fn an_ssh_origin_needs_an_explicit_project() {
+    let srv = server();
+    for origin in [
+        "ssh://git@127.0.0.1/team/app.git",
+        "ssh://git@127.0.0.1:2222/team/app.git",
+        "git@127.0.0.1:team/app.git",
+    ] {
+        let r = repo(origin);
+        let o = run_in(&srv, r.path(), &["merge-settings", "show", "--json"]);
+        assert_eq!(o.code, 2, "{origin}: {}", o.all());
+        let e = o.err_json();
+        assert_eq!(e["error_code"], "FG-CLI-0013", "{origin}");
+        assert!(
+            e["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("ssh_remote"),
+            "{e}"
+        );
+    }
+    assert!(srv.seen().is_empty(), "the remote is never sent");
+}
+
+/// Review P5: a repository in the home folder (or above it) is never taken
+/// for the one of a plain folder inside it.
+#[test]
+fn a_repository_in_the_home_folder_is_not_picked_up() {
+    let srv = server();
+    let home = repo(&format!("{}/team/app.git", srv.url));
+    let work = home.path().join("work");
+    std::fs::create_dir(&work).expect("mkdir");
+    let (h, w) = (
+        home.path().to_string_lossy().to_string(),
+        work.to_string_lossy().to_string(),
+    );
+    let o = Sandbox::new().run_env(
+        &srv.url,
+        &["merge-settings", "show", "--json"],
+        "",
+        &[
+            ("GSTN_TOKEN", TOKEN),
+            ("GSTN_REPO_DIR", w.as_str()),
+            ("HOME", h.as_str()),
+            ("USERPROFILE", h.as_str()),
+        ],
+    );
+    assert_eq!(o.code, 2, "{}", o.all());
+    assert_eq!(o.err_json()["error_code"], "FG-CLI-0012");
+    assert!(srv.seen().is_empty());
+}
+
 #[test]
 fn an_origin_that_is_no_project_is_not_guessed() {
     let srv = server();
@@ -168,7 +222,11 @@ fn mcp(srv: &Mock, dir: &Path, messages: &[Value]) -> Vec<Value> {
         &srv.url,
         &["mcp"],
         &input,
-        &[("GSTN_TOKEN", TOKEN), ("GSTN_REPO_DIR", d.as_str())],
+        &[
+            ("GSTN_TOKEN", TOKEN),
+            ("GSTN_MCP_ALLOW_PERSONAL", "1"),
+            ("GSTN_REPO_DIR", d.as_str()),
+        ],
     );
     assert_eq!(o.code, 0, "{}", o.stderr);
     o.stdout
@@ -213,6 +271,17 @@ fn an_mcp_tool_without_project_id_uses_the_origin_once() {
     for id in [2, 3, 4] {
         let m = out.iter().find(|m| m["id"] == json!(id)).expect("answer");
         assert_eq!(m["result"]["isError"], false, "{m}");
+        // Review P5: a result that used the origin says which project.
+        let inferred = &m["result"]["structuredContent"]["inferred_project"];
+        if id == 4 {
+            assert!(inferred.is_null(), "{m}");
+        } else {
+            assert_eq!(*inferred, json!({"path": "team/app", "id": 42}), "{m}");
+            let text = m["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(text.contains("inferred_project"), "{text}");
+        }
     }
     assert_eq!(
         targets(&srv),

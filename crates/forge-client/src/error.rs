@@ -65,7 +65,10 @@ impl ClientError {
                 | ErrorCode::CliRemoteNotAProject
         ) {
             Exit::Usage
-        } else if code == ErrorCode::CliNotLoggedIn {
+        } else if matches!(
+            code,
+            ErrorCode::CliNotLoggedIn | ErrorCode::CliAgentTokenRequired
+        ) {
             Exit::Auth
         } else if matches!(
             code,

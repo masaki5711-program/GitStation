@@ -83,12 +83,7 @@ fn with_inferred_project(
     exe: &str,
     io: &mut Io<'_>,
 ) -> Result<()> {
-    let with = |id: &str| {
-        let mut a = args.to_vec();
-        a.push("--project".to_string());
-        a.push(id.to_string());
-        a
-    };
+    let with = |id: &str| with_project(args, id);
     // The global options (host, --json) of the command, with a stand-in id.
     let probe = Cli::try_parse_from(with("1")).map_err(|e| {
         ClientError::local(
@@ -117,6 +112,19 @@ fn with_inferred_project(
         )
     })?;
     dispatch(&cli, env, exe, io)
+}
+
+/// `args` with `--project <id>`, before a bare `--` (after it, the option
+/// would be taken for a positional value).
+fn with_project(args: &[String], id: &str) -> Vec<String> {
+    let mut a = args.to_vec();
+    let at = a
+        .iter()
+        .skip(1)
+        .position(|s| s == "--")
+        .map_or(a.len(), |i| i + 1);
+    a.splice(at..at, ["--project".to_string(), id.to_string()]);
+    a
 }
 
 fn first_line(s: &str) -> String {
@@ -334,28 +342,71 @@ pub(crate) fn token_store(cfg: &Config, env: EnvFn<'_>) -> Result<TokenStore> {
     TokenStore::open(&cfg.dir, &env("GSTN_CREDENTIAL_STORE").unwrap_or_default())
 }
 
-/// The token `gstn mcp` works with (plan 24 P5): `GSTN_TOKEN` when set,
-/// else the Claude Code token `gstn setup` stored (`<host>#agent`, renewed
-/// when due; `true`: renew it again on later use), else — with a warning —
-/// the gstn token, as before `gstn setup` existed.
-pub(crate) fn agent_token(cfg: &Config, env: EnvFn<'_>, io: &mut Io<'_>) -> Result<(Token, bool)> {
-    if env("GSTN_TOKEN").is_some_and(|t| !t.trim().is_empty()) {
-        return require_token(cfg, env, io).map(|(t, _)| (t, false));
-    }
+/// Who `gstn mcp` acts as (plan 24 P5, review: ADR-0017's stop rules hang
+/// on an `is_agent` token, so never a person's by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentToken {
+    /// The Claude Code token `gstn setup` stored (`<host>#agent`): an
+    /// agent's by construction, renewed on use.
+    Stored,
+    /// `GSTN_AGENT_TOKEN` (the variable connection-setup writes): checked
+    /// with the server (`is_agent`) before the first tool call.
+    Environment,
+    /// A person's token, only with `GSTN_MCP_ALLOW_PERSONAL=1`.
+    Personal,
+}
+
+/// The token `gstn mcp` works with, in this order: the stored Claude Code
+/// token, else `GSTN_AGENT_TOKEN`, else — only with the explicit opt-in
+/// `GSTN_MCP_ALLOW_PERSONAL=1` — the gstn token (`GSTN_TOKEN` or the stored
+/// one); otherwise FG-CLI-0016. `GSTN_TOKEN` alone is never used.
+pub(crate) fn agent_token(
+    cfg: &Config,
+    env: EnvFn<'_>,
+    io: &mut Io<'_>,
+) -> Result<(Token, AgentToken)> {
     let store = token_store(cfg, env)?;
-    if let Some(l) = store.load(&Slot::Agent.key(&cfg.host_key()), None)? {
+    let key = Slot::Agent.key(&cfg.host_key());
+    if let Some(l) = store.load(&key, None)? {
         warn(io, &l.warnings)?;
         let token = renew_on_use(cfg, &store, &l, Slot::Agent, io)?;
-        return Ok((token, true));
+        return Ok((token, AgentToken::Stored));
     }
-    warn(
-        io,
-        &[format!(
-            "no Claude Code token is stored for {} (run gstn setup): using the gstn token",
-            cfg.host_key()
-        )],
-    )?;
-    require_token(cfg, env, io).map(|(t, _)| (t, false))
+    if let Some(t) = env("GSTN_AGENT_TOKEN").filter(|t| !t.trim().is_empty()) {
+        if let Some(l) = store.load(&key, Some(t.trim()))? {
+            warn(io, &l.warnings)?;
+            return Ok((l.token, AgentToken::Environment));
+        }
+    }
+    if env("GSTN_MCP_ALLOW_PERSONAL").as_deref() == Some("1") {
+        warn(
+            io,
+            &[format!(
+                "GSTN_MCP_ALLOW_PERSONAL=1: gstn mcp acts with a person's token for {} (the server treats the agent as that person; run gstn setup for a Claude Code token)",
+                cfg.host_key()
+            )],
+        )?;
+        return require_token(cfg, env, io).map(|(t, _)| (t, AgentToken::Personal));
+    }
+    Err(ClientError::local(
+        ErrorCode::CliAgentTokenRequired,
+        format!("reason=no_agent_token host={}", cfg.host_key()),
+    ))
+}
+
+/// Review P5: a `GSTN_AGENT_TOKEN` that the server does not know for an
+/// agent's (`GET /api/v1/user` → `is_agent`) is refused (FG-CLI-0016).
+pub(crate) fn require_agent(api: &crate::http::ApiClient) -> Result<()> {
+    let me = api.request(Method::Get, "/api/v1/user", &[], None)?;
+    if me.body.get("is_agent").and_then(Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err(ClientError::local(
+            ErrorCode::CliAgentTokenRequired,
+            "reason=not_agent source=GSTN_AGENT_TOKEN",
+        )
+        .with_request_id(me.request_id))
+    }
 }
 
 pub(crate) fn require_token(
@@ -455,7 +506,7 @@ fn setup_cmd(cli: &Cli, a: &SetupArgs, env: EnvFn<'_>, exe: &str, io: &mut Io<'_
         setup::McpRegistration::ClaudeNotFound => {
             writeln!(
                 io.stderr,
-                "note: Claude Code (claude) was not found. Once it is installed, run: {}",
+                "note: Claude Code (claude) was not found (on Windows the npm build is claude.cmd, which gstn never runs through a shell: set GSTN_CLAUDE_BIN to the path of claude.exe, or run the command yourself). Once it is installed, run: {}",
                 setup::mcp_add_command(exe)
             )
             .map_err(|e| {
@@ -885,4 +936,30 @@ fn api(cli: &Cli, a: &crate::cli::ApiArgs, env: EnvFn<'_>, io: &mut Io<'_>) -> R
     }
     .map_err(|_| ClientError::local(ErrorCode::CliResponseInvalid, "reason=serialize"))?;
     write_out(io, &format!("{text}\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn the_inferred_project_goes_before_a_bare_double_dash() {
+        assert_eq!(
+            with_project(&argv(&["gstn", "merge-settings", "show"]), "42"),
+            argv(&["gstn", "merge-settings", "show", "--project", "42"])
+        );
+        assert_eq!(
+            with_project(&argv(&["gstn", "api", "x", "--", "--y"]), "42"),
+            argv(&["gstn", "api", "x", "--project", "42", "--", "--y"])
+        );
+        assert_eq!(
+            with_project(&argv(&["--", "a"]), "1"),
+            argv(&["--", "a", "--project", "1"]),
+            "argv[0] is the program"
+        );
+    }
 }

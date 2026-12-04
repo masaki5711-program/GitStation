@@ -796,6 +796,40 @@ fn mcp_uses_the_claude_code_token_and_renews_it() {
     );
 }
 
+/// Review P5 (HIGH): the stored Claude Code token wins over any token in
+/// the environment, and is not asked about (setup made it an agent's).
+#[test]
+fn mcp_prefers_the_stored_claude_code_token_over_the_environment() {
+    let s = server(renewed);
+    let sb = Sandbox::new();
+    assert_eq!(run_setup(&sb, &s).code, 0);
+    let whoami = || {
+        s.mock
+            .seen()
+            .iter()
+            .filter(|r| r.target == "/api/v1/user")
+            .count()
+    };
+    let asked = whoami();
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_trace_matrix","arguments":{"project_id":7}}}"#,
+        "\n"
+    );
+    let out = sb.run_env(
+        &s.mock.url,
+        &["mcp"],
+        input,
+        &[
+            ("GSTN_TOKEN", PERSONAL),
+            ("GSTN_AGENT_TOKEN", RENEWED),
+            ("GSTN_MCP_ALLOW_PERSONAL", "1"),
+        ],
+    );
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(trace_auth(&s), [format!("Bearer {AGENT}")]);
+    assert_eq!(whoami(), asked, "not asked about");
+}
+
 #[test]
 fn setup_without_claude_code_prints_the_registration_command() {
     let s = server(renewed);

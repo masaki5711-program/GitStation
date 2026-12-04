@@ -129,13 +129,23 @@ git clone https://git.example.internal/team/app.git     # 素の git が自動�
   ミラー・連携の結びつけは人だけ**（manifest の `[[excluded]]` に理由つき）。トークンは `is_agent` で発行したものを使う。
 - **計画 24 P5**: `gstn setup` が最後に `claude mcp remove --scope user gitstation` → `claude mcp add --scope user gitstation --
   <gstn> mcp` を実行します（何度実行しても 1 つだけ。`claude` が無ければ実行するコマンドを表示、失敗は警告 FG-CLI-0015）。
-  `gstn mcp` は `GSTN_TOKEN` が無ければ `gstn setup` が保存した Claude Code 用トークン（`<host>#agent`）を使い、
-  期限が近づくと使うときに更新します（P4 と同じロック）。
+  `claude` は引数の配列で直接起動します（シェルを通さない）。Windows で npm 版の `claude.cmd` しか無いときは
+  `GSTN_CLAUDE_BIN` に `claude.exe` のパスを入れるか、表示されたコマンドを手で実行します。
+  `gstn mcp` が使うトークンは順に、`gstn setup` が保存した Claude Code 用トークン（`<host>#agent`、期限が近づくと
+  使うときに更新、P4 と同じロック）→ 環境変数 `GSTN_AGENT_TOKEN`（connection-setup が書く名前。最初の道具の呼び出しの前に
+  `GET /api/v1/user` で `is_agent` を確かめ、違えば全部の呼び出しを FG-CLI-0016 で断る）。どちらも無ければ起動せずに
+  FG-CLI-0016（`gstn setup` を実行）。**人のトークン（`GSTN_TOKEN` や `auth login` のもの）は使いません**
+  （ADR-0017 のエージェントの止めどころはトークンで決まるため）。わざと自分として動かすときだけ `GSTN_MCP_ALLOW_PERSONAL=1`。
 - **プロジェクトの推定**: `--project` が要るコマンドで省いたとき、MCP の道具で `project_id` を省いたときは、今のフォルダー
   （`GSTN_REPO_DIR` で変えられる）の `git remote get-url origin` が設定したサーバーのクローン URL なら、そのパスのプロジェクトを
   `GET /api/v1/namespaces/resolve` で引いて使います（stderr に `gstn: project <path> (id N) from git remote origin`）。
   明示した `--project` / `project_id` が常に優先。決められなければ推測せずにエラー: リポジトリや origin が無い
   FG-CLI-0012、origin が別のサーバー FG-CLI-0013、そのパスにプロジェクトが無い FG-CLI-0014。
+  推定に使うのは HTTP(S) の origin だけ（ホストとポートが一致するもの）。**SSH の origin（`ssh://…`、`git@host:…`）は
+  推定しません**（gstn はサーバーの SSH ポートを知らないので、同じホストの別のサービスと区別できない。FG-CLI-0013
+  `reason=ssh_remote`。`--project` を指定）。git は呼び出し元の `GIT_DIR` などの環境を外し、`core.fsmonitor=false`、
+  ホームフォルダーを `GIT_CEILING_DIRECTORIES` にして実行します（ホームやその上の `.git` は拾わない）。
+  MCP で推定した呼び出しの結果には `structuredContent.inferred_project`（`path` と `id`）が付きます。
 
 ### ホスティングのコマンド
 
@@ -276,7 +286,7 @@ gstn doc migration clear --project <id> --yes                    # 今すぐ終�
 
 ## Error codes
 
-`FG-CLI-0001`…`0015` (usage, not logged in, server unreachable, response invalid, config invalid,
+`FG-CLI-0001`…`0016` (usage, not logged in, server unreachable, response invalid, config invalid,
 credential store failed, output failed, wait timed out, input failed, setup failed, PC token renewal failed,
-project not inferred, origin on another server, origin not a project, MCP registration failed). `gstn doc`: `FG-DOC-0001`…`0004`
+project not inferred, origin on another server, origin not a project, MCP registration failed, MCP without an agent token). `gstn doc`: `FG-DOC-0001`…`0004`
 (lint problem, bounded, type definition invalid, format would change). Server errors keep their own code and request id.

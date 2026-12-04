@@ -14,7 +14,12 @@ use serde_json::{json, Value};
 fn mcp(srv: &Mock, messages: &[Value]) -> (Out, Vec<Value>) {
     let sb = Sandbox::new();
     let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
-    let o = sb.run_env(&srv.url, &["mcp"], &input, &[("GSTN_TOKEN", TOKEN)]);
+    let o = sb.run_env(
+        &srv.url,
+        &["mcp"],
+        &input,
+        &[("GSTN_TOKEN", TOKEN), ("GSTN_MCP_ALLOW_PERSONAL", "1")],
+    );
     assert_eq!(o.code, 0, "{}", o.stderr);
     let out = o
         .stdout

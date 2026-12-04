@@ -8,7 +8,12 @@ use common::{Mock, Out, Resp, Sandbox, TOKEN};
 use serde_json::{json, Value};
 
 fn gstn(sb: &Sandbox, srv: &Mock, args: &[&str], stdin: &str) -> Out {
-    sb.run_env(&srv.url, args, stdin, &[("GSTN_TOKEN", TOKEN)])
+    sb.run_env(
+        &srv.url,
+        args,
+        stdin,
+        &[("GSTN_TOKEN", TOKEN), ("GSTN_MCP_ALLOW_PERSONAL", "1")],
+    )
 }
 
 const C: &str = "0123456789abcdef0123456789abcdef01234567";

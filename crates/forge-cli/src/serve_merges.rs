@@ -357,6 +357,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::CliRemoteOtherServer
         | ErrorCode::CliRemoteNotAProject
         | ErrorCode::CliMcpRegistrationFailed
+        | ErrorCode::CliAgentTokenRequired
         | ErrorCode::DuplicateOpenMergeRequest
         | ErrorCode::PurgePreconditionFailed
         | ErrorCode::MergeabilityNotChecked
