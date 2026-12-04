@@ -16,7 +16,7 @@
 
 ## 原因 (cause)
 
-Plan 16 §10 B1 (ADR-0032 Amendment 2026-12-04): a part of the community tier (published by its owner alone, unreviewed) may hold only text and references. `forge_agent::check_tier` refused it — at publication, and again by the builder (`compile`) and `verify_lock` for a community part in a selection or lock. `reason`: `community_kind_not_allowed` (kind `hook`, `mcp` or `adapter`; only skill / agent / rule / command / base), `community_capability_not_allowed` (declares `exec`, `network` or `permissions`; `subject` the capability), `community_file_not_allowed` (installs `.claude/hooks/**`, `.claude/settings.json` or `.mcp.json`; `subject` the path), `community_scan_flagged` (the static scan found something — any finding, even one a declaration would cover; `subject` the scan's reason and path). Nothing was published or built.
+Plan 16 §10 B1 (ADR-0032 Amendment 2026-12-04): a part of the community tier (published by its owner alone, unreviewed) may hold only text and references. `forge_agent::check_tier` refused it — at publication, and again by the builder (`compile`) and `verify_lock` for a community part in a selection or lock. `reason`: `community_kind_not_allowed` (kind `hook`, `mcp` or `adapter`; only skill / agent / rule / command / base), `community_capability_not_allowed` (declares any capability — `exec`, `network`, `permissions` or `fs-write`; `subject` the capability), `community_file_not_allowed` (a file that is not Markdown — a script, JSON, `.claude/settings.json`, `.mcp.json` — or one under `.claude/hooks/`; `subject` the path), `community_markdown_runs_code` (a Markdown file whose front matter has an executable key — `hooks`, `command`, `mcpServers`, `statusLine`, `apiKeyHelper`, `env`, `args` — or a `` !` `` line, or that is not UTF-8; `subject` the path), `community_scan_flagged` (the static scan found something — any finding, even one a declaration would cover; `subject` the scan's reason and path). Nothing was published or built.
 
 ## 調べ方 (diagnosis)
 
@@ -24,4 +24,4 @@ The answer and the log event carry `reason`, `subject`, the slug and `request_id
 
 ## 対処 (fix)
 
-Remove the hook, the capability or the flagged code from the part and publish it again as community, or publish it as official through the two-person review (`gstn part publish` without `--community`).
+Keep the part to Markdown that runs nothing (no script beside it, no front matter hooks / commands / MCP servers, no capability) and publish it again as community, or publish it as official through the two-person review (`gstn part publish` without `--community`).

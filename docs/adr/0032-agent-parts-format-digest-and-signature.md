@@ -719,19 +719,26 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
    `adapter`・`parts`・`slots` を書けば `base_fields_outside_base`。ベースは何も置かないので、lock や生成の部品の組には入らない
    （`base_not_installable`）。
 2. **要約**: base 以外の種類の符号化は変えない（公開済みの要約は 1 つも動かない）。base だけ、ファイルの後に `"base\n"` ‖ adapter ‖
-   parts（並べて重複なし）‖ 枠（name の順に name・kind・default（無ければ空）・optional の 1 バイト）を足す。`parts` を並べ替えても
+   parts（並べて重複なし）‖ 枠（name の順に name・kind・default の有無の 1 バイト・default（無ければ空）・optional の 1 バイト）を足す。`parts` を並べ替えても
    同じ要約、範囲を 1 つ変えれば別の要約（`base_manifest_rejects_files`）。
 3. **段（`official` | `community`）は署名する文に入る**: v2 の文は `"forge-agent-part-signature-v2\0"` ‖ `"tier=<段>\0"` ‖ 要約の 32 バイト
    （`forge_agent::sign_part`・`verify_part_signature`。`sign_part` は `clippy.toml` の `disallowed-methods` で公開の段だけに絞る）。
    コミュニティの署名を公式として出しても、その逆も `bad_signature`（`tier_is_covered_by_signature`）。**段の無い v1 の文**（B1 より前の
    すべての署名、`"forge-agent-part-signature-v1\0"` ‖ 要約）は公式としてだけ通る（`v1_statement_verifies_as_official`）ので、公開済みの
-   部品・lock は作り直さなくてよい。lock の部品の欄に `tier` を足す（`community` のときだけ書く。無ければ公式。知らない値は
-   FG-AGENT-0007 `lock_invalid`）。生成（`compile`）・`verify_lock` は部品の段で署名を確かめる。
-4. **コミュニティの段の制限（FG-AGENT-0018 CommunityCapabilityNotAllowed、422、info）**: `forge_agent::check_tier` が、種類 hook・mcp・
-   adapter（`community_kind_not_allowed`）、能力 `exec`・`network`・`permissions`（`community_capability_not_allowed`。`fs-write` は
-   フックでしか起きない）、`.claude/hooks/**`・`.claude/settings.json`・`.mcp.json` のファイル（`community_file_not_allowed`）、静的な検査の
-   **どんな指摘も**（宣言で覆えるものも、`community_scan_flagged`）断る。公開（B4）だけでなく、生成（`compile`）はコミュニティの部品の
-   ファイルを毎回もう一度検査し、`verify_lock` も宣言の制限を確かめる（DB の行の書き換え・後から厳しくした検査への備え）。
+   部品・lock は作り直さなくてよい。lock の部品の欄に `tier` を足す（`community` のときだけ書く。無ければ公式。`"official"` と明示した値や知らない値は、
+   生成が書かない形なので FG-AGENT-0007 `lock_invalid`）。公式の部品の要約と、公式の部品だけの lock のバイト列は B1 の前と同じ
+   （`official_encodings_are_unchanged` の固定値）。生成（`compile`）・`verify_lock` は部品の段で署名を確かめる。
+4. **コミュニティの段の制限（FG-AGENT-0018 CommunityCapabilityNotAllowed、422、info）**: コミュニティの部品は **Markdown だけ**で、
+   何も動かさない。`forge_agent::check_tier` が、種類 hook・mcp・adapter（`community_kind_not_allowed`）、**どの能力の宣言も**（`exec`・
+   `network`・`permissions`・`fs-write`。`community_capability_not_allowed`）、`.md` でないファイル（スクリプト・JSON・`settings.json`・
+   `.mcp.json` など）と `.claude/hooks/**`（`community_file_not_allowed`）、静的な検査の **どんな指摘も**（宣言で覆えるものも、
+   `community_scan_flagged`）断る。`check_tier_content` が、front matter に動かす鍵（`hooks`・`command`・`mcpServers`・`statusLine`・
+   `apiKeyHelper`・`env`・`args`。大小・`-`・`_` を問わず、どの深さでも）か `` !` `` の行を持つ Markdown、UTF-8 でない Markdown を断る
+   （`community_markdown_runs_code`）。初めの版は `fs-write` を「フックでしか起きない」として許していたが、独立レビュー（2026-12-04、
+   CRITICAL）が、skill の front matter の `hooks:` → `command: node <同じ部品の .js>`（`fs-write` を宣言）で、静的な検査が何も言わずに
+   コードが動くことを示した（`community_rejects_front_matter_hook_exploit`）。公開（B4）だけでなく、生成（`compile`）はコミュニティの部品の
+   ファイルを毎回もう一度検査し、`verify_lock` も宣言の制限と、作業ツリーにある Markdown の中身を確かめる（`lock_rechecks_community_content`。
+   DB の行の書き換え・後から厳しくした検査への備え）。
 5. **名前空間つきの slug**: コミュニティの部品の slug は `@<user>/<name>`（どちらも普通の slug の文字: 小文字・数字・`-`、各 64 バイトまで）。
    公式の slug は今までどおり名前空間なし。段と形が合わなければ FG-AGENT-0001（`community_slug_not_namespaced`・
    `namespaced_slug_not_official`）。`requires`・`parts` の `@user/name@^1` は、先頭の `@` の後の最後の `@` で範囲を分ける。`<user>` を
@@ -753,6 +760,7 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
 
 - lock はまだベースを記録しない（どのベースから作ったか）。ベースの欄が要約の作り直しに要るので、マイモデル（`agent_model_versions`、B2・B5）が
   ベースの版と要約を持つ。lock に入れるなら B5 で `schema_version` と一緒に決める。
-- `verify_lock` はコミュニティの部品のファイルを静的に検査し直さない（宣言・種類・ファイルの置き場所だけ）。生成と公開は検査する。
-- `forge-marketplace` の生成は、B2 で `agent_parts.tier` が入るまで全部の行を公式として渡す。公開（`sign_digest`、v1）を `sign_part` に
-  替えるのは B4。
+- `forge-marketplace` の生成は、B2 で `agent_parts.tier` が入るまで全部の行を公式として渡す。公開は今も `sign_digest`（v1、段なし）で
+  署名し、v1 は公式として通る。**コミュニティの行を作る前（B2・B4 の前提、必須）に、公開を `sign_part` に替える**。それまでの守り:
+  コミュニティの slug は必ず名前空間つきで、名前空間つきの slug は公式として `namespaced_slug_not_official` で断られる（生成と
+  `verify_lock`。`v1_signed_community_part_is_never_official`）。

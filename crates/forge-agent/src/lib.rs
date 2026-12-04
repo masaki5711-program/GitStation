@@ -76,7 +76,7 @@ pub use sign::{
     KeyRing, PublicKey, SignatureDomain, SIGNATURE_DOMAIN,
 };
 pub use slug::{is_namespaced_slug, MAX_SLUG};
-pub use tier::{check_tier, sign_part, verify_part_signature, Tier};
+pub use tier::{check_tier, check_tier_content, sign_part, verify_part_signature, Tier, EXEC_KEYS};
 
 use forge_errors::ErrorCode;
 
@@ -182,3 +182,7 @@ mod base_tests;
 #[cfg(test)]
 #[path = "tier_tests.rs"]
 mod tier_tests;
+
+#[cfg(test)]
+#[path = "tier_lock_tests.rs"]
+mod tier_lock_tests;

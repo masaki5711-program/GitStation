@@ -30,8 +30,8 @@ use serde::Deserialize;
 use crate::manifest::manifest_from_parts;
 use crate::scan::markdown_runs_commands;
 use crate::{
-    case_key, check_install_path, check_tier, digest, is_managed_path, sha256, unhex32,
-    verify_part_signature, Digest, KeyRing, Problem, Tier,
+    case_key, check_install_path, check_tier, check_tier_content, digest, is_managed_path, sha256,
+    unhex32, verify_part_signature, Digest, KeyRing, Problem, Tier,
 };
 
 /// Whether a managed file can run code or change what runs: anything but
@@ -158,7 +158,7 @@ pub fn verify_lock(lock: &Lock, ring_: &KeyRing, tree: &BTreeMap<String, Vec<u8>
     for part in &lock.parts {
         report.parts += 1;
         let label = format!("{}@{}", part.slug, part.version);
-        verify_part(part, &label, ring_, &mut report.problems);
+        verify_part(part, &label, ring_, tree, &mut report.problems);
         for f in &part.files {
             writers
                 .entry(case_key(&f.path))
@@ -212,7 +212,13 @@ pub fn verify_lock(lock: &Lock, ring_: &KeyRing, tree: &BTreeMap<String, Vec<u8>
 }
 
 /// The part's own chain: manifest fields → digest → signature.
-fn verify_part(part: &LockPart, label: &str, keys: &KeyRing, problems: &mut Vec<Problem>) {
+fn verify_part(
+    part: &LockPart,
+    label: &str,
+    keys: &KeyRing,
+    tree: &BTreeMap<String, Vec<u8>>,
+    problems: &mut Vec<Problem>,
+) {
     let paths: Vec<String> = part.files.iter().map(|f| f.path.clone()).collect();
     let manifest = match manifest_from_parts(
         &part.slug,
@@ -254,15 +260,15 @@ fn verify_part(part: &LockPart, label: &str, keys: &KeyRing, problems: &mut Vec<
         }
         Some(_) => {}
     }
+    // Only `community` is ever written; an explicit `official` (or any
+    // other value) is not what the builder makes.
     let tier = match part.tier.as_deref() {
         None => Tier::Official,
-        Some(t) => match Tier::parse(t) {
-            Some(tier) => tier,
-            None => {
-                problems.push(mismatch("lock_invalid", label));
-                return;
-            }
-        },
+        Some(t) if Tier::parse(t) == Some(Tier::Community) => Tier::Community,
+        Some(_) => {
+            problems.push(mismatch("lock_invalid", label));
+            return;
+        }
     };
     if let Err(p) = verify_part_signature(keys, &part.key_id, &recomputed, tier, &part.signature) {
         let what = p.subject.unwrap_or_default();
@@ -274,6 +280,14 @@ fn verify_part(part: &LockPart, label: &str, keys: &KeyRing, problems: &mut Vec<
         return;
     }
     problems.append(&mut check_tier(&manifest, tier, &[]));
+    // A community part's Markdown is checked again on what the working
+    // tree holds (a missing file is already `file_missing`).
+    let contents: Vec<(&str, &[u8])> = part
+        .files
+        .iter()
+        .filter_map(|f| tree.get(&f.path).map(|b| (f.path.as_str(), b.as_slice())))
+        .collect();
+    problems.append(&mut check_tier_content(tier, &contents));
 }
 
 /// A path several parts write (A7): every writer's text is pinned by its

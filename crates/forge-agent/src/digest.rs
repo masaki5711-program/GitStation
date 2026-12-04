@@ -19,7 +19,8 @@
 //! ```text
 //! "base\n" field(adapter)
 //! u32 n_parts { field(part) }                   sorted, unique
-//! u32 n_slots { field(name) field(kind) field(default or "") u8 optional }
+//! u32 n_slots { field(name) field(kind) u8 has_default field(default or "")
+//!               u8 optional }
 //!                                               sorted by name
 //! ```
 
@@ -105,6 +106,9 @@ pub fn digest(manifest: &Manifest, files: &[(String, [u8; 32])]) -> Digest {
         for s in slots {
             field(&mut out, s.name.as_bytes());
             field(&mut out, s.kind.as_str().as_bytes());
+            // A presence byte, then the default (bases are new: no
+            // published digest has this section).
+            out.push(u8::from(s.default.is_some()));
             field(
                 &mut out,
                 s.default.as_deref().unwrap_or_default().as_bytes(),
