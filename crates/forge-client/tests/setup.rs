@@ -396,6 +396,10 @@ fn server(rotate: impl Fn() -> Resp + Send + 'static) -> Server {
                 n.fetch_add(1, Ordering::SeqCst);
                 rotate()
             }
+            "/api/v1/user" if auth == format!("Bearer {AGENT}") => Resp::json(
+                200,
+                &common::USER_JSON.replace(r#""is_agent":false"#, r#""is_agent":true"#),
+            ),
             "/api/v1/user" if auth.starts_with("Bearer fgp_") => Resp::json(200, common::USER_JSON),
             "/api/v1/projects/7/specs/trace" if auth.starts_with("Bearer fgp_") => {
                 Resp::json(200, r#"{"requirements":[]}"#)
@@ -828,6 +832,57 @@ fn mcp_prefers_the_stored_claude_code_token_over_the_environment() {
     assert_eq!(out.code, 0, "{}", out.all());
     assert_eq!(trace_auth(&s), [format!("Bearer {AGENT}")]);
     assert_eq!(whoami(), asked, "not asked about");
+}
+
+/// Plan 24 P6: after setup, `gstn doctor` finds both tokens stored and
+/// accepted (the Claude Code one as an agent's), and says when they expire.
+#[test]
+fn doctor_after_setup_is_green() {
+    let s = server(renewed);
+    let sb = Sandbox::new();
+    assert_eq!(run_setup(&sb, &s).code, 0);
+    let o = sb.run(&s.mock.url, &["doctor", "--json"], "");
+    assert_eq!(o.code, 0, "{}", o.all());
+    let report = o.json();
+    assert_eq!(report["ok"], true, "{report}");
+    let checks = report["checks"].as_array().expect("checks");
+    let status = |name: &str| {
+        checks
+            .iter()
+            .find(|c| c["name"] == name)
+            .map(|c| c["status"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default()
+    };
+    for name in [
+        "host",
+        "personal_token",
+        "agent_token",
+        "server",
+        "agent_server",
+    ] {
+        assert_eq!(status(name), "ok", "{name}: {report}");
+    }
+    let agent = checks
+        .iter()
+        .find(|c| c["name"] == "agent_token")
+        .expect("agent");
+    assert!(
+        agent["detail"].as_str().unwrap_or_default().contains(FAR),
+        "{agent}"
+    );
+    // Within 13 days of the end: a warning (renewed on the next use).
+    set_expiry(&sb, PAST);
+    let o = sb.run(&s.mock.url, &["doctor", "--json"], "");
+    let report = o.json();
+    let personal = report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|c| c["name"] == "personal_token")
+        .expect("personal")
+        .clone();
+    assert_eq!(personal["status"], "fail", "expired: {personal}");
+    assert_eq!(s.rotates.load(Ordering::SeqCst), 0, "doctor never renews");
 }
 
 #[test]

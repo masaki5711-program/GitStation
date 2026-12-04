@@ -104,6 +104,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         output: r#"{"type":"object","required":["host","device_id","flow","stored_in","personal_expires_at","agent_expires_at","git_config_key","mcp"],"properties":{"host":{"type":"string"},"device_id":{"type":"integer"},"flow":{"enum":["loopback","device_code"]},"stored_in":{"enum":["keyring","file"]},"personal_expires_at":{"type":"string"},"agent_expires_at":{"type":"string"},"git_config_key":{"type":["string","null"]},"mcp":{"enum":["registered","claude_not_found","failed"]}}}"#,
     },
     CommandSpec {
+        name: "doctor",
+        summary: "Check this PC's connection (plan 24): config, the two stored tokens and their expiry, tokens left in the environment, the server's answer to each token (the Claude Code one must be an agent's), `gstn mcp` registered with Claude Code, and the project of this folder's git remote. Never renews or changes anything. FG-CLI-0018 (exit 1) when a check fails.",
+        args: &[],
+        examples: &["gstn doctor", "gstn doctor --json"],
+        scopes: &["read_api"],
+        routes: &["GET /api/v1/user", "GET /api/v1/namespaces/resolve"],
+        output: r#"{"type":"object","required":["host","ok","checks"],"properties":{"host":{"type":"string"},"ok":{"type":"boolean"},"checks":{"type":"array","items":{"type":"object","required":["name","status","detail"],"properties":{"name":{"enum":["host","personal_token","agent_token","environment","server","agent_server","mcp","origin"]},"status":{"enum":["ok","warn","fail","skip"]},"detail":{"type":"string"},"fix":{"type":"string"}}}}}}"#,
+    },
+    CommandSpec {
         name: "auth login",
         summary: "Verify a token against the server and store it (OS credential store, else a 0600 file).",
         args: &[arg("--with-token", "flag", true, "Read the token from standard input (never prompts, never an argument).")],
@@ -271,6 +280,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         scopes: &["api"],
         routes: &["POST /api/v1/projects/{id}/restore"],
         output: PROJECT_SCHEMA,
+    },
+    CommandSpec {
+        name: "project kanflow",
+        summary: "The Kanflow project of a project: its kanflow integration binding (the code repository's when there are several). Without --project, the project of this folder's git remote origin. FG-CLI-0017 (exit 4) when none is linked.",
+        args: &[arg("--project", "option", true, "The project id (default: from `git remote get-url origin`).")],
+        examples: &["gstn project kanflow --json", "gstn project kanflow --project 7"],
+        scopes: &["read_api"],
+        routes: &["GET /api/v1/projects/{id}/integration-bindings"],
+        output: r#"{"type":"object","required":["project_id","kanflow_project_id","integration_id","resolves_work_items"],"properties":{"project_id":{"type":"integer"},"kanflow_project_id":{"type":"string"},"integration_id":{"type":"integer"},"resolves_work_items":{"type":"boolean"}}}"#,
     },
     CommandSpec {
         name: "group list",

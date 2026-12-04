@@ -146,6 +146,12 @@ git clone https://git.example.internal/team/app.git     # 素の git が自動�
   `reason=ssh_remote`。`--project` を指定）。git は呼び出し元の `GIT_DIR` などの環境を外し、`core.fsmonitor=false`、
   ホームフォルダーを `GIT_CEILING_DIRECTORIES` にして実行します（ホームやその上の `.git` は拾わない）。
   MCP で推定した呼び出しの結果には `structuredContent.inferred_project`（`path` と `id`）が付きます。
+- **計画 24 P6**: `gstn project kanflow [--project ID]` は GitStation のプロジェクトの kanflow の結びつけ（integration-binding）から
+  Kanflow のプロジェクトを答えます（複数なら `resolves_work_items` のもの。決められなければ FG-CLI-0017、exit 4）。
+  `--project` を省けば origin から推定。エージェントモデルの `kanflow.js` は `.kanflow.json` が無いときにこれを使います。
+  `gstn doctor` は PC の接続を読むだけで確かめます（設定、2 つのトークンと期限、環境のトークン、サーバーの答え（Claude Code 用は
+  `is_agent`）、`claude mcp get gitstation`、このフォルダーの origin）。`fail` があれば FG-CLI-0018（exit 1）。
+  対処は runbook `ops/runbooks/pc-connection.md`。
 
 ### ホスティングのコマンド
 
@@ -286,7 +292,7 @@ gstn doc migration clear --project <id> --yes                    # 今すぐ終�
 
 ## Error codes
 
-`FG-CLI-0001`…`0016` (usage, not logged in, server unreachable, response invalid, config invalid,
+`FG-CLI-0001`…`0018` (usage, not logged in, server unreachable, response invalid, config invalid,
 credential store failed, output failed, wait timed out, input failed, setup failed, PC token renewal failed,
-project not inferred, origin on another server, origin not a project, MCP registration failed, MCP without an agent token). `gstn doc`: `FG-DOC-0001`…`0004`
+project not inferred, origin on another server, origin not a project, MCP registration failed, MCP without an agent token, no Kanflow project linked, doctor found problems). `gstn doc`: `FG-DOC-0001`…`0004`
 (lint problem, bounded, type definition invalid, format would change). Server errors keep their own code and request id.

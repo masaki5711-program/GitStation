@@ -29,6 +29,8 @@ pub struct Cli {
 pub enum Command {
     /// Connect this PC to GitStation once (browser approval, or a code).
     Setup(SetupArgs),
+    /// Check this PC's connection: tokens, expiry, server, Claude Code, origin.
+    Doctor,
     /// Log in, check, log out, renew; git credential helper.
     #[command(disable_help_subcommand = true)]
     Auth {
@@ -642,6 +644,12 @@ pub enum ProjectCommand {
     },
     /// Restore a deleted project within its grace period.
     Restore(IdArg),
+    /// The Kanflow project of a project (its kanflow integration binding).
+    Kanflow {
+        /// The project id (default: the project of the git remote origin).
+        #[arg(long, value_parser = parse_id, value_name = "ID")]
+        project: i64,
+    },
 }
 
 #[derive(Subcommand, Debug)]
