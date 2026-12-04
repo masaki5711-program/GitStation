@@ -9,6 +9,7 @@ use forge_errors::ErrorCode;
 use super::*;
 use crate::change::{Actor, ChangeContext};
 use crate::projects::{self, CreatedProject, NewProject};
+use crate::review::approvals::MaintainersFact;
 use crate::test_support::*;
 use crate::users::{self, NewUser};
 
@@ -1020,4 +1021,112 @@ async fn a_delegation_with_more_approvals_than_one_change_holds_is_still_removed
     .expect("events");
     assert_eq!(ended, i64::try_from(many).expect("many"));
     w.t.drop_now().await;
+}
+
+/// ADR-0024 Amendment 2026-12-04: the project's Maintainers (and above)
+/// now — the personal namespace's owner alone, then with a second
+/// Maintainer member; a Developer and a disabled Maintainer do not count.
+#[tokio::test]
+async fn maintainers_lists_the_active_maintainers_and_owners_of_the_project() {
+    let w = world().await;
+    let read = |w: &World| {
+        let db = w.t.db.clone();
+        let project = w.web.project_id;
+        let mr = w.mr.id;
+        async move {
+            approval_facts(&db, project, mr)
+                .await
+                .expect("facts")
+                .maintainers
+        }
+    };
+    // Alice owns the personal namespace the project sits in: Owner, alone.
+    let only_alice = read(&w).await;
+    assert!(only_alice.is_only(w.alice), "{only_alice:?}");
+    assert!(!only_alice.is_only(w.bob));
+    // Bob as a Developer changes nothing.
+    let member = |role: &str, user: UserId| {
+        format!(
+            "INSERT INTO forge.project_members (project_id, user_id, role) VALUES ({}, {}, '{role}') \
+             ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role",
+            w.web.project_id.get(),
+            user.get()
+        )
+    };
+    w.t.commit_audited(
+        ("project", w.web.project_id.get()),
+        &[member("developer", w.bob)],
+    )
+    .await;
+    assert!(read(&w).await.is_only(w.alice));
+    // Bob as a Maintainer: Alice is no longer the only one.
+    w.t.commit_audited(
+        ("project", w.web.project_id.get()),
+        &[member("maintainer", w.bob)],
+    )
+    .await;
+    assert_eq!(
+        read(&w).await,
+        MaintainersFact::Known([w.alice, w.bob].into_iter().collect())
+    );
+    // Bob disabled: he holds no role, Alice is alone again.
+    w.t.commit_audited(
+        ("user", w.bob.get()),
+        &[format!(
+            "UPDATE forge.users SET state = 'disabled' WHERE id = {}",
+            w.bob.get()
+        )],
+    )
+    .await;
+    assert!(read(&w).await.is_only(w.alice));
+}
+
+/// The same through an ancestor group: a group Maintainer is a Maintainer
+/// of the projects below it (the role chain), so the group's Owner is no
+/// longer alone once one is added.
+#[tokio::test]
+async fn maintainers_include_the_ancestor_groups_maintainers() {
+    use crate::groups::{self, NewGroup};
+    let w = world().await;
+    let team = groups::create(
+        &w.t.db,
+        &system("req-group-team"),
+        &NewGroup {
+            segment: "team".to_owned(),
+            parent: None,
+            display_name: "Team".to_owned(),
+            description: "synthetic".to_owned(),
+            owner: w.alice,
+            visibility: forge_core::Visibility::Internal,
+        },
+    )
+    .await
+    .expect("team");
+    let lib = projects::create(
+        &w.t.db,
+        &system("req-project-lib"),
+        &NewProject::new("lib", team.namespace_id, "Lib", w.alice),
+    )
+    .await
+    .expect("lib");
+    let read = || async {
+        let mut conn = w.t.db.pool().executor().acquire().await.expect("conn");
+        crate::review::approvals::maintainers_on(&mut conn, lib.project_id)
+            .await
+            .expect("maintainers")
+    };
+    assert!(read().await.is_only(w.alice));
+    w.t.commit_audited(
+        ("group", team.group_id.get()),
+        &[format!(
+            "INSERT INTO forge.group_members (group_id, user_id, role) VALUES ({}, {}, 'maintainer')",
+            team.group_id.get(),
+            w.bob.get()
+        )],
+    )
+    .await;
+    assert_eq!(
+        read().await,
+        MaintainersFact::Known([w.alice, w.bob].into_iter().collect())
+    );
 }

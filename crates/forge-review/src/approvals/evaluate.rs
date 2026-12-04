@@ -38,7 +38,9 @@
 //!   time-boxed suspension, ADR-0024 §9, drops them — never the
 //!   configuration rule);
 //! - a changed configuration path ([`is_config_path`]) needs one counted
-//!   approval of a Maintainer or higher — `config_change_needs_maintainer_approval`;
+//!   approval of a Maintainer or higher — `config_change_needs_maintainer_approval`
+//!   — unless the author is the project's only active Maintainer or higher
+//!   ([`sole_maintainer_author`], ADR-0024 Amendment 2026-12-04);
 //! - changed paths that could not be read in full — `changed_paths_unknown`
 //!   (CODEOWNERS and the configuration rule are then not evaluated: never
 //!   "no owners").
@@ -217,6 +219,26 @@ pub struct ApprovalReport {
 pub fn is_config_path(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     path.starts_with(".forge/") || path == ".forge-ci.yml" || path == "codeowners"
+}
+
+/// ADR-0024 Amendment 2026-12-04: the author is the project's only active
+/// Maintainer (or above), so nobody else could ever give the configuration
+/// rule its approval. Only that rule is satisfied by it: the author's own
+/// approval still never counts, and approval rules, CODEOWNERS and the
+/// protected branch's minimum are untouched. A second Maintainer, or a
+/// list that could not be read in full, takes it away (fail closed).
+/// The change must be the author's own too: every pusher of the range's
+/// commits is the author (security review: a Developer's push to the
+/// author's source branch would otherwise land unreviewed); pushers that
+/// cannot be shown, or none at all, take it away.
+pub fn sole_maintainer_author(inputs: &ApprovalInputs) -> bool {
+    let own_pushes = match &inputs.committers {
+        Committers::Known(pushers) => {
+            !pushers.is_empty() && pushers.keys().all(|u| *u == inputs.author)
+        }
+        Committers::Unknown(_) => false,
+    };
+    own_pushes && inputs.facts.maintainers.is_only(inputs.author)
 }
 
 fn classify(inputs: &ApprovalInputs, a: &ApproverFacts) -> (Option<UncountedReason>, Option<i64>) {
@@ -441,7 +463,8 @@ pub fn evaluate(inputs: &ApprovalInputs) -> ApprovalReport {
         ChangedPathsFact::Known(paths) if paths.iter().any(|p| is_config_path(p)) => Some(
             valid
                 .iter()
-                .any(|a| a.role.is_some_and(|r| r >= Role::Maintainer)),
+                .any(|a| a.role.is_some_and(|r| r >= Role::Maintainer))
+                || sole_maintainer_author(inputs),
         ),
         ChangedPathsFact::Known(_) | ChangedPathsFact::Conflict | ChangedPathsFact::Unknown(_) => {
             None

@@ -2185,3 +2185,35 @@ revert の MR」と、「main のパイプラインが失敗したら revert の
   `only_who_may_open_and_push_the_branch_may_revert`、`a_failed_target_pipeline_drafts_a_revert_once`、
   `a_draft_conflict_is_recorded_and_unrelated_failures_draft_nothing`、forge-git の `revert_tests`、forge-web
   `a_merged_merge_request_is_reverted_through_the_route`・`revert_permissions_are_decided_before_anything_is_written`。
+
+## Amendment（2026-12-04、`feat/cross-sole-maintainer-config`）— Maintainer が 1 人だけのプロジェクトの設定ファイルの変更
+
+**問題**: §8.7 / ADR-0017 §2.7 の「設定ファイル（`.forge/**`、`.forge-ci.yml`、ルートの `CODEOWNERS`）を変える MR は、Maintainer
+以上の数えられる承認が 1 つ要る」は、作成者の承認を数えない（§8 の 3、管理者も例外なし）ので、**Maintainer 以上が作成者 1 人だけの
+プロジェクトでは誰も満たせない**。オーナー 1 人で進めるリポジトリ（文書の型 `.forge/doctypes/*.yml` を足すだけの MR など）が永久に止まる。
+
+**決定（利用者の決定、2026-12-04）**: 作成者が **そのプロジェクトのただ 1 人の、有効な人間の Maintainer 以上** のとき、設定ファイルの
+規則は満たされたとみなす（`config_change_approved = true`、`config_change_needs_maintainer_approval` を出さない）。
+
+- **変更が本人のものであること**: 範囲のコミットを push した人（`push_commits`、§8.3）が全員作成者であること。別の人の push が 1 つでも
+  あれば、push した人が分からなければ（`Committers::Unknown`）、記録が無ければ、今までどおり承認が要る（セキュリティレビュー: 作成者の
+  ブランチへの Developer の push が、誰にも見られずに入るのを防ぐ）。
+- **緩めるのはこの規則だけ**。作成者自身の承認は今までどおり数えない（`author`）。承認ルール、保護ブランチの最小の承認数、CODEOWNERS、
+  必須チェック、`forge/risk` の stop、エージェントの設定（`.claude/**` など、`forge/agent-lock`）は変わらない。
+- **Maintainer の数え方**: `forge_db::review::approvals::MaintainersFact`。プロジェクトの直接のメンバー、名前空間の祖先グループのメンバー、
+  個人の名前空間の持ち主、wiki なら持ち主のプロジェクトのメンバーのうち、役割が maintainer / owner の行を候補にし、各候補の役割は
+  ロールの唯一の計算（`roles::project_roles_on`、無効な利用者は役割なし）で決める。`kind = human` だけを数える。組織の結びつけは
+  Developer を超えないので候補に入らない。
+- **fail closed**: 候補が 200 人を超えたら `Unknown`（「1 人だけ」にしない）。2 人目の Maintainer が加わった時点で（判定は毎回読み直す）
+  この扱いは消え、別の人の承認が要る。DB の事実を読まずに作る判定（マージキューの早い拒否）は `Unknown` を渡す。
+- **受け入れたこと（レビューの指摘）**: (1) 作成者の判定はアカウントで、個人のアクセストークンや代理（ADR-0025）で開いた MR も対象になる
+  （利用者の方針: AI の自動マージを止めない）。(2) メンバーの読み取りはロックしない（承認者の役割と同じ）。判定と同時に加わった Maintainer
+  は次の判定から効く。(3) 判定のたびに候補を読む（候補は索引で引ける、多くて 200 人）。(4) 候補の役割が壊れたデータ（FG-DB-0018）なら、
+  判定はそのエラーで止まる（黙って `Unknown` にしない）。
+- テスト（追加）: forge-review `the_sole_maintainer_exemption_needs_every_push_to_be_the_authors`、forge-db
+  `maintainers_include_the_ancestor_groups_maintainers`。
+- **理由**: 2 人目がいないプロジェクトでは、承認の要件は安全を足さず停止だけを生む。設定ファイルの変更は `forge/risk` の注記と監査ログ
+  （マージの記録）に残り、GitStation のマージは一手で戻せる（`auto-merge` の方針、計画 04 M-5）。
+- テスト: forge-review `a_sole_maintainer_author_satisfies_the_config_rule_only`、
+  `the_config_rule_needs_an_approval_when_the_author_is_not_the_sole_maintainer`、forge-db
+  `maintainers_lists_the_active_maintainers_and_owners_of_the_project`。
