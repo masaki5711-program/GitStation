@@ -26,6 +26,8 @@ use std::time::Duration;
 
 // M2 MR6: tokens, sessions, the user search and administration.
 pub mod accounts;
+// Plan 24 P1 (ADR-0044): connecting a PC.
+pub mod devices;
 // M3 R6: a protection rule's merge rule.
 mod merge_rules;
 // ADR-0038 §2: org bindings.

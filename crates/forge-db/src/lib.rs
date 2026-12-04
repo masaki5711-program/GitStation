@@ -86,6 +86,8 @@ pub mod roles;
 // ── end D2 ──
 // ── D3: personal access tokens ──
 pub mod tokens;
+// Plan 24 P1: connected PCs and their device authorizations (ADR-0044).
+pub mod devices;
 // M4 C13: people's SSH public keys (ADR-0033 §2).
 pub mod ssh_keys;
 // ── end D3 ──

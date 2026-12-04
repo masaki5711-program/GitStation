@@ -31,10 +31,11 @@
 | PC で 1 回 | `gstn setup`（1 行インストーラーの最後からも呼ぶ）: コードを表示してブラウザで GitStation の「この PC を接続」を開く → 本人が承認 → gstn がポーリングして、gstn / git 用と Claude Code 用の 2 つのトークンを OS の資格情報ストアに保存。Claude Code には `claude mcp add --scope user gitstation -- gstn mcp` で一度だけ登録 |
 | リポジトリが変わったとき | 何もしない。gstn と `gstn mcp` は `git remote get-url origin` から GitStation のプロジェクトを決める（明示の `--project` が優先、決められなければエラーで推測しない）。Kanflow のプロジェクトは GitStation のプロジェクトの結びつけから決まる |
 
-- 承認は 127.0.0.1 への戻り（PKCE S256、state、戻り先は 127.0.0.1 / [::1] の明示したポートだけ、認可コードは 1 回・5 分）。
-  ブラウザの無いときだけ RFC 8628 のデバイス認可（user_code 8 文字、device_code 256 bit をハッシュで保存、10 分、ポーリング 5 秒と
-  `slow_down`、承認画面に PC 名・要求元 IP・コード、IP が違えば警告）。どちらも承認はブラウザのセッション（Keycloak の SSO）の本人
-  だけで、トークンからは不可。
+- **主はブラウザのループバック**（利用者の決定 2026-12-04、ADR-0044）: `gstn setup` が `127.0.0.1:<ポート>` で待ち、
+  `/-/connect?redirect_port=…&state=…&code_challenge=…`（PKCE S256）を開く → Keycloak の SSO でサインイン済みの本人が「接続する」を 1 回
+  押す → `http://127.0.0.1:<ポート>/callback?code=…&state=…` に戻る → gstn が code と code_verifier を一度だけ交換（5 分）。
+- 予備（ローカルのブラウザが無いとき）: RFC 8628 のデバイス認可（user_code 8 文字、device_code 256 bit をハッシュで保存、10 分、ポーリング 5 秒と `slow_down`）。
+  承認はブラウザのセッションの本人だけ（トークンからは不可）。承認画面に PC 名・要求元 IP・コードを出し、IP が違えば警告する。
 - トークンは PC（`forge.devices`）に結びつく。更新は「同じ PC・同じスコープ・同じ is_agent で置き換える」ことで、トークンからの
   トークンの発行ではない（ADR-0019 Amendment）。ユーザー設定に「接続している PC」と「この PC の接続を外す」。
 

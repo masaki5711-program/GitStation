@@ -180,6 +180,22 @@ async fn every_audited_table_has_its_audit_trigger() {
                 unaudited_columns: s(&["updated_at"]),
                 txn_audited_columns: vec![],
             },
+            // Plan 24 P1: device authorizations on themselves, devices on
+            // their owner.
+            AuditedTable {
+                name: "device_authorizations".into(),
+                audit_resource: AuditResource::Literal("device_authorization".into()),
+                audit_id_column: "id".into(),
+                unaudited_columns: s(&["last_polled_at", "failed_exchanges"]),
+                txn_audited_columns: vec![],
+            },
+            AuditedTable {
+                name: "devices".into(),
+                audit_resource: AuditResource::Literal("user".into()),
+                audit_id_column: "user_id".into(),
+                unaudited_columns: s(&["last_seen_at"]),
+                txn_audited_columns: vec![],
+            },
             AuditedTable {
                 name: "doc_lint_migrations".into(),
                 audit_resource: AuditResource::Literal("project".into()),

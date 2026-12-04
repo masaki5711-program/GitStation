@@ -46,7 +46,7 @@ macro_rules! utc {
 mod auth;
 mod list;
 
-pub use auth::authenticate;
+pub use auth::{authenticate, authenticate_from, REUSE_GRACE};
 pub use list::{list, owner};
 
 /// The request to issue a token.
@@ -141,7 +141,7 @@ pub(crate) fn parse_scopes(
 /// Invisible format characters (Unicode `Cf`: bidi overrides and isolates,
 /// zero-width characters, the BOM, the soft hyphen) that make a name look
 /// different from what it is.
-fn is_invisible_format(c: char) -> bool {
+pub(crate) fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
@@ -388,9 +388,96 @@ async fn issue_as(
     })
 }
 
+/// A token row written inside an open change (plan 24 P1, ADR-0044: the
+/// device flow's two tokens and a rotation's replacement). The caller has
+/// locked the owner's row and checked the owner and the limit; the name and
+/// scopes are the server's own (`crate::devices`), never a request's.
+pub(crate) struct DeviceTokenRow<'a> {
+    pub user: UserId,
+    pub name: &'a str,
+    pub scopes: &'a [Scope],
+    pub expires_secs: i64,
+    pub is_agent: bool,
+    pub device_id: i64,
+    pub replaces: Option<i64>,
+}
+
+/// Insert `row` on `tx`: the token (shown once) and the `token.created`
+/// details of its audit row / event.
+pub(crate) async fn insert_device_token(
+    tx: &mut ChangeTx,
+    row: DeviceTokenRow<'_>,
+) -> Result<(Issued, AuditDetails), ForgeError> {
+    let plain = token::generate().map_err(|e| {
+        ForgeError::new(ErrorCode::Internal)
+            .with_context("reason", "rng_unavailable")
+            .with_context("source", format!("{e:?}"))
+    })?;
+    let names: Vec<&'static str> = row.scopes.iter().map(|s| s.as_str()).collect();
+    let hash = token::sha256(plain.secret());
+    let public_id = plain.public_id().as_str();
+    let user = row.user;
+    let (token_id, expires_at): (i64, String) = tx
+        .step(|c| async move {
+            sqlx::query_as(concat!(
+                "INSERT INTO forge.tokens (user_id, public_id, secret_sha256, name, scopes, \
+                 expires_at, is_agent, device_id, replaces_token_id) \
+                 VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6), $7, $8, $9) \
+                 RETURNING id, ",
+                utc!("expires_at")
+            ))
+            .bind(user.get())
+            .bind(public_id)
+            .bind(hash.as_slice())
+            .bind(row.name)
+            .bind(&names)
+            .bind(row.expires_secs as f64)
+            .bind(row.is_agent)
+            .bind(row.device_id)
+            .bind(row.replaces)
+            .fetch_one(c)
+            .await
+            .map_err(|e| crate::query_error("tokens.insert_device_token", e))
+        })
+        .await?;
+    let details = AuditDetails::TokenCreated {
+        token_id,
+        user,
+        public_id: public_id.to_owned(),
+        scopes: row.scopes.to_vec(),
+        expires_at: expires_at.clone(), // clone: the audit details and the result both keep it
+        is_agent: row.is_agent,
+        issued_by: None,
+    };
+    Ok((
+        Issued {
+            token_id,
+            token: plain,
+            expires_at,
+        },
+        details,
+    ))
+}
+
+/// The owner's active (not revoked, not expired) tokens on `tx` — every
+/// kind counts, device tokens included (ADR-0044 §5).
+pub(crate) async fn active_on(tx: &mut ChangeTx, user: UserId) -> Result<i64, ForgeError> {
+    tx.step(|c| async move {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM forge.tokens \
+             WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()",
+        )
+        .bind(user.get())
+        .fetch_one(c)
+        .await
+        .map_err(|e| crate::query_error("tokens.active_on", e))
+    })
+    .await
+}
+
 /// The change record of a token change: the audit row on the owner and one
 /// event with the same safe fields.
-fn with_event(
+pub(crate) fn with_event(
     details: &AuditDetails,
     user_id: i64,
     token_id: i64,

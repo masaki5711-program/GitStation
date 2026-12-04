@@ -83,6 +83,10 @@ pub(crate) const GUARD_FUNCTIONS: &[&str] = &[
     "forge.ai_bundle_releases_guard()",
     // ── Plan 17 P17-7b: a withdrawal is never undone (20270115120000) ──
     "forge.ai_bundle_withdrawals_guard()",
+    // ── Plan 24 P1: devices, device authorizations, device tokens (20270121100000) ──
+    "forge.devices_guard()",
+    "forge.device_authorizations_guard()",
+    "forge.tokens_device_guard()",
 ];
 
 /// Guard triggers of state tables (table, trigger, `pg_get_triggerdef`):
@@ -141,6 +145,23 @@ const STATE_GUARD_TRIGGERS: &[(&str, &str, &str)] = &[
         "ai_bundle_withdrawals",
         "ai_bundle_withdrawals_forward",
         "CREATE TRIGGER ai_bundle_withdrawals_forward BEFORE DELETE OR UPDATE ON forge.ai_bundle_withdrawals FOR EACH ROW EXECUTE FUNCTION forge.ai_bundle_withdrawals_guard()",
+    ),
+    // ── Plan 24 P1: a device's revocation is final; an authorization only
+    // moves forward; a token's device is fixed (20270121100000) ──
+    (
+        "devices",
+        "devices_forward",
+        "CREATE TRIGGER devices_forward BEFORE DELETE OR UPDATE ON forge.devices FOR EACH ROW EXECUTE FUNCTION forge.devices_guard()",
+    ),
+    (
+        "device_authorizations",
+        "device_authorizations_forward",
+        "CREATE TRIGGER device_authorizations_forward BEFORE INSERT OR DELETE OR UPDATE ON forge.device_authorizations FOR EACH ROW EXECUTE FUNCTION forge.device_authorizations_guard()",
+    ),
+    (
+        "tokens",
+        "tokens_device_guard",
+        "CREATE TRIGGER tokens_device_guard BEFORE INSERT OR UPDATE OF device_id, replaces_token_id ON forge.tokens FOR EACH ROW EXECUTE FUNCTION forge.tokens_device_guard()",
     ),
     // ── M4 C11: a deployment only moves forward (20261214100000) ──
     (
@@ -1293,6 +1314,29 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             ]
             .concat(),
         ),
+        // ── Plan 24 P1: connected PCs (no DELETE, INSERT and UPDATE by column)
+        // and their authorizations (the read pool without the code hash and
+        // the user code; 20270121100000) ──
+        (
+            "forge.devices",
+            [
+                plain(&["forge_app:SELECT"]),
+                columns("forge_app", "INSERT", DEVICES_APP_INSERT),
+                columns("forge_app", "UPDATE", DEVICES_APP_UPDATE),
+                ro("devices")?,
+            ]
+            .concat(),
+        ),
+        (
+            "forge.device_authorizations",
+            [
+                plain(&["forge_app:SELECT"]),
+                columns("forge_app", "INSERT", DEVICE_AUTHZ_APP_INSERT),
+                columns("forge_app", "UPDATE", DEVICE_AUTHZ_APP_UPDATE),
+                ro("device_authorizations")?,
+            ]
+            .concat(),
+        ),
     ])
 }
 
@@ -1318,6 +1362,41 @@ const AI_BUNDLE_RELEASE_APP_INSERT: &[&str] = &[
 /// 17 P17-7b: not id or withdrawn_at, which the table sets).
 const AI_BUNDLE_WITHDRAWAL_APP_INSERT: &[&str] =
     &["release_id", "project_id", "reason", "withdrawn_by"];
+
+/// The columns forge_app may insert into forge.devices (plan 24 P1).
+const DEVICES_APP_INSERT: &[&str] = &["user_id", "name", "created_request_id"];
+
+/// The columns forge_app may update on forge.devices (plan 24 P1).
+const DEVICES_APP_UPDATE: &[&str] = &["last_seen_at", "revoked_at"];
+
+/// The columns forge_app may insert into forge.device_authorizations.
+const DEVICE_AUTHZ_APP_INSERT: &[&str] = &[
+    "kind",
+    "device_code_hash",
+    "user_code",
+    "auth_code_hash",
+    "code_challenge",
+    "redirect_host",
+    "redirect_port",
+    "client_name",
+    "requested_ip",
+    "expires_at",
+    "created_request_id",
+];
+
+/// The columns forge_app may update on forge.device_authorizations.
+const DEVICE_AUTHZ_APP_UPDATE: &[&str] = &[
+    "state",
+    "last_polled_at",
+    "failed_exchanges",
+    "approved_by",
+    "approved_ip",
+    "decided_at",
+    "device_id",
+    "consumed_at",
+    "decided_request_id",
+    "consumed_request_id",
+];
 
 /// The columns forge_app may update in forge.ci_runners (M4 C3).
 const CI_RUNNERS_APP_UPDATE: &[&str] = &[
@@ -1598,6 +1677,9 @@ const LATER_TABLES: &[&str] = &[
     "content_translations",
     "translation_jobs",
     "translation_state",
+    // ── Plan 24 P1: connected PCs (20270121100000) ──
+    "devices",
+    "device_authorizations",
 ];
 
 /// Every table the first migration creates.

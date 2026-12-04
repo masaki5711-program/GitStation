@@ -3986,6 +3986,47 @@ fix = "Usually nothing: a briefly unavailable identity-api catches up (the next 
 runbook = "oidc-login"
 test = "a_failed_fetch_writes_nothing_and_names_its_reason"
 
+# ── Plan 24: connecting a PC (ADR-0044) ───────────────────────────────────────
+[[error]]
+code = "FG-AUTH-0033"
+name = "DeviceCodeInvalid"
+http_status = 400
+severity = "info"
+user_message_ja = "この接続のコードは使えません（期限切れ・使用済み・入力の誤り）。PC でもう一度 `gstn setup` を実行してください。"
+user_message_en = "This connection code cannot be used (expired, already used or mistyped). Run `gstn setup` on the PC again."
+user_message_id = "Kode koneksi ini tidak dapat digunakan (kedaluwarsa, sudah dipakai, atau salah ketik). Jalankan `gstn setup` lagi di PC."
+cause = "A PC connection (ADR-0044 §1) could not go on. Browser loopback flow (primary): gstn presented a code that is malformed (`reason=malformed_code`), unknown (`unknown`), already exchanged (`consumed`) or past its 5 minutes (`expired`, it is marked expired), with a PKCE verifier that does not hash to the stored S256 challenge (`pkce_mismatch`) or another host or port than the redirect's (`redirect_mismatch`) — those two only count a failed exchange, and the third failure marks the code expired (`too_many_attempts`); or the connect page was opened with a challenge that is not S256 (`code_challenge`) or a privileged or missing port (`redirect_port`). Device code flow (fallback): the user code typed in the browser names no pending authorization (`reason=unknown_user_code`: mistyped, or the authorization was already answered or expired; `reason=malformed_user_code`: not 8 letters of BCDFGHJKLMNPQRSTVWXZ), the authorization expired before the approval (`reason=expired`, it is marked expired), or the PC polled with a device code that is malformed (`reason=malformed_device_code`), unknown (`reason=unknown`) or already used to receive its tokens (`reason=consumed`: the tokens are handed out once). Nothing was written apart from the expiry. A start with a bad PC name is `reason=client_name` (empty, over 100 characters, or a control or invisible format character)."
+diagnosis = "The log event carries `reason` and, when the row was found, `authorization` (forge.device_authorizations.id); never the device code or the user code. `SELECT state, expires_at, approved_by, consumed_at FROM forge.device_authorizations WHERE id = <authorization>`."
+fix = "Start again on the PC (`gstn setup`): a new code is valid for 10 minutes. A `consumed` from a PC that did not receive its tokens means the answer was lost: revoke that PC in the settings (「接続している PC」) and connect again."
+test = "loopback_code_is_single_use_and_bound_to_pkce_and_port"
+
+[[error]]
+code = "FG-AUTH-0034"
+name = "DeviceTokenRotationRefused"
+http_status = 409
+severity = "info"
+user_message_ja = "このトークンは更新できません。PC でもう一度 `gstn setup` を実行してください。"
+user_message_en = "This token cannot be renewed. Run `gstn setup` on the PC again."
+user_message_id = "Token ini tidak dapat diperbarui. Jalankan `gstn setup` lagi di PC."
+cause = "A token asked to be replaced by a new one (ADR-0044 §3, ADR-0019 Amendment 2026-12-04) and the rotation rules refused it: the token is not bound to a PC (`reason=not_device_bound`: an ordinary personal token is never renewed by itself), it belongs to another user than the caller (`reason=owner_mismatch`, with `token_id`: a defect or a forged request; the route rotates only the presented token), it was already replaced and the replacement has not been used yet (`reason=already_replaced`: the PC probably lost the answer; nothing is revoked), more than 14 days are left (`reason=too_early`, with `expires_at`), the PC was disconnected (`reason=device_revoked`), or the token is revoked (`reason=revoked`). Nothing was written."
+diagnosis = "The log event carries `reason`, `token_id` and, for a device token, `device_id`. `SELECT device_id, replaces_token_id, expires_at, revoked_at, revoked_reason FROM forge.tokens WHERE id = <token_id>` and `SELECT * FROM forge.tokens WHERE replaces_token_id = <token_id>` (the replacement, and whether it was used)."
+fix = "`too_early`: nothing to do (gstn renews when fewer than 14 days are left). `owner_mismatch`: hand the log to the developer (the route must pass the presented token). `already_replaced`: the PC lost the new token; the old one keeps working until the replacement is used or 24 hours pass. Run `gstn setup` again. `device_revoked` / `not_device_bound`: connect the PC again with `gstn setup`."
+test = "rotation_keeps_scopes_and_is_agent_and_device"
+
+[[error]]
+code = "FG-AUTH-0035"
+name = "DeviceTokenReuseDetected"
+http_status = 401
+severity = "alert"
+user_message_ja = "この PC の接続は安全のため取り消されました。PC でもう一度 `gstn setup` を実行してください。"
+user_message_en = "This PC's connection was revoked for safety. Run `gstn setup` on the PC again."
+user_message_id = "Koneksi PC ini dicabut demi keamanan. Jalankan `gstn setup` lagi di PC."
+cause = "A device-bound token that was already replaced by a rotation was presented again (ADR-0044 §5, reuse detection): it was presented for a rotation after its replacement had been used (`reason=replaced_token_rotated`; while the replacement is unused this is FG-AUTH-0034 `already_replaced`, not a reuse), or it was used more than 60 seconds after its replacement's first use retired it (`reason=rotated_token_used`; within those 60 seconds it is an ordinary FG-AUTH-0001 `revoked`, for requests in flight from the same PC). Only one holder should have the token, so two holders mean a copy exists: the whole PC (`device_id`) was revoked with its tokens (`revoked_reason = 'device_revoked'`, one `device.revoked` audit row with `reason = token_reuse`, actor `system`). `revoke=failed` (with `revoke_error`) means the revocation itself failed and the PC is still connected."
+diagnosis = "The log event carries `reason`, `token_id`, `device_id` and `user`; the `device.revoked` audit row has the presenter's `source_ip`. `SELECT id, replaces_token_id, created_at, last_used_at, revoked_at, revoked_reason FROM forge.tokens WHERE device_id = <device_id> ORDER BY id` shows the rotation chain; the audit rows of the device (`SELECT action, request_id, source_ip, created_at FROM forge.audit_log WHERE details->>'device_id' = '<device_id>' ORDER BY id`) show where each token was used from. Runbook device-token-reuse."
+fix = "Ask the owner whether the token was copied (another PC, a shared file, a backup). If not explained, treat it as a leaked credential (runbook device-token-reuse). The owner connects the PC again with `gstn setup`. With `revoke=failed`, revoke the PC by hand (settings, 「接続している PC」) after approval."
+runbook = "device-token-reuse"
+test = "reusing_a_replaced_token_revokes_the_whole_device"
+
 [[error]]
 code = "FG-WEB-0011"
 name = "PortalWidgetSettingInvalid"

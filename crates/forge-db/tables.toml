@@ -95,6 +95,12 @@ guarded_functions = [
     "ai_bundle_releases_guard",
     # Plan 17 P17-7b: a release's withdrawal never changes, is never undone.
     "ai_bundle_withdrawals_guard",
+    # Plan 24 P1 (ADR-0044): a device's identity never changes and its
+    # revocation is final; an authorization only moves forward; a token's
+    # device and replacement are fixed and checked.
+    "devices_guard",
+    "device_authorizations_guard",
+    "tokens_device_guard",
 ]
 
 [tables.events]
@@ -217,6 +223,8 @@ kind = "audited"
 ro_columns = [
     "id", "user_id", "public_id", "name", "scopes", "created_at", "expires_at", "revoked_at",
     "revoked_reason", "last_used_at", "is_agent", "issued_by_user_id",
+    # Plan 24 P1: the device and the rotation (20270121100000).
+    "device_id", "replaces_token_id",
 ]
 # token.created / token.revoked are audited on the owner (and publish events).
 audit_resource = "user"
@@ -1232,3 +1240,34 @@ txn_audited_columns = []
 guarded = false
 kind = "derived"
 ro_columns = ["*"]
+
+# ── Plan 24 P1 (20270121100000, ADR-0044): connected PCs and their device
+# authorizations. A device is audited on its owner (device.created with the
+# authorization's consumption, device.revoked); last_seen_at is unaudited.
+# An authorization is audited on itself (device_authorization.started /
+# .approved / .denied / .expired / .consumed); last_polled_at and
+# failed_exchanges are unaudited.
+# Kinds `loopback` (primary) and `device_code` (fallback). The read pool
+# never sees a code's hash, the user code or the PKCE challenge ──
+[tables.devices]
+guarded = false
+kind = "audited"
+ro_columns = ["*"]
+audit_resource = "user"
+audit_id_column = "user_id"
+unaudited_columns = ["last_seen_at"]
+txn_audited_columns = []
+
+[tables.device_authorizations]
+guarded = false
+kind = "audited"
+ro_columns = [
+    "id", "kind", "redirect_host", "redirect_port", "state", "client_name", "requested_ip", "created_at", "expires_at", "last_polled_at",
+    "failed_exchanges",
+    "approved_by", "approved_ip", "decided_at", "device_id", "consumed_at", "created_request_id",
+    "decided_request_id", "consumed_request_id",
+]
+audit_resource = "device_authorization"
+audit_id_column = "id"
+unaudited_columns = ["last_polled_at", "failed_exchanges"]
+txn_audited_columns = []

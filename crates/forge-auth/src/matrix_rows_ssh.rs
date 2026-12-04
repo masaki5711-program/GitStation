@@ -98,4 +98,11 @@ pub(crate) const SSH_ROWS: &[Row] = &[
     row(A::SshKeyDelete, W::DevTokenReadRepository, F::OwnToken, deny(E::InsufficientScope)),
     row(A::SshKeyDelete, W::Reporter, F::ForeignToken, deny(E::NotFound)),
     row(A::SshKeyDelete, W::AdminTokenApi, F::ForeignToken, deny(E::NotFound)),
+    // --- plan 24 (ADR-0044 §5): a device token rotates only itself ---
+    row(A::DeviceTokenRotate, W::DevTokenApi, F::OwnToken, Allow),
+    row(A::DeviceTokenRotate, W::DevTokenReadRepository, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceTokenRotate, W::Reporter, F::OwnToken, deny(E::Forbidden)),
+    row(A::DeviceTokenRotate, W::AdminTokenApi, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceTokenRotate, W::Anonymous, F::OwnToken, deny(E::Unauthenticated)),
+    row(A::DeviceTokenRotate, W::SshKeyDeveloper, F::OwnToken, deny(E::InsufficientScope)),
 ];

@@ -172,7 +172,7 @@ pub(crate) fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// Lowercase hex of exactly `N` bytes; `None` for any other input.
-fn from_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
+pub(crate) fn from_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     if s.len() != N * 2 {
         return None;
     }
