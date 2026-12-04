@@ -29,7 +29,9 @@
 //! (`risk_sweep`, M3 X7: the same for `check.risk`), the spec index sweep
 //! (`spec_index_sweep`, M3 X4: every 60 s, `error` for the four runs of dead
 //! `check.spec_index` jobs), the rejection of expired act-as
-//! assertions (`act_as_sweep`, M3 S2: every 60 s), and the repository
+//! assertions (`act_as_sweep`, M3 S2: every 60 s), the PC connection sweep
+//! (`device_sweep`, plan 24: replaced device tokens retired after 24 h and
+//! stale device authorizations expired, every 60 s), and the repository
 //! maintenance (`maintenance`, M3 O3: its OWN job runner for
 //! `repository.maintain` — the main runner never claims it, so a long gc
 //! never delays another job — and the nightly schedule, every 60 s), and
@@ -130,6 +132,8 @@ mod events_retention;
 // ── end M3 I1c ──
 // ── check run retention (feat/db-check-run-retention) ──
 mod act_as_sweep;
+// Plan 24 (ADR-0044): replaced device tokens and stale authorizations.
+mod device_sweep;
 // M4 C3: the CI lease reaper and the no-runner alert.
 mod check_run_retention;
 mod ci_leases;
@@ -343,6 +347,9 @@ enum Task {
     InAppRetention,
     /// Expired pending act-as assertions rejected (`act_as_sweep`, M3 S2).
     ActAsSweep,
+    /// Replaced device tokens retired and stale device authorizations
+    /// expired (`device_sweep`, plan 24).
+    DeviceSweep,
     /// CI jobs whose runner's lease ended taken back; jobs waiting with no
     /// runner alerted (`ci_leases`, M4 C3).
     CiLeaseReaper,
@@ -466,6 +473,8 @@ fn tasks_with(
         Task::InAppRetention,
         // M3 S2: needs only the database.
         Task::ActAsSweep,
+        // Plan 24: needs only the database.
+        Task::DeviceSweep,
         // M4 C3: needs only the database.
         Task::CiLeaseReaper,
         // M4 C5: needs only the database.
@@ -662,6 +671,7 @@ impl Task {
             Self::CheckRunRetention => check_run_retention::NAME,
             Self::InAppRetention => in_app_retention::NAME,
             Self::ActAsSweep => act_as_sweep::NAME,
+            Self::DeviceSweep => device_sweep::NAME,
             Self::CiLeaseReaper => ci_leases::NAME,
             Self::CiOutputs => ci_outputs::NAME,
             Self::CiArtifactExpiry => ci_artifacts::NAME,
@@ -705,6 +715,7 @@ impl Task {
             Self::CheckRunRetention => check_run_retention::PERIOD,
             Self::InAppRetention => in_app_retention::PERIOD,
             Self::ActAsSweep => act_as_sweep::PERIOD,
+            Self::DeviceSweep => device_sweep::PERIOD,
             Self::CiLeaseReaper => ci_leases::PERIOD,
             Self::CiOutputs => ci_outputs::PERIOD,
             Self::CiArtifactExpiry => ci_artifacts::PERIOD,
@@ -781,6 +792,7 @@ impl Task {
                     .await
             }
             Self::ActAsSweep => act_as_sweep::run_act_as_sweep(db).await,
+            Self::DeviceSweep => device_sweep::run_device_sweep(db).await,
             Self::CiLeaseReaper => ci_leases::run_ci_lease_reaper(db).await,
             Self::CiOutputs => ci_outputs::run_ci_outputs(db).await,
             Self::CiSchedules => ci_schedules::run_ci_schedules(db).await,

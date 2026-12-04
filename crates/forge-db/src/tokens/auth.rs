@@ -9,6 +9,7 @@ use forge_errors::{ErrorCode, ForgeError};
 use sqlx::PgConnection;
 
 use super::{parse_scopes, TokenIdentity};
+use crate::change::{Actor, ChangeContext};
 use crate::{query_error, Db};
 
 /// Compared against when the public id is unknown, so a miss costs the
@@ -39,6 +40,11 @@ struct Row {
     /// Plan 24 P1 (ADR-0044 §3): this token replaced one that is still
     /// live — its first use retires that one.
     replaced_live: bool,
+    /// The token's PC (`None`: an ordinary token).
+    device_id: Option<i64>,
+    /// ADR-0044 §5 reuse detection: this token was retired by a rotation,
+    /// its replacement has been used, and its PC is still connected.
+    reused: bool,
 }
 
 fn rejected(reason: &'static str) -> ForgeError {
@@ -78,7 +84,13 @@ pub async fn authenticate(
              (t.last_used_at IS NULL OR t.last_used_at < now() - interval '10 minutes') AS stale, \
              u.username, u.display_name, u.kind, \
              (t.replaces_token_id IS NOT NULL AND EXISTS (SELECT 1 FROM forge.tokens o \
-               WHERE o.id = t.replaces_token_id AND o.revoked_at IS NULL)) AS replaced_live \
+               WHERE o.id = t.replaces_token_id AND o.revoked_at IS NULL)) AS replaced_live, \
+             t.device_id, \
+             (t.revoked_reason IS NOT DISTINCT FROM 'rotated' \
+              AND EXISTS (SELECT 1 FROM forge.tokens n \
+                WHERE n.replaces_token_id = t.id AND n.last_used_at IS NOT NULL) \
+              AND EXISTS (SELECT 1 FROM forge.devices d \
+                WHERE d.id = t.device_id AND d.revoked_at IS NULL)) AS reused \
              FROM forge.tokens t JOIN forge.users u ON u.id = t.user_id \
              WHERE t.public_id = $1",
         )
@@ -102,6 +114,8 @@ pub async fn authenticate(
             display_name,
             kind,
             replaced_live,
+            device_id,
+            reused,
         }) = row
         else {
             // Equal work for a miss; black_box keeps the comparison from
@@ -115,6 +129,24 @@ pub async fn authenticate(
             return Err(rejected("mismatch").with_context("public_id", public_id));
         }
         if revoked {
+            if let (true, Some(device_id)) = (reused, device_id) {
+                // The holder of a rotated-out token is not the PC that uses
+                // its replacement: the whole PC goes (ADR-0044 §5).
+                drop(conn);
+                let ctx = ChangeContext::new(Actor::System, request_id.clone()); // clone: the same request
+                return Err(crate::devices::revoke_for_reuse(
+                    db,
+                    &ctx,
+                    crate::devices::Reuse {
+                        reason: "rotated_token_used",
+                        token_id: id,
+                        device_id,
+                        user: UserId::new(user_id),
+                    },
+                )
+                .await
+                .with_context("public_id", public_id));
+            }
             return Err(rejected("revoked").with_context("public_id", public_id));
         }
         if expired {

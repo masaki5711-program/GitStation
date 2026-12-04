@@ -809,6 +809,14 @@ pub(crate) fn decide(
         // administrator included. Adding one is session-only (above): a
         // token never adds a key; the backstop as for `TokenCreate`.
         (Action::SshKeyList | Action::SshKeyDelete, Resource::Token { owner }) => own_token(*owner),
+        // Plan 24 (ADR-0044 §5): only the presented device token rotates
+        // itself — a session (or any other credential) never does.
+        (Action::DeviceTokenRotate, Resource::Token { owner }) => {
+            if !matches!(principal.credential(), Credential::Token(_)) {
+                return Err(deny(ErrorCode::Forbidden).with_context("reason", "token_required"));
+            }
+            own_token(*owner)
+        }
         // ADR-0038 §3.5: one's own delegation, for nobody else — an
         // administrator included. Setting one is a person's, in a session
         // (above).
@@ -1934,6 +1942,7 @@ pub(crate) fn decide(
             | Action::SshKeyList
             | Action::SshKeyAdd
             | Action::SshKeyDelete
+            | Action::DeviceTokenRotate
             | Action::ApprovalDelegationRead
             | Action::ApprovalDelegationManage
             | Action::NotificationPreferencesRead

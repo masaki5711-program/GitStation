@@ -27,9 +27,9 @@ gstn と Claude Code を GitStation につなぐには、今は画面でトー�
      ほかのホスト・`localhost`・パラメータから受け取ったホストには決して戻さない。ポートは明示で 1024〜65535（DB の CHECK
      `device_authorizations_redirect_host` / `_redirect_port` も確かめる）。`state` は `[A-Za-z0-9-._~]` の 1〜128 文字だけをそのまま返す
      （gstn が自分の値と比べる）。「キャンセル」は行を作らず `error=access_denied` で戻す（P3）。
-   - gstn は `code`・`code_verifier`・待ち受けたポートで交換し、2 つのトークンを **一度だけ** 受け取る。S256(verifier) が challenge と
-     違えば `pkce_mismatch`、ポートが違えば `redirect_mismatch`（どちらも何も書かない。コードは持ち主が期限まで使える）。使用済みは
-     `consumed`、期限切れは `expired`（FG-AUTH-0033）。コードの照合・比較の手がかりを人が見比べる必要は無く、ポーリングも無い。
+   - gstn は `code`・`code_verifier`・待ち受けたホストとポートで交換し、2 つのトークンを **一度だけ** 受け取る。S256(verifier) が
+     challenge と違えば `pkce_mismatch`、ホストかポートが違えば `redirect_mismatch`（監査しない失敗の回数 `failed_exchanges` だけを
+     数え、**3 回目の失敗でコードを expired にする**: `too_many_attempts`）。使用済みは `consumed`、期限切れは `expired`（FG-AUTH-0033）。コードの照合・比較の手がかりを人が見比べる必要は無く、ポーリングも無い。
 2. **デバイスコード（予備、ローカルのブラウザが無いとき: SSH 先など）**。RFC 8628 の形（`kind = device_code`）。
    - PC（gstn）が開始を頼むと、サーバーは **device_code**（`fgd_` + 256 bit の乱数の 16 進。保存するのは SHA-256 だけ、
      forge_ro には見せない）と **user_code**（20 文字の英字 `BCDFGHJKLMNPQRSTVWXZ` から 8 文字、約 34.6 bit。母音が無いので語にならず、
@@ -47,7 +47,9 @@ gstn と Claude Code を GitStation につなぐには、今は画面でトー�
    - **承認はブラウザのセッションの本人だけ**（トークンからは不可。`authorize()` が決め、forge-db も `session_required` で断る）。
    - 状態は **pending → approved / denied / expired、approved → consumed / expired** だけ（DB のガード
      `device_authorizations_guard`。終わった状態は変わらず、種類・秘密のハッシュ・challenge・戻し先も変わらない）。期限を過ぎた行は
-     次の問い合わせ・交換で expired にする。
+     次の問い合わせ・交換、または worker の掃除（`device_sweep`、60 秒ごと）で expired にする。
+   - `slow_down` の判定と問い合わせ時刻の記録は 1 つの `UPDATE … RETURNING`（同時の問い合わせは 1 つだけが答えを受け取り、残りは
+     `slow_down`）。
    - **トークンを渡すのは一度だけ**: 同じトランザクションで PC（`forge.devices`）と 2 つのトークンを作り、行を consumed にする。
      この書き込みの actor は **承認した本人**（承認がその人の判断なので。`source_ip` は PC）。監査は
      `device_authorization.consumed`・`device.created`・`token.created` × 2（イベント `token.created` × 2）。
@@ -59,10 +61,16 @@ gstn と Claude Code を GitStation につなぐには、今は画面でトー�
    トークンを 1 つ受け取れる（`tokens.replaces_token_id` = 古いトークン。名前・スコープ・is_agent・device_id は古いものと同じで、
    DB のトリガー `tokens_device_guard` も確かめる）。
    - 古いトークンは **新しいトークンが初めて使われたとき** に失効（`revoked_reason = 'rotated'`、監査 `token.revoked`）。
-     使われなくても **24 時間** で失効（worker の掃除。P1 は forge-db の関数まで、仕事の登録は P4）。
-   - 1 つのトークンの置き換えは 1 回だけ（部分一意索引）。2 度目は FG-AUTH-0034（`reason=already_replaced`）。
+     使われなくても **24 時間** で失効（worker の `device_sweep`。1 行ずつの変更で、失敗した行は `error_code` 付きで記録して次へ進む）。
+   - 更新は自分の操作 `DeviceTokenRotate` で決める（**トークンでだけ**、自分のトークンだけ、`api` スコープ。セッションからは不可）。
+     置き換えるのは **その要求が認証に使ったトークン** で、所有者が呼び手と違えば FG-AUTH-0034 `owner_mismatch`。
      残りが 14 日以上は `too_early`、PC に結びつかないトークンは `not_device_bound`、取り消した PC は `device_revoked`、
      失効・期限切れのトークンは認証の段階で FG-AUTH-0001。
+   - **再利用の検出**: 1 つのトークンの置き換えは 1 回だけ（部分一意索引）。置き換え済みのトークンでもう一度更新しようとした
+     （`replaced_token_rotated`）、または新しいトークンが使われた後に古いトークンが使われた（`rotated_token_used`）ときは、
+     トークンが 2 か所にあるとみなし、**その PC をまるごと取り消す**（actor `system`、監査 `device.revoked` に `reason = token_reuse`）。
+     答えは FG-AUTH-0035 `DeviceTokenReuseDetected`（alert、runbook `device-token-reuse`）。24 時間の掃除で失効した古いトークン
+     （新しいトークンが一度も使われていない）は再利用とみなさず、ふつうの失効（FG-AUTH-0001）。
    - 置き換えはトークンからのトークンの発行ではない（ADR-0019 Amendment 2026-12-04）。
 6. **PC の取り消し = その PC のトークンをすべて失効**（`devices.revoked_at`、トークンは `revoked_reason = 'device_revoked'`）。
    1 つの変更で、監査は `device.revoked` と失効したトークンごとの `token.revoked`（イベントも）。取り消した PC には置き換えも
@@ -76,7 +84,15 @@ gstn と Claude Code を GitStation につなぐには、今は画面でトー�
 8. **監査とエラー**（Keycloak の SSO が身元、承認はそのセッション）: 監査の resource は承認の行が `device_authorization`（id）、PC とトークンは所有者（`user`, user_id。ADR-0019 §5）。
    新しいエラーは FG-AUTH-0033 `DeviceCodeInvalid`（知らない・期限切れ・使用済みのコード、承認できない状態）と FG-AUTH-0034
    `DeviceTokenRotationRefused`。ポーリングの `authorization_pending`・`slow_down`・`access_denied`・`expired_token` は
-   エラーではなく問い合わせの答え（P2 で RFC 8628 の 400 の形に描く）。ルート・権限の表・FG-AUTH-0035〜0036・メトリクスは P2。
+   エラーではなく問い合わせの答え（P2 で RFC 8628 の 400 の形に描く）。FG-AUTH-0035 `DeviceTokenReuseDetected` は上の再利用の検出。
+   ルート・残りの権限の表・メトリクスは P2。
+9. **P2（ルート）で必ず満たすこと**（P1 のレビューで決めた要件。コードは P2）:
+   - 匿名の開始（デバイスコードの開始、ループバックの交換）には **送信元アドレスごとの回数の制限** を付ける（429、登録済みのコード）。
+   - 承認の画面（`/-/connect` とデバイスコードの入力）は **POST だけ**で決め、**CSRF の対策**（セッションに結びつくトークンと
+     Origin の確認）を付ける。GET は同意の画面を出すだけで何も書かない。
+   - 同意の画面には **PC 名と戻し先のポート**（ループバック）、PC 名・要求元 IP・コード（デバイスコード）を出す。
+   - デバイスコードで要求元のアドレスと承認する人のアドレスが違うときは、警告だけでなく **明示の 2 度目の確認**（「別の場所の PC を
+     承認します」のチェック）を求めてから承認する。
 
 ## Alternatives Considered
 
@@ -114,7 +130,7 @@ gstn と Claude Code を GitStation につなぐには、今は画面でトー�
 - PC 単位で一覧・取り消しができ、紛失した PC を 1 回で止められる。
 
 ### Negative
-- テーブル 2 つと tokens の列 2 つ、ガードのトリガー 3 つが増える。
+- テーブル 2 つと tokens の列 2 つ、ガードのトリガー 3 つ、worker の仕事 1 つ（`device_sweep`）、操作 1 つ（`DeviceTokenRotate`）が増える。
 - device_authorizations の古い行の削除（保持の期間）は後で決める（P6 の doctor と合わせる）。
 
 ### Risks
@@ -124,6 +140,7 @@ gstn と Claude Code を GitStation につなぐには、今は画面でトー�
 - **デバイスコードの横取り（フィッシング）**: 攻撃者が自分の PC で開始したコードを本人に承認させる。→ 承認の画面に PC 名・要求元 IP・
   コードを出し、IP が違えば警告する。承認はセッションの本人だけ。
 - **device_code の総当たり**: 256 bit でハッシュだけを保存。user_code（約 34.6 bit）は承認にセッションが要り、10 分で切れる。
-  開始と承認の回数の制限は P2。
-- **置き換えの応答の紛失**: 新しいトークンを受け取れなかった PC は 2 度目の置き換えができない（`already_replaced`）。古いトークンは
-  24 時間の掃除までは使える。→ gstn は `gstn setup` をやり直す（P4 で案内）。
+  開始の回数の制限は P2（§9）。ループバックのコードは 3 回の失敗で使えなくなる。
+- **置き換えの応答の紛失**: 新しいトークンを受け取れなかった PC が古いトークンでもう一度更新すると、再利用とみなされて PC が
+  取り消される（FG-AUTH-0035）。漏えいを見逃さないことを優先した。→ gstn は更新を自動で再試行しない。古いトークンは 24 時間の掃除までは
+  使えるので、gstn はその間に `gstn setup` のやり直しを案内する（P4）。

@@ -278,6 +278,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         // Plan 24: connecting a PC (never a merge's).
         | ErrorCode::DeviceCodeInvalid
         | ErrorCode::DeviceTokenRotationRefused
+        | ErrorCode::DeviceTokenReuseDetected
         | ErrorCode::OrgClaimsInvalid
         | ErrorCode::OrgBindingInvalid
         | ErrorCode::OrgUnitNotInMaster

@@ -1388,6 +1388,7 @@ const DEVICE_AUTHZ_APP_INSERT: &[&str] = &[
 const DEVICE_AUTHZ_APP_UPDATE: &[&str] = &[
     "state",
     "last_polled_at",
+    "failed_exchanges",
     "approved_by",
     "approved_ip",
     "decided_at",

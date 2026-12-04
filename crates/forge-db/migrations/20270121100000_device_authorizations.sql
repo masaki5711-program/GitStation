@@ -23,8 +23,9 @@
 --    expired and approved -> consumed / expired; a finished row never
 --    changes (device_authorizations_guard). approved_by / approved_ip /
 --    decided_at are written by the approval (decided_at by a denial too),
---    device_id and consumed_at by the consumption. last_polled_at is
---    unaudited (the slow_down check). Audited on ('device_authorization',
+--    device_id and consumed_at by the consumption. last_polled_at (the
+--    slow_down check) and failed_exchanges (wrong loopback exchanges; the
+--    third expires the code) are unaudited. Audited on ('device_authorization',
 --    id): device_authorization.started / .approved / .denied / .expired /
 --    .consumed.
 --
@@ -115,6 +116,8 @@ CREATE TABLE forge.device_authorizations (
     created_at           timestamptz NOT NULL DEFAULT now(),
     expires_at           timestamptz NOT NULL,
     last_polled_at       timestamptz,
+    failed_exchanges     smallint NOT NULL DEFAULT 0
+        CONSTRAINT device_authorizations_failed_exchanges CHECK (failed_exchanges BETWEEN 0 AND 10),
     approved_by          bigint REFERENCES forge.users (id),
     approved_ip          inet,
     decided_at           timestamptz,
@@ -159,6 +162,9 @@ CREATE UNIQUE INDEX device_authorizations_pending_user_code
 -- An approver's history.
 CREATE INDEX device_authorizations_approved_by ON forge.device_authorizations (approved_by)
     WHERE approved_by IS NOT NULL;
+-- The worker's expiry sweep (open rows past their time).
+CREATE INDEX device_authorizations_open_expiry ON forge.device_authorizations (expires_at)
+    WHERE state IN ('pending', 'approved');
 
 CREATE FUNCTION forge.device_authorizations_guard() RETURNS trigger
     LANGUAGE plpgsql
@@ -201,8 +207,8 @@ BEGIN
             MESSAGE = 'a decided authorization on forge.device_authorizations keeps its decision';
     END IF;
     IF NEW.state = OLD.state THEN
-        -- Only the unaudited poll time may change without a transition,
-        -- and never on a finished row.
+        -- Only the unaudited poll time and failure count (never down) may
+        -- change without a transition, and never on a finished row.
         IF OLD.state IN ('denied', 'expired', 'consumed') AND NEW IS DISTINCT FROM OLD THEN
             RAISE EXCEPTION USING ERRCODE = 'XF001',
                 MESSAGE = 'a finished authorization on forge.device_authorizations never changes';
@@ -213,7 +219,8 @@ BEGIN
            OR NEW.decided_request_id IS DISTINCT FROM OLD.decided_request_id
            OR NEW.device_id IS DISTINCT FROM OLD.device_id
            OR NEW.consumed_at IS DISTINCT FROM OLD.consumed_at
-           OR NEW.consumed_request_id IS DISTINCT FROM OLD.consumed_request_id THEN
+           OR NEW.consumed_request_id IS DISTINCT FROM OLD.consumed_request_id
+           OR NEW.failed_exchanges < OLD.failed_exchanges THEN
             RAISE EXCEPTION USING ERRCODE = 'XF001',
                 MESSAGE = 'an authorization on forge.device_authorizations changes only by a transition';
         END IF;
@@ -248,7 +255,7 @@ CREATE CONSTRAINT TRIGGER audited_change_present
         consumed_at, created_request_id, decided_request_id, consumed_request_id
     ON forge.device_authorizations
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-    EXECUTE FUNCTION forge.audited_change_present('device_authorization', 'id', 'last_polled_at', '');
+    EXECUTE FUNCTION forge.audited_change_present('device_authorization', 'id', 'last_polled_at,failed_exchanges', '');
 ALTER TABLE forge.device_authorizations ENABLE ALWAYS TRIGGER audited_change_present;
 
 -- ── 3. tokens bound to a device ────────────────────────────────────────
@@ -312,10 +319,14 @@ CREATE CONSTRAINT TRIGGER audited_change_present
     EXECUTE FUNCTION forge.audited_change_present('user', 'user_id', 'last_used_at', '');
 ALTER TABLE forge.tokens ENABLE ALWAYS TRIGGER audited_change_present;
 
+-- NOT VALID then VALIDATE: the ADD takes only a brief lock and the scan of
+-- the existing rows runs under SHARE UPDATE EXCLUSIVE (tokens stay usable).
 ALTER TABLE forge.tokens DROP CONSTRAINT tokens_revoked_reason;
 ALTER TABLE forge.tokens ADD CONSTRAINT tokens_revoked_reason CHECK (
     revoked_reason IS NULL
-    OR revoked_reason IN ('revoked', 'user_disabled', 'restore', 'rotated', 'device_revoked'));
+    OR revoked_reason IN ('revoked', 'user_disabled', 'restore', 'rotated', 'device_revoked'))
+    NOT VALID;
+ALTER TABLE forge.tokens VALIDATE CONSTRAINT tokens_revoked_reason;
 
 -- ── grants ─────────────────────────────────────────────────────────────
 GRANT SELECT ON forge.devices TO forge_app;
@@ -327,11 +338,11 @@ GRANT SELECT ON forge.device_authorizations TO forge_app;
 GRANT INSERT (kind, device_code_hash, user_code, auth_code_hash, code_challenge, redirect_host,
     redirect_port, client_name, requested_ip, expires_at, created_request_id)
     ON forge.device_authorizations TO forge_app;
-GRANT UPDATE (state, last_polled_at, approved_by, approved_ip, decided_at, device_id,
+GRANT UPDATE (state, last_polled_at, failed_exchanges, approved_by, approved_ip, decided_at, device_id,
     consumed_at, decided_request_id, consumed_request_id)
     ON forge.device_authorizations TO forge_app;
 GRANT SELECT (id, kind, redirect_host, redirect_port, state, client_name, requested_ip,
-    created_at, expires_at, last_polled_at,
+    created_at, expires_at, last_polled_at, failed_exchanges,
     approved_by, approved_ip, decided_at, device_id, consumed_at, created_request_id,
     decided_request_id, consumed_request_id) ON forge.device_authorizations TO forge_ro;
 

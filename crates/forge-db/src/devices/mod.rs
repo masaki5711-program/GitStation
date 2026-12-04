@@ -59,6 +59,13 @@ pub const DEVICE_SCOPES: &[Scope] = &[Scope::ReadRepository, Scope::WriteReposit
 /// The longest PC name, in characters (the token names add a prefix and
 /// stay within 100).
 pub const MAX_CLIENT_NAME_CHARS: usize = 80;
+/// Wrong loopback exchanges (verifier, host or port) before the code is
+/// marked expired.
+pub const MAX_EXCHANGE_FAILURES: i16 = 3;
+/// The rows one sweep run handles at most.
+pub const SWEEP_BATCH: i64 = 100;
+/// The worker's audit label for the reuse detection's revocation.
+const REUSE_ACTOR_LABEL: &str = "forge-reuse-detection";
 /// The tokens one connection creates.
 const TOKENS_PER_DEVICE: i64 = 2;
 /// User codes drawn before giving up on a collision with a pending one.
@@ -575,18 +582,27 @@ pub async fn approve_loopback(
 ///
 /// Errors: `FG-AUTH-0033` with `reason` = `unknown`, `consumed`,
 /// `expired` (marked expired), `pkce_mismatch` or `redirect_mismatch`
-/// (nothing written: the code stays usable by its holder until it
-/// expires); `FG-AUTH-0008 reason=active_limit` / `owner_disabled` as
-/// [`poll`].
+/// (another host or port than the approved redirect's: only the unaudited
+/// failure count is written), `too_many_attempts` (the
+/// [`MAX_EXCHANGE_FAILURES`]th failure: the code is marked expired);
+/// `FG-AUTH-0008 reason=active_limit` / `owner_disabled` as [`poll`].
 pub async fn exchange(
     db: &Db,
     ctx: &ChangeContext,
     code: &AuthCode,
     code_verifier: &str,
+    redirect_host: LoopbackHost,
     redirect_port: u16,
 ) -> Result<Connected, ForgeError> {
     let hash = code.sha256();
-    type Row = (i64, String, Option<i64>, Option<String>, Option<i32>);
+    type Row = (
+        i64,
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+    );
     let row: Option<Row> = db
         .within("devices.exchange", async {
             let mut conn = db
@@ -595,7 +611,7 @@ pub async fn exchange(
                 .await
                 .map_err(|e| query_error("devices.exchange.acquire", e))?;
             sqlx::query_as(
-                "SELECT id, state, approved_by, code_challenge, redirect_port \
+                "SELECT id, state, approved_by, code_challenge, redirect_host, redirect_port \
                  FROM forge.device_authorizations WHERE auth_code_hash = $1",
             )
             .bind(hash.as_slice())
@@ -604,7 +620,7 @@ pub async fn exchange(
             .map_err(|e| query_error("devices.exchange.lookup", e))
         })
         .await?;
-    let Some((id, state, approved_by, challenge, port)) = row else {
+    let Some((id, state, approved_by, challenge, host, port)) = row else {
         return Err(invalid("unknown"));
     };
     match state.as_str() {
@@ -612,22 +628,74 @@ pub async fn exchange(
         "approved" => {}
         _ => return Err(invalid("expired").with_context("authorization", id)),
     }
-    let (Some(approver), Some(challenge), Some(port)) = (approved_by, challenge, port) else {
+    let (Some(approver), Some(challenge), Some(host), Some(port)) =
+        (approved_by, challenge, host, port)
+    else {
         return Err(ForgeError::new(ErrorCode::CredentialDataInvalid)
             .with_context("reason", "loopback_fields_missing")
             .with_context("authorization", id));
     };
-    if !device_code::pkce_matches(code_verifier, &challenge) {
-        return Err(invalid("pkce_mismatch").with_context("authorization", id));
-    }
-    if i32::from(redirect_port) != port {
-        return Err(invalid("redirect_mismatch").with_context("authorization", id));
+    let failure = if !device_code::pkce_matches(code_verifier, &challenge) {
+        Some("pkce_mismatch")
+    } else if host != redirect_host.as_str() || i32::from(redirect_port) != port {
+        Some("redirect_mismatch")
+    } else {
+        None
+    };
+    if let Some(reason) = failure {
+        return Err(failed_exchange(db, ctx, id, reason).await);
     }
     match consume(db, ctx, id, UserId::new(approver)).await? {
         Poll::Connected(c) => Ok(c),
         Poll::Pending | Poll::SlowDown | Poll::Denied | Poll::Expired => {
             Err(invalid("expired").with_context("authorization", id))
         }
+    }
+}
+
+/// Count one failed exchange of authorization `id` (unaudited); the
+/// [`MAX_EXCHANGE_FAILURES`]th marks it expired. The error to answer.
+async fn failed_exchange(
+    db: &Db,
+    ctx: &ChangeContext,
+    id: i64,
+    reason: &'static str,
+) -> ForgeError {
+    let counted: Result<Option<i16>, ForgeError> = db
+        .within("devices.exchange.failed", async {
+            let mut conn = db
+                .write_pool()
+                .acquire()
+                .await
+                .map_err(|e| query_error("devices.exchange.failed.acquire", e))?;
+            sqlx::query_scalar(
+                "UPDATE forge.device_authorizations SET failed_exchanges = failed_exchanges + 1 \
+                 WHERE id = $1 AND state = 'approved' RETURNING failed_exchanges",
+            )
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| query_error("devices.exchange.failed", e))
+        })
+        .await;
+    match counted {
+        // Answered meanwhile (consumed or expired): the plain refusal.
+        Ok(None) => invalid(reason).with_context("authorization", id),
+        Ok(Some(n)) if n < MAX_EXCHANGE_FAILURES => invalid(reason)
+            .with_context("authorization", id)
+            .with_context("failed_exchanges", n),
+        Ok(Some(n)) => match expire_if(db, ctx, id, true).await {
+            Ok(_) => invalid("too_many_attempts")
+                .with_context("authorization", id)
+                .with_context("last_failure", reason)
+                .with_context("failed_exchanges", n),
+            Err(e) => e
+                .with_context("authorization", id)
+                .with_context("last_failure", reason),
+        },
+        Err(e) => e
+            .with_context("authorization", id)
+            .with_context("last_failure", reason),
     }
 }
 
@@ -681,30 +749,27 @@ pub async fn poll(db: &Db, ctx: &ChangeContext, code: &DeviceCode) -> Result<Pol
                 .acquire()
                 .await
                 .map_err(|e| query_error("devices.poll.acquire", e))?;
+            // One statement: the slow_down check and the poll time are
+            // decided together, so concurrent polls get one answer and
+            // slow_down for the rest (a second UPDATE waits for the first's
+            // row lock and then sees its poll time).
             let row: Option<Row> = sqlx::query_as(
-                "SELECT id, state, approved_by, \
-                 (last_polled_at IS NOT NULL \
-                  AND last_polled_at > now() - make_interval(secs => $2)) AS too_fast, \
-                 expires_at <= now() AS expired \
-                 FROM forge.device_authorizations WHERE device_code_hash = $1",
+                "WITH found AS (SELECT id, state, approved_by, expires_at \
+                   FROM forge.device_authorizations WHERE device_code_hash = $1), \
+                 touched AS (UPDATE forge.device_authorizations d SET last_polled_at = now() \
+                   FROM found WHERE d.id = found.id AND d.state IN ('pending', 'approved') \
+                   AND (d.last_polled_at IS NULL \
+                        OR d.last_polled_at <= now() - make_interval(secs => $2)) \
+                   RETURNING d.id) \
+                 SELECT found.id, found.state, found.approved_by, \
+                 NOT EXISTS (SELECT 1 FROM touched) AS too_fast, \
+                 found.expires_at <= now() AS expired FROM found",
             )
             .bind(hash.as_slice())
             .bind(secs(POLL_INTERVAL) as f64)
             .fetch_optional(&mut *conn)
             .await
-            .map_err(|e| query_error("devices.poll.lookup", e))?;
-            if let Some((id, state, _, false, _)) = &row {
-                if state == "pending" || state == "approved" {
-                    sqlx::query(
-                        "UPDATE forge.device_authorizations SET last_polled_at = now() \
-                         WHERE id = $1 AND state IN ('pending', 'approved')",
-                    )
-                    .bind(*id)
-                    .execute(&mut *conn)
-                    .await
-                    .map_err(|e| query_error("devices.poll.touch", e))?;
-                }
-            }
+            .map_err(|e| query_error("devices.poll", e))?;
             Ok(row)
         })
         .await?;
@@ -737,6 +802,12 @@ pub async fn poll(db: &Db, ctx: &ChangeContext, code: &DeviceCode) -> Result<Pol
 
 /// Mark a pending or approved authorization whose time is up as expired.
 async fn expire(db: &Db, ctx: &ChangeContext, id: i64) -> Result<Poll, ForgeError> {
+    expire_if(db, ctx, id, false).await
+}
+
+/// Mark a pending or approved authorization as expired: when its time is
+/// up, or at once with `now` (too many failed exchanges).
+async fn expire_if(db: &Db, ctx: &ChangeContext, id: i64, now: bool) -> Result<Poll, ForgeError> {
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let state: Option<(String, bool)> = tx
         .step(|c| async move {
@@ -751,7 +822,7 @@ async fn expire(db: &Db, ctx: &ChangeContext, id: i64) -> Result<Poll, ForgeErro
         })
         .await?;
     match state {
-        Some((s, true)) if s == "pending" || s == "approved" => {
+        Some((s, due)) if (due || now) && (s == "pending" || s == "approved") => {
             expire_on(&mut tx, id).await?;
             tx.commit(expired_record(id))
                 .await?
@@ -954,7 +1025,8 @@ async fn lock_owner(tx: &mut ChangeTx, user: UserId) -> Result<(), ForgeError> {
 // ── rotation ─────────────────────────────────────────────────────────────
 
 /// Replace the device token `token_id` (the credential of `ctx`; the
-/// caller checks that it is the presented token) with a new one: the same
+/// caller checks that it is the presented token), owned by `caller`, with a
+/// new one: the same
 /// owner, device, name, scopes and is_agent, [`DEVICE_TOKEN_EXPIRY`], and
 /// `replaces_token_id = token_id`. One `token.rotated` audit row on the
 /// owner and one `token.created` event. Not limited by the active-token
@@ -962,10 +1034,18 @@ async fn lock_owner(tx: &mut ChangeTx, user: UserId) -> Result<(), ForgeError> {
 /// first used or [`REPLACED_GRACE`] has passed.
 ///
 /// Errors (nothing written): `FG-AUTH-0034` with `reason` =
-/// `not_device_bound`, `revoked` (revoked or expired), `already_replaced`,
-/// `device_revoked`, `too_early` (with `expires_at`); `FG-REPO-0005` for an
-/// unknown token; `FG-AUTH-0008 reason=owner_disabled`.
-pub async fn rotate(db: &Db, ctx: &ChangeContext, token_id: i64) -> Result<Issued, ForgeError> {
+/// `owner_mismatch` (the token is not `caller`'s), `not_device_bound`,
+/// `revoked` (revoked or expired), `device_revoked`, `too_early` (with
+/// `expires_at`); `FG-REPO-0005` for an unknown token; `FG-AUTH-0008
+/// reason=owner_disabled`. A token that was already replaced is a reuse:
+/// its whole device is revoked ([`revoke_for_reuse`]) and the answer is
+/// `FG-AUTH-0035 reason=replaced_token_rotated`.
+pub async fn rotate(
+    db: &Db,
+    ctx: &ChangeContext,
+    token_id: i64,
+    caller: UserId,
+) -> Result<Issued, ForgeError> {
     let mut tx = ChangeTx::begin(db, ctx).await?;
     // Unlocked first: the owner and device to lock in order.
     let head: Option<(i64, Option<i64>)> = tx
@@ -980,6 +1060,12 @@ pub async fn rotate(db: &Db, ctx: &ChangeContext, token_id: i64) -> Result<Issue
     let Some((user_id, device_id)) = head else {
         return Err(not_found("token"));
     };
+    if user_id != caller.get() {
+        tx.rollback("token.rotated").await;
+        return Err(rotation_refused("owner_mismatch", token_id)
+            .with_context("user", caller.get())
+            .with_context("owner", user_id));
+    }
     let Some(device_id) = device_id else {
         return Err(rotation_refused("not_device_bound", token_id));
     };
@@ -1027,9 +1113,18 @@ pub async fn rotate(db: &Db, ctx: &ChangeContext, token_id: i64) -> Result<Issue
         return Err(rotation_refused("revoked", token_id));
     }
     if replaced {
-        return Err(
-            rotation_refused("already_replaced", token_id).with_context("device_id", device_id)
-        );
+        tx.rollback("token.rotated").await;
+        return Err(revoke_for_reuse(
+            db,
+            ctx,
+            Reuse {
+                reason: "replaced_token_rotated",
+                token_id,
+                device_id,
+                user,
+            },
+        )
+        .await);
     }
     if too_early {
         return Err(rotation_refused("too_early", token_id).with_context("expires_at", expires_at));
@@ -1125,10 +1220,20 @@ async fn retire(db: &Db, ctx: &ChangeContext, token_id: i64) -> Result<bool, For
     Ok(true)
 }
 
+/// What one sweep run did: the rows it finished, and each row that failed
+/// (the run goes on past a failed row; the caller logs each with its
+/// `error_code`).
+#[derive(Debug, Default)]
+pub struct Swept {
+    pub done: u64,
+    pub failed: Vec<(i64, ForgeError)>,
+}
+
 /// Retire up to `max` replaced tokens whose replacement is older than
 /// [`REPLACED_GRACE`] and was never used (the worker's sweep; `ctx` is the
-/// system's). Each is its own change; returns how many were retired.
-pub async fn sweep_replaced(db: &Db, ctx: &ChangeContext, max: i64) -> Result<u64, ForgeError> {
+/// system's). Each is its own change (row-locked, so two workers never
+/// retire one twice); `failed` names the replacement token ids.
+pub async fn sweep_replaced(db: &Db, ctx: &ChangeContext, max: i64) -> Result<Swept, ForgeError> {
     let ids: Vec<i64> = db
         .within("devices.sweep_replaced", async {
             let mut conn = db
@@ -1148,13 +1253,92 @@ pub async fn sweep_replaced(db: &Db, ctx: &ChangeContext, max: i64) -> Result<u6
             .map_err(|e| query_error("devices.sweep_replaced", e))
         })
         .await?;
-    let mut retired = 0;
+    let mut swept = Swept::default();
     for id in ids {
-        if retire(db, ctx, id).await? {
-            retired += 1;
+        match retire(db, ctx, id).await {
+            Ok(true) => swept.done += 1,
+            Ok(false) => {}
+            Err(e) => swept.failed.push((id, e)),
         }
     }
-    Ok(retired)
+    Ok(swept)
+}
+
+/// Mark up to `max` pending or approved authorizations past their time as
+/// expired (the worker's sweep; `ctx` is the system's): one
+/// `device_authorization.expired` audit row each, its own change (the row
+/// is re-checked under its lock). `failed` names the authorization ids.
+pub async fn sweep_expired_authorizations(
+    db: &Db,
+    ctx: &ChangeContext,
+    max: i64,
+) -> Result<Swept, ForgeError> {
+    let ids: Vec<i64> = db
+        .within("devices.sweep_expired", async {
+            let mut conn = db
+                .write_pool()
+                .acquire()
+                .await
+                .map_err(|e| query_error("devices.sweep_expired.acquire", e))?;
+            sqlx::query_scalar(
+                "SELECT id FROM forge.device_authorizations \
+                 WHERE state IN ('pending', 'approved') AND expires_at <= now() \
+                 ORDER BY expires_at, id LIMIT $1",
+            )
+            .bind(max)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| query_error("devices.sweep_expired", e))
+        })
+        .await?;
+    let mut swept = Swept::default();
+    for id in ids {
+        match expire(db, ctx, id).await {
+            Ok(Poll::Expired) => swept.done += 1,
+            // Answered meanwhile (consumed, or another sweep).
+            Ok(Poll::Pending | Poll::SlowDown | Poll::Denied | Poll::Connected(_)) => {}
+            Err(e) if e.code() == ErrorCode::DeviceCodeInvalid => {}
+            Err(e) => swept.failed.push((id, e)),
+        }
+    }
+    Ok(swept)
+}
+
+// ── reuse detection ──────────────────────────────────────────────────────
+
+/// A replaced device token presented again (ADR-0044 §5).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reuse {
+    /// `replaced_token_rotated` or `rotated_token_used`.
+    pub reason: &'static str,
+    pub token_id: i64,
+    pub device_id: i64,
+    /// The owner.
+    pub user: UserId,
+}
+
+/// Revoke the whole device of a reused token, as the system (one
+/// `device.revoked` audit row with `reason = token_reuse`), and return the
+/// alert to answer: `FG-AUTH-0035` with `reason`, `token_id`, `device_id`,
+/// `user`, and `revoke=failed` / `revoke_error` when the revocation itself
+/// failed (the device is then still connected).
+pub(crate) async fn revoke_for_reuse(db: &Db, ctx: &ChangeContext, reuse: Reuse) -> ForgeError {
+    let mut system = ChangeContext::new(Actor::System, ctx.request_id.clone()); // clone: the same request
+    system.actor_label = Some(REUSE_ACTOR_LABEL.to_owned());
+    system.source_ip = ctx.source_ip;
+    system.credential_id = Some(reuse.token_id);
+    let err = ForgeError::new(ErrorCode::DeviceTokenReuseDetected)
+        .with_context("reason", reuse.reason)
+        .with_context("token_id", reuse.token_id)
+        .with_context("device_id", reuse.device_id)
+        .with_context("user", reuse.user.get());
+    match revoke_with(db, &system, reuse.device_id, Some("token_reuse")).await {
+        Ok(RevokeOutcome::Revoked { tokens }) => err.with_context("revoked_tokens", tokens),
+        Ok(RevokeOutcome::AlreadyRevoked) => err.with_context("revoke", "already_revoked"),
+        Err(e) => err
+            .with_context("revoke", "failed")
+            .with_context("revoke_error", e.code().id()),
+    }
 }
 
 // ── the owner's PCs ──────────────────────────────────────────────────────
@@ -1261,6 +1445,17 @@ pub async fn revoke(
     ctx: &ChangeContext,
     device_id: i64,
 ) -> Result<RevokeOutcome, ForgeError> {
+    revoke_with(db, ctx, device_id, None).await
+}
+
+/// [`revoke`], with a `reason` in the `device.revoked` audit row (the
+/// reuse detection's `token_reuse`).
+async fn revoke_with(
+    db: &Db,
+    ctx: &ChangeContext,
+    device_id: i64,
+    reason: Option<&'static str>,
+) -> Result<RevokeOutcome, ForgeError> {
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let row: Option<(i64, bool)> = tx
         .step(|c| async move {
@@ -1319,7 +1514,17 @@ pub async fn revoke(
             "device.revoked",
             USER_RESOURCE,
             user_id,
-            json!({ "device_id": device_id, "user_id": user_id, "token_ids": token_ids }),
+            match reason {
+                Some(reason) => json!({
+                    "device_id": device_id,
+                    "user_id": user_id,
+                    "token_ids": token_ids,
+                    "reason": reason,
+                }),
+                None => {
+                    json!({ "device_id": device_id, "user_id": user_id, "token_ids": token_ids })
+                }
+            },
         ),
         affected,
         events,

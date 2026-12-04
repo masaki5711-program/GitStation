@@ -256,6 +256,12 @@ actions! {
     /// `DELETE /api/v1/user/ssh-keys/{id}`: one's own key (`api`); another
     /// user's is not found, administrators included.
     SshKeyDelete,
+    // --- REST API: connected PCs (plan 24, ADR-0044) ---
+    /// A device-bound token replaces itself (ADR-0044 §5, ADR-0019
+    /// Amendment 2026-12-04): one's own token, presented as a token only
+    /// (a session never rotates one), `api` scope. Not a token minting a
+    /// token: same device, scopes and is_agent; forge-db refuses any other.
+    DeviceTokenRotate,
     // --- REST API: delegation of approvals (ADR-0038 §3.5) ---
     /// `GET /api/v1/user/approval-delegation`: one's own delegation and
     /// the delegations naming oneself (`read_api`); nobody else's,
@@ -1158,6 +1164,7 @@ impl Action {
             | Action::UserRename
             | Action::TokenRevoke
             | Action::SshKeyDelete
+            | Action::DeviceTokenRotate
             | Action::NotificationPreferencesWrite
             | Action::NotificationInboxUpdate
             | Action::AdminSessionRevoke
@@ -1309,6 +1316,7 @@ impl Action {
             | Action::SshKeyList
             | Action::SshKeyAdd
             | Action::SshKeyDelete
+            | Action::DeviceTokenRotate
             | Action::ApprovalDelegationRead
             | Action::ApprovalDelegationManage
             | Action::UserCreate
@@ -1511,6 +1519,7 @@ impl Action {
             | Action::SshKeyList
             | Action::SshKeyAdd
             | Action::SshKeyDelete
+            | Action::DeviceTokenRotate
             | Action::ApprovalDelegationRead
             | Action::ApprovalDelegationManage
             | Action::UserCreate

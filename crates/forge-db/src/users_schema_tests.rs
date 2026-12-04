@@ -186,7 +186,7 @@ async fn every_audited_table_has_its_audit_trigger() {
                 name: "device_authorizations".into(),
                 audit_resource: AuditResource::Literal("device_authorization".into()),
                 audit_id_column: "id".into(),
-                unaudited_columns: s(&["last_polled_at"]),
+                unaudited_columns: s(&["last_polled_at", "failed_exchanges"]),
                 txn_audited_columns: vec![],
             },
             AuditedTable {

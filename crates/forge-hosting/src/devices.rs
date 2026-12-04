@@ -13,15 +13,13 @@
 //!   PC's tokens (the loader picks it), and the command revokes that
 //!   token's PC;
 //! - starting and polling are the PC's, anonymous (P2 makes them public
-//!   actions); a rotation is the presented device token's own (P2 adds its
-//!   action; the command requires a token credential and rotates exactly
-//!   the request's token).
+//!   actions); a rotation is decided by its own action `DeviceTokenRotate`
+//!   (a token only, one's own; the command rotates exactly the request's
+//!   token).
 
 use std::net::IpAddr;
 
-use forge_auth::{
-    Action, Authorized, Credential, Principal, TokenCtx, TokenOwnerCtx, TokenRequestCtx,
-};
+use forge_auth::{Action, Authorized, Credential, TokenCtx, TokenOwnerCtx, TokenRequestCtx};
 use forge_core::device_code;
 use forge_core::UserId;
 use forge_db::change::{Actor, ChangeContext};
@@ -121,6 +119,7 @@ impl Hosting {
         source_ip: Option<IpAddr>,
         code: &str,
         code_verifier: &str,
+        redirect_host: LoopbackHost,
         redirect_port: u16,
     ) -> Result<Connected, ForgeError> {
         let code = device_code::parse_auth_code(code).map_err(|_| {
@@ -131,6 +130,7 @@ impl Hosting {
             &anonymous(request, source_ip),
             &code,
             code_verifier,
+            redirect_host,
             redirect_port,
         )
         .await
@@ -216,28 +216,32 @@ impl Hosting {
         .await
     }
 
-    /// Replace the presented device token (ADR-0044 §3, ADR-0019
-    /// Amendment 2026-12-04). Only a personal access token rotates, and
-    /// only itself: another credential is `FG-AUTH-0034
-    /// reason=not_device_bound`.
+    /// Replace the presented device token (`DeviceTokenRotate`, ADR-0044
+    /// §5, ADR-0019 Amendment 2026-12-04). The proof's token must be the
+    /// token the request authenticated with (the loader builds it from
+    /// that credential; anything else is `FG-SYS-0001
+    /// reason=rotation_not_presented_token`), and forge-db refuses a token
+    /// whose owner is not the caller (`FG-AUTH-0034 reason=owner_mismatch`).
     pub async fn rotate_device_token(
         &self,
-        principal: &Principal,
+        proof: &Authorized<TokenCtx>,
         request: &WriteRequest,
     ) -> Result<IssuedDeviceToken, ForgeError> {
-        let (Credential::Token(_), Some(token_id), Some(user)) = (
-            principal.credential(),
-            request.credential_id,
-            principal.user(),
-        ) else {
-            return Err(ForgeError::new(ErrorCode::DeviceTokenRotationRefused)
-                .with_context("reason", "not_device_bound")
-                .with_context("credential", "not_a_token"));
-        };
+        require(proof.action(), Action::DeviceTokenRotate)?;
+        let user = caller(proof)?;
+        let token_id = *proof.id();
+        if !matches!(proof.principal().credential(), Credential::Token(_))
+            || request.credential_id != Some(token_id)
+        {
+            return Err(ForgeError::new(ErrorCode::Internal)
+                .with_context("reason", "rotation_not_presented_token")
+                .with_context("token_id", token_id));
+        }
         devices::rotate(
             &self.db,
-            &change_context(request, principal, user),
+            &change_context(request, proof.principal(), user),
             token_id,
+            user,
         )
         .await
     }

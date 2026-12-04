@@ -455,12 +455,14 @@ async fn rotation_keeps_scopes_and_is_agent_and_device() {
     let old = c.agent.token_id;
     let mut ctx = person(alice, "req-rot-1", PC_IP);
     ctx.credential_id = Some(old);
-    let err = rotate(&t.db, &ctx, old).await.expect_err("90 days left");
+    let err = rotate(&t.db, &ctx, old, alice)
+        .await
+        .expect_err("90 days left");
     assert_reason(&err, ErrorCode::DeviceTokenRotationRefused, "too_early");
 
     let mut su = t.superuser().await;
     expire_in(&mut su, alice, old, 10).await;
-    let new = rotate(&t.db, &ctx, old).await.expect("rotate");
+    let new = rotate(&t.db, &ctx, old, alice).await.expect("rotate");
     type Row = (
         i64,
         Option<i64>,
@@ -492,13 +494,6 @@ async fn rotation_keeps_scopes_and_is_agent_and_device() {
         audit_actions(&mut su, "req-rot-1").await,
         vec!["token.rotated".to_owned()]
     );
-    // Once only.
-    let err = rotate(&t.db, &ctx, old).await.expect_err("once");
-    assert_reason(
-        &err,
-        ErrorCode::DeviceTokenRotationRefused,
-        "already_replaced",
-    );
     // An ordinary token is never renewed by itself.
     let plain = crate::tokens::issue(
         &t.db,
@@ -513,7 +508,7 @@ async fn rotation_keeps_scopes_and_is_agent_and_device() {
     )
     .await
     .expect("issue");
-    let err = rotate(&t.db, &system("req-rot-3"), plain.token_id)
+    let err = rotate(&t.db, &system("req-rot-3"), plain.token_id, alice)
         .await
         .expect_err("not a device token");
     assert_reason(
@@ -558,7 +553,7 @@ async fn old_token_is_revoked_when_new_token_is_first_used() {
     expire_in(&mut su, alice, old, 3).await;
     let mut ctx = person(alice, "req-use-1", PC_IP);
     ctx.credential_id = Some(old);
-    let new = rotate(&t.db, &ctx, old).await.expect("rotate");
+    let new = rotate(&t.db, &ctx, old, alice).await.expect("rotate");
     // Until the replacement is used, the old token still works.
     authenticate(&t.db, &rid("req-use-2"), &c.personal.token.reveal())
         .await
@@ -575,10 +570,6 @@ async fn old_token_is_revoked_when_new_token_is_first_used() {
         audit_actions(&mut su, "req-use-3").await,
         vec!["token.revoked".to_owned()]
     );
-    let err = authenticate(&t.db, &rid("req-use-4"), &c.personal.token.reveal())
-        .await
-        .expect_err("retired");
-    assert_reason(&err, ErrorCode::Unauthenticated, "revoked");
     // A second use changes nothing.
     authenticate(&t.db, &rid("req-use-5"), &new.token.reveal())
         .await
@@ -590,11 +581,12 @@ async fn old_token_is_revoked_when_new_token_is_first_used() {
     expire_in(&mut su, alice, agent_old, 3).await;
     let mut ctx = person(alice, "req-use-6", PC_IP);
     ctx.credential_id = Some(agent_old);
-    let agent_new = rotate(&t.db, &ctx, agent_old).await.expect("rotate");
+    let agent_new = rotate(&t.db, &ctx, agent_old, alice).await.expect("rotate");
     assert_eq!(
         sweep_replaced(&t.db, &system("req-use-7"), 10)
             .await
-            .expect("sweep"),
+            .expect("sweep")
+            .done,
         0,
         "not yet 24 hours"
     );
@@ -607,12 +599,17 @@ async fn old_token_is_revoked_when_new_token_is_first_used() {
         ),
     )
     .await;
-    assert_eq!(
-        sweep_replaced(&t.db, &system("req-use-8"), 10)
-            .await
-            .expect("sweep"),
-        1
-    );
+    let swept = sweep_replaced(&t.db, &system("req-use-8"), 10)
+        .await
+        .expect("sweep");
+    assert_eq!(swept.done, 1);
+    assert!(swept.failed.is_empty(), "{:?}", swept.failed);
+    // The old token was retired by the sweep (its replacement unused):
+    // presenting it again is an ordinary revoked token, not a reuse.
+    let err = authenticate(&t.db, &rid("req-use-8b"), &c.agent.token.reveal())
+        .await
+        .expect_err("retired");
+    assert_reason(&err, ErrorCode::Unauthenticated, "revoked");
     assert_eq!(
         revoked_reason(&mut su, agent_old).await.as_deref(),
         Some("rotated")
@@ -693,7 +690,7 @@ async fn revoking_device_revokes_its_tokens() {
         RevokeOutcome::AlreadyRevoked
     );
     // A revoked device gets no new token, and is never un-revoked.
-    let err = rotate(&t.db, &system("req-rev-5"), c.agent.token_id)
+    let err = rotate(&t.db, &system("req-rev-5"), c.agent.token_id, alice)
         .await
         .expect_err("device revoked");
     assert_reason(
@@ -809,7 +806,7 @@ async fn active_token_limit_counts_device_tokens() {
     expire_in(&mut su, alice, c.agent.token_id, 5).await;
     let mut ctx = person(alice, "req-lim-6", PC_IP);
     ctx.credential_id = Some(c.agent.token_id);
-    rotate(&t.db, &ctx, c.agent.token_id)
+    rotate(&t.db, &ctx, c.agent.token_id, alice)
         .await
         .expect("rotation at the limit");
     t.drop_now().await;
@@ -898,22 +895,43 @@ async fn loopback_code_is_single_use_and_bound_to_pkce_and_port() {
     // Wrong verifier, wrong port: refused, nothing consumed.
     let code = device_code::parse_auth_code(&shown).expect("parse");
     let wrong = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXK";
-    let err = exchange(&t.db, &pc("req-lb-4"), &code, wrong, 53_682)
-        .await
-        .expect_err("pkce");
+    let err = exchange(
+        &t.db,
+        &pc("req-lb-4"),
+        &code,
+        wrong,
+        LoopbackHost::V4,
+        53_682,
+    )
+    .await
+    .expect_err("pkce");
     assert_reason(&err, ErrorCode::DeviceCodeInvalid, "pkce_mismatch");
-    let err = exchange(&t.db, &pc("req-lb-5"), &code, VERIFIER, 53_683)
-        .await
-        .expect_err("port");
+    let err = exchange(
+        &t.db,
+        &pc("req-lb-5"),
+        &code,
+        VERIFIER,
+        LoopbackHost::V4,
+        53_683,
+    )
+    .await
+    .expect_err("port");
     assert_reason(&err, ErrorCode::DeviceCodeInvalid, "redirect_mismatch");
     assert_eq!(
         state_of(&mut su, approved.authorization_id).await,
         "approved"
     );
 
-    let connected = exchange(&t.db, &pc("req-lb-6"), &code, VERIFIER, 53_682)
-        .await
-        .expect("exchange");
+    let connected = exchange(
+        &t.db,
+        &pc("req-lb-6"),
+        &code,
+        VERIFIER,
+        LoopbackHost::V4,
+        53_682,
+    )
+    .await
+    .expect("exchange");
     assert_eq!(
         state_of(&mut su, approved.authorization_id).await,
         "consumed"
@@ -931,9 +949,16 @@ async fn loopback_code_is_single_use_and_bound_to_pkce_and_port() {
             "token.created".to_owned()
         ]
     );
-    let err = exchange(&t.db, &pc("req-lb-8"), &code, VERIFIER, 53_682)
-        .await
-        .expect_err("once");
+    let err = exchange(
+        &t.db,
+        &pc("req-lb-8"),
+        &code,
+        VERIFIER,
+        LoopbackHost::V4,
+        53_682,
+    )
+    .await
+    .expect_err("once");
     assert_reason(&err, ErrorCode::DeviceCodeInvalid, "consumed");
 
     // A code past its 5 minutes is expired, never exchanged.
@@ -945,21 +970,17 @@ async fn loopback_code_is_single_use_and_bound_to_pkce_and_port() {
     )
     .await
     .expect("approve");
-    sqlx::raw_sql(&format!(
-        "ALTER TABLE forge.device_authorizations DISABLE TRIGGER device_authorizations_forward; \
-         ALTER TABLE forge.device_authorizations DISABLE TRIGGER audited_change_present; \
-         UPDATE forge.device_authorizations SET created_at = created_at - interval '6 minutes', \
-         expires_at = expires_at - interval '6 minutes' WHERE id = {}; \
-         ALTER TABLE forge.device_authorizations ENABLE ALWAYS TRIGGER audited_change_present; \
-         ALTER TABLE forge.device_authorizations ENABLE ALWAYS TRIGGER device_authorizations_forward",
-        late.authorization_id
-    ))
-    .execute(&mut su)
+    age(&mut su, late.authorization_id, 6).await;
+    let err = exchange(
+        &t.db,
+        &pc("req-lb-10"),
+        &late.code,
+        VERIFIER,
+        LoopbackHost::V4,
+        53_690,
+    )
     .await
-    .expect("age the code");
-    let err = exchange(&t.db, &pc("req-lb-10"), &late.code, VERIFIER, 53_690)
-        .await
-        .expect_err("expired");
+    .expect_err("expired");
     assert_reason(&err, ErrorCode::DeviceCodeInvalid, "expired");
     assert_eq!(state_of(&mut su, late.authorization_id).await, "expired");
     // The kinds keep their own fields.
@@ -978,5 +999,272 @@ async fn loopback_code_is_single_use_and_bound_to_pkce_and_port() {
         Some("23514"),
         "only a loopback host"
     );
+    t.drop_now().await;
+}
+
+/// Move an authorization `minutes` into the past (its lifetime CHECK keeps
+/// created_at and expires_at together; the guard would refuse the edit).
+async fn age(su: &mut PgConnection, id: i64, minutes: i64) {
+    sqlx::raw_sql(&format!(
+        "ALTER TABLE forge.device_authorizations DISABLE TRIGGER device_authorizations_forward; \
+         ALTER TABLE forge.device_authorizations DISABLE TRIGGER audited_change_present; \
+         UPDATE forge.device_authorizations SET created_at = created_at - interval '{minutes} minutes', \
+         expires_at = expires_at - interval '{minutes} minutes' WHERE id = {id}; \
+         ALTER TABLE forge.device_authorizations ENABLE ALWAYS TRIGGER audited_change_present; \
+         ALTER TABLE forge.device_authorizations ENABLE ALWAYS TRIGGER device_authorizations_forward"
+    ))
+    .execute(su)
+    .await
+    .expect("age the authorization");
+}
+
+async fn device_revoked(su: &mut PgConnection, device_id: i64) -> bool {
+    sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM forge.devices WHERE id = $1")
+        .bind(device_id)
+        .fetch_one(su)
+        .await
+        .expect("device")
+}
+
+#[tokio::test]
+async fn rotation_refuses_a_caller_who_does_not_own_the_token() {
+    let t = FreshDb::migrated().await;
+    let alice = human(&t, "alice").await;
+    let bob = human(&t, "bob").await;
+    let c = connect(&t, alice, "own").await;
+    let mut su = t.superuser().await;
+    expire_in(&mut su, alice, c.personal.token_id, 3).await;
+    let mut ctx = person(bob, "req-own-1", PC_IP);
+    ctx.credential_id = Some(c.personal.token_id);
+    let err = rotate(&t.db, &ctx, c.personal.token_id, bob)
+        .await
+        .expect_err("not bob's token");
+    assert_reason(
+        &err,
+        ErrorCode::DeviceTokenRotationRefused,
+        "owner_mismatch",
+    );
+    let replacements: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM forge.tokens WHERE replaces_token_id IS NOT NULL")
+            .fetch_one(&mut su)
+            .await
+            .expect("count");
+    assert_eq!(replacements, 0, "nothing written");
+    assert!(audit_actions(&mut su, "req-own-1").await.is_empty());
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn reusing_a_replaced_token_revokes_the_whole_device() {
+    let t = FreshDb::migrated().await;
+    let alice = human(&t, "alice").await;
+    let mut su = t.superuser().await;
+
+    // 1. A replaced token presented for rotation again.
+    let c = connect(&t, alice, "reuse1").await;
+    let old = c.agent.token_id;
+    expire_in(&mut su, alice, old, 3).await;
+    let mut ctx = person(alice, "req-reuse-1", PC_IP);
+    ctx.credential_id = Some(old);
+    let new = rotate(&t.db, &ctx, old, alice).await.expect("rotate");
+    let mut again = person(alice, "req-reuse-2", PC_IP);
+    again.credential_id = Some(old);
+    let err = rotate(&t.db, &again, old, alice)
+        .await
+        .expect_err("rotated twice");
+    assert_reason(
+        &err,
+        ErrorCode::DeviceTokenReuseDetected,
+        "replaced_token_rotated",
+    );
+    assert!(device_revoked(&mut su, c.device_id).await);
+    for token in [old, new.token_id, c.personal.token_id] {
+        assert_eq!(
+            revoked_reason(&mut su, token).await.as_deref(),
+            Some("device_revoked"),
+            "{token}"
+        );
+    }
+    let (actor, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT actor_kind, details->>'reason' FROM forge.audit_log \
+         WHERE request_id = 'req-reuse-2' AND action = 'device.revoked'",
+    )
+    .fetch_one(&mut su)
+    .await
+    .expect("audited");
+    assert_eq!(actor, "system");
+    assert_eq!(reason.as_deref(), Some("token_reuse"));
+
+    // 2. The old token used after its replacement was used.
+    let d = connect(&t, alice, "reuse2").await;
+    let old = d.personal.token_id;
+    expire_in(&mut su, alice, old, 3).await;
+    let mut ctx = person(alice, "req-reuse-3", PC_IP);
+    ctx.credential_id = Some(old);
+    let new = rotate(&t.db, &ctx, old, alice).await.expect("rotate");
+    authenticate(&t.db, &rid("req-reuse-4"), &new.token.reveal())
+        .await
+        .expect("the replacement's first use retires the old one");
+    let err = authenticate(&t.db, &rid("req-reuse-5"), &d.personal.token.reveal())
+        .await
+        .expect_err("rotated-out token used");
+    assert_reason(
+        &err,
+        ErrorCode::DeviceTokenReuseDetected,
+        "rotated_token_used",
+    );
+    assert!(device_revoked(&mut su, d.device_id).await);
+    let err = authenticate(&t.db, &rid("req-reuse-6"), &new.token.reveal())
+        .await
+        .expect_err("the replacement went with the device");
+    assert_reason(&err, ErrorCode::Unauthenticated, "revoked");
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn concurrent_polls_get_one_answer_and_slow_down_for_the_rest() {
+    let t = FreshDb::migrated().await;
+    let s = started(&t, "req-race-0").await;
+    for round in 0..5 {
+        let mut su = t.superuser().await;
+        forget_poll(&mut su).await;
+        let ctxs: Vec<ChangeContext> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|x| pc(&format!("req-race-{round}-{x}")))
+            .collect();
+        let (a, b, c, d) = tokio::join!(
+            poll(&t.db, &ctxs[0], &s.device_code),
+            poll(&t.db, &ctxs[1], &s.device_code),
+            poll(&t.db, &ctxs[2], &s.device_code),
+            poll(&t.db, &ctxs[3], &s.device_code),
+        );
+        let answers: Vec<Poll> = [a, b, c, d].into_iter().map(|r| r.expect("poll")).collect();
+        let pending = answers
+            .iter()
+            .filter(|p| matches!(p, Poll::Pending))
+            .count();
+        let slow = answers
+            .iter()
+            .filter(|p| matches!(p, Poll::SlowDown))
+            .count();
+        assert_eq!((pending, slow), (1, 3), "round {round}: {answers:?}");
+    }
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn loopback_exchange_checks_the_host_and_gives_up_after_three_failures() {
+    let t = FreshDb::migrated().await;
+    let alice = human(&t, "alice").await;
+    let mut su = t.superuser().await;
+    let approved = approve_loopback(
+        &t.db,
+        &person(alice, "req-try-0", PC_IP),
+        alice,
+        &loopback_request(53_700),
+    )
+    .await
+    .expect("approve");
+    let code = approved.code;
+    let err = exchange(
+        &t.db,
+        &pc("req-try-1"),
+        &code,
+        VERIFIER,
+        LoopbackHost::V6,
+        53_700,
+    )
+    .await
+    .expect_err("host");
+    assert_reason(&err, ErrorCode::DeviceCodeInvalid, "redirect_mismatch");
+    let wrong = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXK";
+    let err = exchange(
+        &t.db,
+        &pc("req-try-2"),
+        &code,
+        wrong,
+        LoopbackHost::V4,
+        53_700,
+    )
+    .await
+    .expect_err("pkce");
+    assert_reason(&err, ErrorCode::DeviceCodeInvalid, "pkce_mismatch");
+    assert_eq!(
+        state_of(&mut su, approved.authorization_id).await,
+        "approved"
+    );
+    let err = exchange(
+        &t.db,
+        &pc("req-try-3"),
+        &code,
+        wrong,
+        LoopbackHost::V4,
+        53_700,
+    )
+    .await
+    .expect_err("third failure");
+    assert_reason(&err, ErrorCode::DeviceCodeInvalid, "too_many_attempts");
+    assert_eq!(
+        state_of(&mut su, approved.authorization_id).await,
+        "expired"
+    );
+    assert_eq!(
+        audit_actions(&mut su, "req-try-3").await,
+        vec!["device_authorization.expired".to_owned()]
+    );
+    // The right verifier no longer helps.
+    let err = exchange(
+        &t.db,
+        &pc("req-try-4"),
+        &code,
+        VERIFIER,
+        LoopbackHost::V4,
+        53_700,
+    )
+    .await
+    .expect_err("expired");
+    assert_reason(&err, ErrorCode::DeviceCodeInvalid, "expired");
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn sweep_expires_stale_authorizations() {
+    let t = FreshDb::migrated().await;
+    let alice = human(&t, "alice").await;
+    let mut su = t.superuser().await;
+    let stale = started(&t, "req-sw-1").await;
+    let fresh = started(&t, "req-sw-2").await;
+    let approved = approve_loopback(
+        &t.db,
+        &person(alice, "req-sw-3", PC_IP),
+        alice,
+        &loopback_request(53_710),
+    )
+    .await
+    .expect("approve");
+    age(&mut su, stale.authorization_id, 11).await;
+    age(&mut su, approved.authorization_id, 6).await;
+    let swept = sweep_expired_authorizations(&t.db, &system("req-sw-4"), 10)
+        .await
+        .expect("sweep");
+    assert_eq!(swept.done, 2);
+    assert!(swept.failed.is_empty(), "{:?}", swept.failed);
+    assert_eq!(state_of(&mut su, stale.authorization_id).await, "expired");
+    assert_eq!(
+        state_of(&mut su, approved.authorization_id).await,
+        "expired"
+    );
+    assert_eq!(state_of(&mut su, fresh.authorization_id).await, "pending");
+    assert_eq!(
+        audit_actions(&mut su, "req-sw-4").await,
+        vec![
+            "device_authorization.expired".to_owned(),
+            "device_authorization.expired".to_owned()
+        ]
+    );
+    let again = sweep_expired_authorizations(&t.db, &system("req-sw-5"), 10)
+        .await
+        .expect("sweep");
+    assert_eq!(again.done, 0);
     t.drop_now().await;
 }

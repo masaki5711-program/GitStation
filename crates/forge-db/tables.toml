@@ -1245,7 +1245,8 @@ ro_columns = ["*"]
 # authorizations. A device is audited on its owner (device.created with the
 # authorization's consumption, device.revoked); last_seen_at is unaudited.
 # An authorization is audited on itself (device_authorization.started /
-# .approved / .denied / .expired / .consumed); last_polled_at is unaudited.
+# .approved / .denied / .expired / .consumed); last_polled_at and
+# failed_exchanges are unaudited.
 # Kinds `loopback` (primary) and `device_code` (fallback). The read pool
 # never sees a code's hash, the user code or the PKCE challenge ──
 [tables.devices]
@@ -1262,10 +1263,11 @@ guarded = false
 kind = "audited"
 ro_columns = [
     "id", "kind", "redirect_host", "redirect_port", "state", "client_name", "requested_ip", "created_at", "expires_at", "last_polled_at",
+    "failed_exchanges",
     "approved_by", "approved_ip", "decided_at", "device_id", "consumed_at", "created_request_id",
     "decided_request_id", "consumed_request_id",
 ]
 audit_resource = "device_authorization"
 audit_id_column = "id"
-unaudited_columns = ["last_polled_at"]
+unaudited_columns = ["last_polled_at", "failed_exchanges"]
 txn_audited_columns = []

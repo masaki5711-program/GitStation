@@ -16,7 +16,7 @@
 
 ## 原因 (cause)
 
-A token asked to be replaced by a new one (ADR-0044 §3, ADR-0019 Amendment 2026-12-04) and the rotation rules refused it: the token is not bound to a PC (`reason=not_device_bound`: an ordinary personal token is never renewed by itself), it was already replaced once (`reason=already_replaced`), more than 14 days are left (`reason=too_early`, with `expires_at`), the PC was disconnected (`reason=device_revoked`), or the token is revoked (`reason=revoked`). Nothing was written.
+A token asked to be replaced by a new one (ADR-0044 §3, ADR-0019 Amendment 2026-12-04) and the rotation rules refused it: the token is not bound to a PC (`reason=not_device_bound`: an ordinary personal token is never renewed by itself), it belongs to another user than the caller (`reason=owner_mismatch`, with `token_id`: a defect or a forged request; the route rotates only the presented token), more than 14 days are left (`reason=too_early`, with `expires_at`), the PC was disconnected (`reason=device_revoked`), or the token is revoked (`reason=revoked`). Nothing was written.
 
 ## 調べ方 (diagnosis)
 
@@ -24,4 +24,4 @@ The log event carries `reason`, `token_id` and, for a device token, `device_id`.
 
 ## 対処 (fix)
 
-`too_early`: nothing to do (gstn renews when fewer than 14 days are left). `already_replaced`: the PC lost the new token; the old one works for up to 24 hours after the rotation — run `gstn setup` again. `device_revoked` / `not_device_bound`: connect the PC again with `gstn setup`.
+`too_early`: nothing to do (gstn renews when fewer than 14 days are left). `owner_mismatch`: hand the log to the developer (the route must pass the presented token). `device_revoked` / `not_device_bound`: connect the PC again with `gstn setup`.

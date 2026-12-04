@@ -514,6 +514,8 @@ pub const PLANNED: &[Action] = &[
     // Plan 16 §4 (A4): the lesson injection lands with A10 (the
     // builder's routes with A7, the marketplace's with A5).
     Action::RuleInjectLesson,
+    // Plan 24 P2 (ADR-0044): the device token's rotation route.
+    Action::DeviceTokenRotate,
 ];
 
 /// Actions decided inside another route's handler, never a route's own
