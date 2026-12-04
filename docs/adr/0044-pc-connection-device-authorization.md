@@ -116,7 +116,7 @@ gstn と Claude Code を GitStation につなぐには、今は画面でトー�
      FG-WEB-0010、総当たりの手がかりにしない）。
      承認は POST だけで、セッションの CSRF の確認（`X-GitStation-CSRF` と Origin、`crate::csrf`）を通る。ループバックの同意の POST は
      画面に出した PC 名とポートを送り返し、コードはそれに結びつく。2 度目の確認は `confirm_other_address: true`
-     （無ければ FG-AUTH-0036、何も書かない）。同意とコード入力の画面そのもの（SPA）は P3。
+     （無ければ FG-AUTH-0036、何も書かない）。同意とコード入力の画面そのもの（SPA）は P3 で実装: `/-/connect`（PC 名と戻り先のポート、「接続する」は ADR-0025 §5.4 と同じ押せるまでの待ち、戻るのは表示したループバックのポートだけ、「キャンセル」は何も書かずに `error=access_denied` で戻す）、`/-/connect/device`（要求元のアドレス、違うか不明なら確認の印が無いと承認できない）、アカウントの設定の「接続している PC」（`?tab=devices`、「この PC の接続を外す」）。
 
 ## Alternatives Considered
 

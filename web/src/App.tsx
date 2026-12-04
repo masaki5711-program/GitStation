@@ -15,6 +15,8 @@ import {
   ActAsConfirm,
   Activity,
   AdminRedirect,
+  ConnectDevice,
+  ConnectPc,
   MarketplacePart,
   MarketplaceScreen,
   NotesScreen,
@@ -58,6 +60,8 @@ export function AppRoutes() {
       <Route element={<Layout bare />}>
         <Route path="-/confirm/projects/:id/merge-requests/:iid" element={<ActAsConfirm />} />
         <Route path="-/confirm/projects/:id/integration-bindings" element={<ActAsBindingConfirm />} />
+        {/* The PC connection consent gstn opens (plan 24 P3): one decision, no navigation. */}
+        <Route path="-/connect" element={<ConnectPc />} />
       </Route>
       <Route element={<Layout />}>
         <Route index element={<Home />} />
@@ -70,6 +74,7 @@ export function AppRoutes() {
         <Route path="-/admin" element={<AdminRedirect />} />
         <Route path="-/search" element={<SearchScreen />} />
         <Route path="-/notes" element={<NotesScreen />} />
+        <Route path="-/connect/device" element={<ConnectDevice />} />
         <Route path="-/marketplace" element={<MarketplaceScreen />} />
         <Route path="-/marketplace/:slug" element={<MarketplacePart />} />
         <Route path="-/*" element={<NotFound />} />

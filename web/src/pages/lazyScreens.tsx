@@ -94,6 +94,8 @@ export const EditorScreen = screen(() => loaders.editor().then((m) => m.EditorSc
 export const WikiScreen = screen(() => loaders.wiki().then((m) => m.WikiScreen));
 export const ActAsConfirm = screen(() => loaders.actAs().then((m) => m.ActAsConfirm));
 export const ActAsBindingConfirm = screen(() => loaders.actAsBinding().then((m) => m.ActAsBindingConfirm));
+export const ConnectPc = screen(() => loaders.connectPc().then((m) => m.ConnectPc));
+export const ConnectDevice = screen(() => loaders.connectDevice().then((m) => m.ConnectDevice));
 
 /** The chunk of a project screen word (`/-/{word}`), if it is a lazy one. */
 const BY_WORD: Record<string, (() => Promise<unknown>) | undefined> = {

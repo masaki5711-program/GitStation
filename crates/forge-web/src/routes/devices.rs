@@ -58,7 +58,7 @@ use serde_json::Value;
 
 use crate::app::AppState;
 use crate::body::{param_invalid, request_invalid};
-use crate::registry::{BodyLoader, Dispatched, LoadFuture, Loader, Lookup};
+use crate::registry::{BodyLoader, Dispatched, LoadFuture, Loader, Lookup, QueryParam};
 use crate::routes::auth::{LoginLimiter, LOGIN_WINDOW};
 use crate::routes::namespaces::CallerLimiter;
 use crate::routes::write::{absent, absent_because, bounded, hosting, json, no_store, own};
@@ -83,6 +83,15 @@ const PREFIX: &str = "/api/v1/user/devices/";
 pub const ROTATE: &str = "/api/v1/user/device-token/rotate";
 /// The device-code entry page (the SPA, P3).
 pub const VERIFICATION_PATH: &str = "/-/connect/device";
+/// The loopback consent page (the SPA, P3; gstn opens it with
+/// `?redirect_port&state&code_challenge&client_name`).
+pub const CONSENT_PATH: &str = "/-/connect";
+/// `GET …/pending`'s query.
+pub const PENDING_QUERY: &[QueryParam] = &[QueryParam {
+    name: "user_code",
+    description: "As shown on the PC (`XXXX-XXXX`; case, `-` and spaces ignored)",
+    integer_range: None,
+}];
 /// The largest body of these routes.
 pub const MAX_BODY: usize = 2048;
 /// Device-code starts per client address and minute.
