@@ -669,7 +669,8 @@ async fn failed_exchange(
                 .await
                 .map_err(|e| query_error("devices.exchange.failed.acquire", e))?;
             sqlx::query_scalar(
-                "UPDATE forge.device_authorizations SET failed_exchanges = failed_exchanges + 1 \
+                "UPDATE forge.device_authorizations \
+                 SET failed_exchanges = LEAST(failed_exchanges + 1, 10) \
                  WHERE id = $1 AND state = 'approved' RETURNING failed_exchanges",
             )
             .bind(id)
@@ -1037,9 +1038,11 @@ async fn lock_owner(tx: &mut ChangeTx, user: UserId) -> Result<(), ForgeError> {
 /// `owner_mismatch` (the token is not `caller`'s), `not_device_bound`,
 /// `revoked` (revoked or expired), `device_revoked`, `too_early` (with
 /// `expires_at`); `FG-REPO-0005` for an unknown token; `FG-AUTH-0008
-/// reason=owner_disabled`. A token that was already replaced is a reuse:
-/// its whole device is revoked ([`revoke_for_reuse`]) and the answer is
-/// `FG-AUTH-0035 reason=replaced_token_rotated`.
+/// reason=owner_disabled`. A token already replaced is refused
+/// `already_replaced` while its replacement is unused (the PC may have lost
+/// the answer); once the replacement has been used it is a reuse: the whole
+/// device is revoked ([`revoke_for_reuse`]) and the answer is `FG-AUTH-0035
+/// reason=replaced_token_rotated`.
 pub async fn rotate(
     db: &Db,
     ctx: &ChangeContext,
@@ -1087,13 +1090,25 @@ pub async fn rotate(
             rotation_refused("device_revoked", token_id).with_context("device_id", device_id)
         );
     }
-    type TokenRow = (String, String, Vec<String>, bool, bool, bool, bool, String);
+    type TokenRow = (
+        String,
+        String,
+        Vec<String>,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        String,
+    );
     let row: Option<TokenRow> = tx
         .step(|c| async move {
             sqlx::query_as(
                 "SELECT public_id, name, scopes, is_agent, \
                  revoked_at IS NOT NULL OR expires_at <= now(), \
                  EXISTS (SELECT 1 FROM forge.tokens r WHERE r.replaces_token_id = t.id), \
+                 EXISTS (SELECT 1 FROM forge.tokens r WHERE r.replaces_token_id = t.id \
+                   AND r.last_used_at IS NOT NULL), \
                  expires_at - now() >= make_interval(secs => $2), \
                  to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
                  FROM forge.tokens t WHERE id = $1 FOR UPDATE",
@@ -1105,14 +1120,28 @@ pub async fn rotate(
             .map_err(|e| query_error("devices.rotate.lock", e))
         })
         .await?;
-    let Some((public_id, name, scopes, is_agent, dead, replaced, too_early, expires_at)) = row
+    let Some((
+        public_id,
+        name,
+        scopes,
+        is_agent,
+        dead,
+        replaced,
+        replacement_used,
+        too_early,
+        expires_at,
+    )) = row
     else {
         return Err(not_found("token"));
     };
-    if dead {
-        return Err(rotation_refused("revoked", token_id));
+    if replaced && !replacement_used {
+        // The PC may have lost the answer: refused, nothing revoked.
+        return Err(
+            rotation_refused("already_replaced", token_id).with_context("device_id", device_id)
+        );
     }
     if replaced {
+        // The replacement is in use elsewhere: two holders.
         tx.rollback("token.rotated").await;
         return Err(revoke_for_reuse(
             db,
@@ -1125,6 +1154,9 @@ pub async fn rotate(
             },
         )
         .await);
+    }
+    if dead {
+        return Err(rotation_refused("revoked", token_id));
     }
     if too_early {
         return Err(rotation_refused("too_early", token_id).with_context("expires_at", expires_at));

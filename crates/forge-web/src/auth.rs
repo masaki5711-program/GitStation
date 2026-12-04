@@ -160,6 +160,20 @@ impl Authenticator for BoundedAuthenticator {
         })
     }
 
+    fn authenticate_from<'a>(
+        &'a self,
+        request_id: &'a RequestId,
+        presented: &'a str,
+        source_ip: Option<std::net::IpAddr>,
+    ) -> AuthFuture<'a> {
+        Box::pin(async move {
+            let _permit = permit(&self.permits).await?;
+            self.inner
+                .authenticate_from(request_id, presented, source_ip)
+                .await
+        })
+    }
+
     fn authenticate_ci<'a>(
         &'a self,
         request_id: &'a RequestId,
@@ -567,8 +581,12 @@ pub(crate) async fn authenticate_request(
             )),
         };
     }
+    let peer = req
+        .extensions()
+        .get::<crate::server::PeerAddr>()
+        .map(|p| p.0);
     match authenticator
-        .authenticate(&request_id, &presented.token)
+        .authenticate_from(&request_id, &presented.token, peer)
         .await
     {
         Ok(identity) => {

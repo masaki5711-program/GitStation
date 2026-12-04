@@ -16,11 +16,11 @@
 
 ## 原因 (cause)
 
-A device-bound token that was already replaced by a rotation was presented again (ADR-0044 §5, reuse detection): it was presented for a second rotation (`reason=replaced_token_rotated`), or it was used after its replacement had been used (`reason=rotated_token_used`). Only one holder should have the token, so two holders mean a copy exists: the whole PC (`device_id`) was revoked with its tokens (`revoked_reason = 'device_revoked'`, one `device.revoked` audit row with `reason = token_reuse`, actor `system`). `revoke=failed` (with `revoke_error`) means the revocation itself failed and the PC is still connected.
+A device-bound token that was already replaced by a rotation was presented again (ADR-0044 §5, reuse detection): it was presented for a rotation after its replacement had been used (`reason=replaced_token_rotated`; while the replacement is unused this is FG-AUTH-0034 `already_replaced`, not a reuse), or it was used more than 60 seconds after its replacement's first use retired it (`reason=rotated_token_used`; within those 60 seconds it is an ordinary FG-AUTH-0001 `revoked`, for requests in flight from the same PC). Only one holder should have the token, so two holders mean a copy exists: the whole PC (`device_id`) was revoked with its tokens (`revoked_reason = 'device_revoked'`, one `device.revoked` audit row with `reason = token_reuse`, actor `system`). `revoke=failed` (with `revoke_error`) means the revocation itself failed and the PC is still connected.
 
 ## 調べ方 (diagnosis)
 
-The log event carries `reason`, `token_id`, `device_id`, `user` and `source_ip`. `SELECT id, replaces_token_id, created_at, last_used_at, revoked_at, revoked_reason FROM forge.tokens WHERE device_id = <device_id> ORDER BY id` shows the rotation chain; the audit rows of the device (`SELECT action, request_id, source_ip, created_at FROM forge.audit_log WHERE details->>'device_id' = '<device_id>' ORDER BY id`) show where each token was used from. Runbook device-token-reuse.
+The log event carries `reason`, `token_id`, `device_id` and `user`; the `device.revoked` audit row has the presenter's `source_ip`. `SELECT id, replaces_token_id, created_at, last_used_at, revoked_at, revoked_reason FROM forge.tokens WHERE device_id = <device_id> ORDER BY id` shows the rotation chain; the audit rows of the device (`SELECT action, request_id, source_ip, created_at FROM forge.audit_log WHERE details->>'device_id' = '<device_id>' ORDER BY id`) show where each token was used from. Runbook device-token-reuse.
 
 ## 対処 (fix)
 

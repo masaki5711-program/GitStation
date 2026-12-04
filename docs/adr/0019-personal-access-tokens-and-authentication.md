@@ -695,8 +695,8 @@ FG-AUTH-0002 `session_required`、`authorize()` の `token_cannot_mint`）は **
    これは既にある許可の期限を延ばすことで、Amendment M2 4 が防いだ「漏れたトークンがスコープを広げる・失効を越えて生き延びる」
    は起きない（古いトークンを失効させれば、まだ使われていない置き換えも PC の取り消しで止まる）。
 2. **それ以外は今までどおり**: PC に結びつかないトークン、置き換え済みのトークン、取り消した PC のトークンは置き換えられない
-   （FG-AUTH-0034 `not_device_bound` / `device_revoked`。置き換え済みのトークンの再提示は再利用とみなして PC ごと取り消す:
-   FG-AUTH-0035、ADR-0044 §5）。置き換えは自分の操作 `DeviceTokenRotate`（提示したトークン自身だけ）で決める。
+   （FG-AUTH-0034 `not_device_bound` / `already_replaced` / `device_revoked`。新しいトークンが使われた後の置き換え済みのトークンの
+   再提示は再利用とみなして PC ごと取り消す: FG-AUTH-0035、ADR-0044 §5）。置き換えは自分の操作 `DeviceTokenRotate`（提示したトークン自身だけ）で決める。
    トークンからの `TokenCreate` は FG-AUTH-0002 のまま。
 3. **PC のトークンを最初に作るのはセッションの本人の承認**（ADR-0044 §1〜§3）。承認はセッションだけで、トークンを渡すのは
    一度だけの認可コード（ループバック、PKCE S256）か device_code（予備）を持つ PC への一度だけ。監査の actor は承認した本人。

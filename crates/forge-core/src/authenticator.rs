@@ -6,6 +6,7 @@
 //! [`crate::readiness::ReadinessProbe`]).
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 
 use forge_errors::ForgeError;
@@ -49,6 +50,19 @@ pub trait Authenticator: Send + Sync {
     /// `FG-DB-0001` when the store cannot be reached (never a 401);
     /// `FG-DB-0019` for a stored row that cannot be read.
     fn authenticate<'a>(&'a self, request_id: &'a RequestId, presented: &'a str) -> AuthFuture<'a>;
+
+    /// [`Self::authenticate`] with the request's source address (the
+    /// device-token reuse detection records it, ADR-0044 §5). By default
+    /// the address is not used.
+    fn authenticate_from<'a>(
+        &'a self,
+        request_id: &'a RequestId,
+        presented: &'a str,
+        source_ip: Option<IpAddr>,
+    ) -> AuthFuture<'a> {
+        let _ = source_ip;
+        self.authenticate(request_id, presented)
+    }
 
     /// A CI token (`fgr_…` / `fgj_…`, M4 C3, ADR-0029 §1): the runner, or
     /// the job with its project, pinned SHA and the token's state as read

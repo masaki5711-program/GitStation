@@ -46,7 +46,7 @@ macro_rules! utc {
 mod auth;
 mod list;
 
-pub use auth::authenticate;
+pub use auth::{authenticate, authenticate_from, REUSE_GRACE};
 pub use list::{list, owner};
 
 /// The request to issue a token.

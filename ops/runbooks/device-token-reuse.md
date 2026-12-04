@@ -3,8 +3,12 @@
 ## Trigger
 
 - `error_code=FG-AUTH-0035` DeviceTokenReuseDetected（alert）: 更新（ローテーション）で置き換えられた PC のトークンが、もう一度使われた（ADR-0044 §5 の再利用の検出）。
-  - `reason=replaced_token_rotated`: 置き換え済みのトークンで、もう一度更新しようとした
-  - `reason=rotated_token_used`: 新しいトークンが使われた後に、古いトークンが使われた
+  - `reason=replaced_token_rotated`: 新しいトークンが使われた後に、置き換え済みのトークンでもう一度更新しようとした
+  - `reason=rotated_token_used`: 新しいトークンの初めての使用で古いトークンが失効してから 60 秒を過ぎて、古いトークンが使われた
+- 再利用とみなさないもの（alert にならない）:
+  - 新しいトークンがまだ使われていない間の、古いトークンでの 2 度目の更新: FG-AUTH-0034 `already_replaced`（PC が応答を失った。
+    PC は取り消さない。古いトークンは新しいトークンの使用か 24 時間まで使える）
+  - 古いトークンの失効から 60 秒の内の使用: FG-AUTH-0001 `revoked`（同じ PC で処理中だった要求）
 - 検出した時点で、その PC（`device_id`）と PC のトークンはすべて取り消し済み（`revoked_reason = 'device_revoked'`、監査の `device.revoked` 行に `reason = token_reuse`、actor は `system`）。
 - `revoke=failed`（`revoke_error` 付き）は、取り消しそのものが失敗して PC がまだ接続されていることを示す。
 
@@ -15,7 +19,8 @@
 
 ## Diagnose（読み取りのみ）
 
-1. ログの `context` を読む: `reason`、`token_id`、`device_id`、`user`、`source_ip`（トークンの値は出ない）。
+1. ログの `context` を読む: `reason`、`token_id`、`device_id`、`user`（トークンの値は出ない）。要求元の IP は監査の
+   `device.revoked` の行の `source_ip`。
 2. 更新の連鎖を読む:
 
    ```sql

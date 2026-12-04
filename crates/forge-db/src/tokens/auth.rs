@@ -2,6 +2,9 @@
 //! read pool cannot see hashes, ADR-0018), compare in constant time, and
 //! record `last_used_at` at most every 10 minutes without an audit row.
 
+use std::net::IpAddr;
+use std::time::Duration;
+
 use forge_core::ids::UserId;
 use forge_core::token::{self, TokenSecret};
 use forge_core::{AdminSource, RequestId};
@@ -15,6 +18,12 @@ use crate::{query_error, Db};
 /// Compared against when the public id is unknown, so a miss costs the
 /// same hash and comparison as a hit (no timing signal for existence).
 const DUMMY_HASH: [u8; 32] = [0u8; 32];
+
+/// After the replacement's first use retires a rotated token, the old
+/// token is refused as an ordinary revoked token for this long (requests
+/// already in flight from the same PC); only after it is a reuse that
+/// revokes the PC (ADR-0044 §5).
+pub const REUSE_GRACE: Duration = Duration::from_secs(60);
 
 /// The token and its owner, as one statement reads them.
 #[derive(sqlx::FromRow)]
@@ -42,8 +51,9 @@ struct Row {
     replaced_live: bool,
     /// The token's PC (`None`: an ordinary token).
     device_id: Option<i64>,
-    /// ADR-0044 §5 reuse detection: this token was retired by a rotation,
-    /// its replacement has been used, and its PC is still connected.
+    /// ADR-0044 §5 reuse detection: this token was retired by its
+    /// replacement's first use more than [`REUSE_GRACE`] ago, and its PC is
+    /// still connected.
     reused: bool,
 }
 
@@ -68,6 +78,17 @@ pub async fn authenticate(
     request_id: &RequestId,
     presented: &str,
 ) -> Result<TokenIdentity, ForgeError> {
+    authenticate_from(db, request_id, presented, None).await
+}
+
+/// [`authenticate`] with the request's source address (recorded on the
+/// reuse detection's revocation, ADR-0044 §5).
+pub async fn authenticate_from(
+    db: &Db,
+    request_id: &RequestId,
+    presented: &str,
+    source_ip: Option<IpAddr>,
+) -> Result<TokenIdentity, ForgeError> {
     let plain = token::parse(presented).map_err(|_| rejected("malformed"))?;
     let public_id = plain.public_id().as_str();
     db.within("tokens.authenticate", async {
@@ -87,14 +108,14 @@ pub async fn authenticate(
                WHERE o.id = t.replaces_token_id AND o.revoked_at IS NULL)) AS replaced_live, \
              t.device_id, \
              (t.revoked_reason IS NOT DISTINCT FROM 'rotated' \
-              AND EXISTS (SELECT 1 FROM forge.tokens n \
-                WHERE n.replaces_token_id = t.id AND n.last_used_at IS NOT NULL) \
+              AND t.revoked_at <= now() - make_interval(secs => $2) \
               AND EXISTS (SELECT 1 FROM forge.devices d \
                 WHERE d.id = t.device_id AND d.revoked_at IS NULL)) AS reused \
              FROM forge.tokens t JOIN forge.users u ON u.id = t.user_id \
              WHERE t.public_id = $1",
         )
         .bind(public_id)
+        .bind(REUSE_GRACE.as_secs_f64())
         .fetch_optional(&mut *conn)
         .await
         .map_err(|e| query_error("tokens.authenticate.lookup", e))?;
@@ -133,7 +154,8 @@ pub async fn authenticate(
                 // The holder of a rotated-out token is not the PC that uses
                 // its replacement: the whole PC goes (ADR-0044 §5).
                 drop(conn);
-                let ctx = ChangeContext::new(Actor::System, request_id.clone()); // clone: the same request
+                let mut ctx = ChangeContext::new(Actor::System, request_id.clone()); // clone: the same request
+                ctx.source_ip = source_ip;
                 return Err(crate::devices::revoke_for_reuse(
                     db,
                     &ctx,
@@ -214,6 +236,15 @@ impl forge_core::Authenticator for Db {
         presented: &'a str,
     ) -> forge_core::authenticator::AuthFuture<'a> {
         Box::pin(authenticate(self, request_id, presented))
+    }
+
+    fn authenticate_from<'a>(
+        &'a self,
+        request_id: &'a RequestId,
+        presented: &'a str,
+        source_ip: Option<IpAddr>,
+    ) -> forge_core::authenticator::AuthFuture<'a> {
+        Box::pin(authenticate_from(self, request_id, presented, source_ip))
     }
 
     /// M4 C3: a runner's or a job's token (`crate::ci_runners`).

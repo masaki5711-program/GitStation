@@ -1060,40 +1060,65 @@ async fn reusing_a_replaced_token_revokes_the_whole_device() {
     let alice = human(&t, "alice").await;
     let mut su = t.superuser().await;
 
-    // 1. A replaced token presented for rotation again.
+    // 1. A replaced token presented for rotation again. While the
+    // replacement is unused (the PC may have lost the answer): refused,
+    // nothing revoked.
     let c = connect(&t, alice, "reuse1").await;
     let old = c.agent.token_id;
     expire_in(&mut su, alice, old, 3).await;
     let mut ctx = person(alice, "req-reuse-1", PC_IP);
     ctx.credential_id = Some(old);
     let new = rotate(&t.db, &ctx, old, alice).await.expect("rotate");
+    let mut retry = person(alice, "req-reuse-1b", PC_IP);
+    retry.credential_id = Some(old);
+    let err = rotate(&t.db, &retry, old, alice)
+        .await
+        .expect_err("replaced once");
+    assert_reason(
+        &err,
+        ErrorCode::DeviceTokenRotationRefused,
+        "already_replaced",
+    );
+    assert!(!device_revoked(&mut su, c.device_id).await);
+    authenticate(&t.db, &rid("req-reuse-1c"), &c.agent.token.reveal())
+        .await
+        .expect("the old token still works until the replacement is used");
+    // Once the replacement is in use, rotating the old one is a reuse.
+    authenticate(&t.db, &rid("req-reuse-1d"), &new.token.reveal())
+        .await
+        .expect("replacement used");
     let mut again = person(alice, "req-reuse-2", PC_IP);
     again.credential_id = Some(old);
     let err = rotate(&t.db, &again, old, alice)
         .await
-        .expect_err("rotated twice");
+        .expect_err("rotated after the replacement was used");
     assert_reason(
         &err,
         ErrorCode::DeviceTokenReuseDetected,
         "replaced_token_rotated",
     );
     assert!(device_revoked(&mut su, c.device_id).await);
-    for token in [old, new.token_id, c.personal.token_id] {
+    // The old token was retired by the replacement's first use already.
+    assert_eq!(
+        revoked_reason(&mut su, old).await.as_deref(),
+        Some("rotated")
+    );
+    for token in [new.token_id, c.personal.token_id] {
         assert_eq!(
             revoked_reason(&mut su, token).await.as_deref(),
             Some("device_revoked"),
             "{token}"
         );
     }
-    let (actor, reason): (String, Option<String>) = sqlx::query_as(
-        "SELECT actor_kind, details->>'reason' FROM forge.audit_log \
-         WHERE request_id = 'req-reuse-2' AND action = 'device.revoked'",
+    let (actor, reason, ip): (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT actor_kind, details->>'reason', host(source_ip) FROM forge.audit_log WHERE request_id = 'req-reuse-2' AND action = 'device.revoked'",
     )
     .fetch_one(&mut su)
     .await
     .expect("audited");
     assert_eq!(actor, "system");
     assert_eq!(reason.as_deref(), Some("token_reuse"));
+    assert_eq!(ip.as_deref(), Some("10.1.2.3"), "the request's address");
 
     // 2. The old token used after its replacement was used.
     let d = connect(&t, alice, "reuse2").await;
@@ -1105,15 +1130,42 @@ async fn reusing_a_replaced_token_revokes_the_whole_device() {
     authenticate(&t.db, &rid("req-reuse-4"), &new.token.reveal())
         .await
         .expect("the replacement's first use retires the old one");
-    let err = authenticate(&t.db, &rid("req-reuse-5"), &d.personal.token.reveal())
+    // Within the grace after the replacement's first use (requests in
+    // flight from the same PC): an ordinary revoked token, the PC stays.
+    let err = authenticate(&t.db, &rid("req-reuse-4b"), &d.personal.token.reveal())
         .await
-        .expect_err("rotated-out token used");
+        .expect_err("retired");
+    assert_reason(&err, ErrorCode::Unauthenticated, "revoked");
+    assert!(!device_revoked(&mut su, d.device_id).await);
+    su_ok(
+        &mut su,
+        ("user", alice.get()),
+        &format!(
+            "UPDATE forge.tokens SET revoked_at = revoked_at - interval '61 seconds' WHERE id = {old}"
+        ),
+    )
+    .await;
+    let err = crate::tokens::authenticate_from(
+        &t.db,
+        &rid("req-reuse-5"),
+        &d.personal.token.reveal(),
+        Some(BROWSER_IP),
+    )
+    .await
+    .expect_err("rotated-out token used after the grace");
     assert_reason(
         &err,
         ErrorCode::DeviceTokenReuseDetected,
         "rotated_token_used",
     );
     assert!(device_revoked(&mut su, d.device_id).await);
+    let ip: Option<String> = sqlx::query_scalar(
+        "SELECT host(source_ip) FROM forge.audit_log WHERE request_id = 'req-reuse-5' AND action = 'device.revoked'",
+    )
+    .fetch_one(&mut su)
+    .await
+    .expect("audited");
+    assert_eq!(ip.as_deref(), Some("10.1.2.4"), "the presenter's address");
     let err = authenticate(&t.db, &rid("req-reuse-6"), &new.token.reveal())
         .await
         .expect_err("the replacement went with the device");
