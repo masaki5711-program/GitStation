@@ -78,12 +78,12 @@ use std::io::{BufRead, BufReader, Write};
 use forge_errors::ErrorCode;
 use serde_json::{json, Map, Value};
 
-use crate::agent_tools::{manifest, Invalid, Manifest};
-use crate::app::{EnvFn, Io};
+use crate::agent_tools::{manifest, Invalid, Manifest, PROJECT_PARAM};
+use crate::app::{agent_token, config_for, token_store, EnvFn, Io};
 use crate::cli::Cli;
 use crate::error::{sanitize, ClientError, Result};
-use crate::hosting::client;
 use crate::http::ApiClient;
+use crate::setup::{self, Slot};
 
 /// The protocol revisions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -107,8 +107,45 @@ fn error_text(e: &ClientError) -> String {
 }
 
 fn tools_list(tools: &Manifest) -> Value {
-    let list: Vec<Value> = tools.tools.iter().map(|t| t.list_entry()).collect();
+    let list: Vec<Value> = tools
+        .tools
+        .iter()
+        .map(|t| {
+            let mut entry = t.list_entry();
+            if t.defaults_project() {
+                // Plan 24 P5: optional here, filled from the git remote.
+                let schema = &mut entry["inputSchema"];
+                if let Some(req) = schema["required"].as_array_mut() {
+                    req.retain(|r| r != PROJECT_PARAM);
+                }
+                let d = &mut schema["properties"][PROJECT_PARAM]["description"];
+                let text = format!(
+                    "{} Optional: by default the project of the git remote origin of the folder this server runs in.",
+                    d.as_str().unwrap_or_default()
+                );
+                *d = json!(text);
+            }
+            entry
+        })
+        .collect();
     json!({ "tools": list })
+}
+
+/// Where a tool's missing `project_id` comes from (plan 24 P5).
+pub(crate) type ProjectSource<'a> = &'a mut dyn FnMut(&ApiClient) -> Result<i64>;
+
+/// A failure as a tool result: the code, the message and the request id
+/// only — never `detail` (client-side text such as a path).
+fn tool_error(e: &ClientError) -> Value {
+    json!({
+        "content": [{"type": "text", "text": error_text(e)}],
+        "structuredContent": {
+            "error_code": e.code_id(),
+            "user_message": e.user_message(),
+            "request_id": e.request_id(),
+        },
+        "isError": true,
+    })
 }
 
 /// One answered `tools/call`: the result, or an invalid call.
@@ -116,6 +153,7 @@ fn call_tool(
     api: &ApiClient,
     tools: &Manifest,
     params: &Value,
+    project: ProjectSource<'_>,
     stderr: &mut dyn Write,
 ) -> std::result::Result<Value, Invalid> {
     let name = params
@@ -133,6 +171,24 @@ fn call_tool(
         Some(Value::Object(m)) => m,
         Some(_) => return Err(Invalid("`arguments` is an object".to_owned())),
     };
+    let filled;
+    let given =
+        if tool.defaults_project() && !given.get(PROJECT_PARAM).is_some_and(|v| !v.is_null()) {
+            match project(api) {
+                Ok(id) => {
+                    let mut g = given.clone(); // clone: the call's own arguments
+                    g.insert(PROJECT_PARAM.to_owned(), json!(id));
+                    filled = g;
+                    &filled
+                }
+                Err(e) => {
+                    let _logged = writeln!(stderr, "gstn mcp: {name} failed: {}", error_text(&e));
+                    return Ok(tool_error(&e));
+                }
+            }
+        } else {
+            given
+        };
     let req = tool.request(given)?;
     Ok(
         match api.request(req.method, &req.path, &req.query, req.body.as_ref()) {
@@ -162,17 +218,7 @@ fn call_tool(
             Err(e) => {
                 // One line for the operator; the agent gets the same facts.
                 let _logged = writeln!(stderr, "gstn mcp: {name} failed: {}", error_text(&e));
-                json!({
-                    "content": [{"type": "text", "text": error_text(&e)}],
-                    // The agent gets the code, the message and the request id
-                    // only — never `detail` (client-side text such as a path).
-                    "structuredContent": {
-                        "error_code": e.code_id(),
-                        "user_message": e.user_message(),
-                        "request_id": e.request_id(),
-                    },
-                    "isError": true,
-                })
+                tool_error(&e)
             }
         },
     )
@@ -187,7 +233,13 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// The answer to one message (`None` for a notification).
-fn answer(api: &ApiClient, tools: &Manifest, line: &str, stderr: &mut dyn Write) -> Option<Value> {
+fn answer(
+    api: &ApiClient,
+    tools: &Manifest,
+    line: &str,
+    project: ProjectSource<'_>,
+    stderr: &mut dyn Write,
+) -> Option<Value> {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
         return Some(error(Value::Null, PARSE_ERROR, "not JSON"));
     };
@@ -239,13 +291,13 @@ fn answer(api: &ApiClient, tools: &Manifest, line: &str, stderr: &mut dyn Write)
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "gstn", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "GitStation with your token: read work items, requirements, the trace matrix, documents, merge requests (diff, status and blockers, discussions, conflicts), check runs and pipelines; open, update, comment on, close and reopen merge requests; run, cancel and retry pipelines. Approving, merging, resolving discussions and deploying are kept for people: ask one. Every context item carries its source (project, commit, path, line): cite it. What is marked confidential is never returned (`withheld` counts it; asking for it is FG-AUTH-0021). A failure carries error_code and request_id.",
+                    "instructions": "GitStation with your token: read work items, requirements, the trace matrix, documents, merge requests (diff, status and blockers, discussions, conflicts), check runs and pipelines; open, update, comment on, close and reopen merge requests; run, cancel and retry pipelines. Approving, merging, resolving discussions and deploying are kept for people: ask one. Every context item carries its source (project, commit, path, line): cite it. What is marked confidential is never returned (`withheld` counts it; asking for it is FG-AUTH-0021). A failure carries error_code and request_id. project_id may be left out: it is then the project of the git remote origin of the folder this server runs in (never guessed: FG-CLI-0012..0014 when it cannot be decided).",
                 }),
             )
         }
         "ping" => response(id, json!({})),
         "tools/list" => response(id, tools_list(tools)),
-        "tools/call" => match call_tool(api, tools, &params, stderr) {
+        "tools/call" => match call_tool(api, tools, &params, project, stderr) {
             Ok(result) => response(id, result),
             Err(Invalid(why)) => error(id, INVALID_PARAMS, &why),
         },
@@ -340,7 +392,27 @@ pub fn serve(cli: &Cli, env: EnvFn<'_>, io: &mut Io<'_>) -> Result<()> {
             format!("config_key=agent_tools reason=invalid ({why})"),
         )
     })?;
-    let api = client(cli, env, io)?.with_header(AUDIENCE.0, AUDIENCE.1);
+    let cfg = config_for(cli, env)?;
+    // Plan 24 P5: Claude Code's own token (`gstn setup`), renewed on use.
+    let (mut token, renewable) = agent_token(&cfg, env, io)?;
+    let store = if renewable {
+        Some(token_store(&cfg, env)?)
+    } else {
+        None
+    };
+    let mut api = ApiClient::new(&cfg, Some(token.clone()))?.with_header(AUDIENCE.0, AUDIENCE.1);
+    let mut warned = false;
+    // Plan 24 P5: decided once from the folder Claude Code started this
+    // server in; a failure is answered per call and asked again next time.
+    let mut decided: Option<i64> = None;
+    let mut project = |api: &ApiClient| -> Result<i64> {
+        if let Some(id) = decided {
+            return Ok(id);
+        }
+        let found = crate::infer::infer(&cfg, api, env)?;
+        decided = Some(found.id);
+        Ok(found.id)
+    };
     let mut reader = BufReader::new(&mut *io.stdin);
     let mut raw = Vec::new();
     while let Some(read) = next_message(&mut reader, &mut raw)? {
@@ -352,7 +424,28 @@ pub fn serve(cli: &Cli, env: EnvFn<'_>, io: &mut Io<'_>) -> Result<()> {
                 if line.is_empty() {
                     continue;
                 }
-                answer(&api, tools, line, io.stderr)
+                // A server that runs for days renews its token when due,
+                // like any other use (P4's lock keeps it to one renewal).
+                if let Some(store) = &store {
+                    let r = setup::renew_if_due(
+                        &cfg,
+                        store,
+                        Slot::Agent,
+                        token.clone(),
+                        setup::now_unix(),
+                    );
+                    if let (Some(p), false) = (&r.problem, warned) {
+                        // Once per session: the agent's calls go on.
+                        let _logged = writeln!(io.stderr, "warning: {}", setup::warning_text(p));
+                        warned = true;
+                    }
+                    if r.token != token {
+                        token = r.token;
+                        api = ApiClient::new(&cfg, Some(token.clone()))?
+                            .with_header(AUDIENCE.0, AUDIENCE.1);
+                    }
+                }
+                answer(&api, tools, line, &mut project, io.stderr)
             }
         };
         if let Some(reply) = reply {

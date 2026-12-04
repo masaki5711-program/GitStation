@@ -174,6 +174,17 @@ impl Sandbox {
         // tests use the `test-file` store of the `test-support` feature there.
         let store = if cfg!(windows) { "test-file" } else { "file" };
         env.insert("GSTN_CREDENTIAL_STORE".into(), store.into());
+        // A project is never read from the repository the tests run in
+        // (plan 24 P5): an empty folder, unless a test names one.
+        env.insert(
+            "GSTN_REPO_DIR".into(),
+            self.dir.path().to_string_lossy().to_string(),
+        );
+        // `gstn setup` never touches this PC's real Claude Code config.
+        env.insert(
+            "GSTN_CLAUDE_BIN".into(),
+            "gstn-test-claude-absent-7f3a".into(),
+        );
         if !host.is_empty() {
             env.insert("GSTN_HOST".into(), host.into());
         }

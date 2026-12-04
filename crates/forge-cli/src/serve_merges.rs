@@ -353,6 +353,10 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::CliInputFailed
         | ErrorCode::CliSetupFailed
         | ErrorCode::CliTokenRotationFailed
+        | ErrorCode::CliProjectNotInferred
+        | ErrorCode::CliRemoteOtherServer
+        | ErrorCode::CliRemoteNotAProject
+        | ErrorCode::CliMcpRegistrationFailed
         | ErrorCode::DuplicateOpenMergeRequest
         | ErrorCode::PurgePreconditionFailed
         | ErrorCode::MergeabilityNotChecked

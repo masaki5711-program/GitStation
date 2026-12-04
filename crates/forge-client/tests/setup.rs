@@ -397,6 +397,9 @@ fn server(rotate: impl Fn() -> Resp + Send + 'static) -> Server {
                 rotate()
             }
             "/api/v1/user" if auth.starts_with("Bearer fgp_") => Resp::json(200, common::USER_JSON),
+            "/api/v1/projects/7/specs/trace" if auth.starts_with("Bearer fgp_") => {
+                Resp::json(200, r#"{"requirements":[]}"#)
+            }
             _ => Resp::json(
                 401,
                 r#"{"error_code":"FG-AUTH-0001","user_message":"x","request_id":"r"}"#,
@@ -741,4 +744,69 @@ fn git_credential_for_another_host_renews_nothing() {
         "renewed on use"
     );
     assert_eq!(s.rotates.load(Ordering::SeqCst), 1);
+}
+
+// ── plan 24 P5: Claude Code ────────────────────────────────────────────
+
+fn mcp_trace(sb: &Sandbox, s: &Server) -> common::Out {
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_trace_matrix","arguments":{"project_id":7}}}"#,
+        "\n"
+    );
+    sb.run(&s.mock.url, &["mcp"], input)
+}
+
+fn trace_auth(s: &Server) -> Vec<String> {
+    s.mock
+        .seen()
+        .into_iter()
+        .filter(|r| r.target.ends_with("/specs/trace"))
+        .map(|r| r.headers["authorization"].clone())
+        .collect()
+}
+
+#[test]
+fn mcp_uses_the_claude_code_token_and_renews_it() {
+    let s = server(renewed);
+    let sb = Sandbox::new();
+    assert_eq!(run_setup(&sb, &s).code, 0);
+    let out = mcp_trace(&sb, &s);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(out.stdout.contains(r#""isError":false"#), "{}", out.stdout);
+    assert_eq!(trace_auth(&s), [format!("Bearer {AGENT}")]);
+    assert_eq!(s.rotates.load(Ordering::SeqCst), 0);
+
+    set_expiry(&sb, PAST);
+    let out = mcp_trace(&sb, &s);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(s.rotates.load(Ordering::SeqCst), 1);
+    let rot = s
+        .mock
+        .seen()
+        .into_iter()
+        .find(|r| r.target.ends_with("/rotate"))
+        .expect("rotate");
+    assert_eq!(rot.headers["authorization"], format!("Bearer {AGENT}"));
+    assert_eq!(trace_auth(&s)[1], format!("Bearer {RENEWED}"));
+    assert_eq!(stored(&sb, &s.mock.url, Slot::Agent), RENEWED);
+    assert_eq!(
+        stored(&sb, &s.mock.url, Slot::Personal),
+        PERSONAL,
+        "only the agent token"
+    );
+}
+
+#[test]
+fn setup_without_claude_code_prints_the_registration_command() {
+    let s = server(renewed);
+    let sb = Sandbox::new();
+    let out = run_setup(&sb, &s);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert_eq!(out.json()["mcp"], "claude_not_found");
+    assert!(
+        out.stderr
+            .contains("claude mcp add --scope user gitstation -- "),
+        "{}",
+        out.stderr
+    );
 }

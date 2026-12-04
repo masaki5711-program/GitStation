@@ -25,6 +25,9 @@ pub const MANIFEST_TEXT: &str = include_str!("../../../docs/api/agent-tools.toml
 /// The longest string argument when the manifest names no `max_bytes`.
 pub const DEFAULT_MAX_BYTES: usize = 256;
 
+/// The path argument `gstn mcp` may fill from the git remote (plan 24 P5).
+pub const PROJECT_PARAM: &str = "project_id";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -152,6 +155,15 @@ impl ToolSpec {
 
     fn param(&self, name: &str) -> Option<&Param> {
         self.params.iter().find(|p| p.name == name)
+    }
+
+    /// The tool takes the project in its path as `project_id`: `gstn mcp`
+    /// fills it from the repository's origin when it is left out (plan 24
+    /// P5).
+    pub fn defaults_project(&self) -> bool {
+        self.params
+            .iter()
+            .any(|p| p.name == PROJECT_PARAM && p.location == Location::Path)
     }
 
     /// The MCP `tools/list` entry.

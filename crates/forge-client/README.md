@@ -127,6 +127,15 @@ git clone https://git.example.internal/team/app.git     # 素の git が自動�
   コメントと返信・閉じる・開き直す、パイプラインの実行・取り消し・再実行）。書き込みの道具には `readOnlyHint: false` と
   `destructiveHint`・`idempotentHint`。**承認・マージ・議論の解決・デプロイの承認・トークン・管理・保護ブランチ・Webhook・
   ミラー・連携の結びつけは人だけ**（manifest の `[[excluded]]` に理由つき）。トークンは `is_agent` で発行したものを使う。
+- **計画 24 P5**: `gstn setup` が最後に `claude mcp remove --scope user gitstation` → `claude mcp add --scope user gitstation --
+  <gstn> mcp` を実行します（何度実行しても 1 つだけ。`claude` が無ければ実行するコマンドを表示、失敗は警告 FG-CLI-0015）。
+  `gstn mcp` は `GSTN_TOKEN` が無ければ `gstn setup` が保存した Claude Code 用トークン（`<host>#agent`）を使い、
+  期限が近づくと使うときに更新します（P4 と同じロック）。
+- **プロジェクトの推定**: `--project` が要るコマンドで省いたとき、MCP の道具で `project_id` を省いたときは、今のフォルダー
+  （`GSTN_REPO_DIR` で変えられる）の `git remote get-url origin` が設定したサーバーのクローン URL なら、そのパスのプロジェクトを
+  `GET /api/v1/namespaces/resolve` で引いて使います（stderr に `gstn: project <path> (id N) from git remote origin`）。
+  明示した `--project` / `project_id` が常に優先。決められなければ推測せずにエラー: リポジトリや origin が無い
+  FG-CLI-0012、origin が別のサーバー FG-CLI-0013、そのパスにプロジェクトが無い FG-CLI-0014。
 
 ### ホスティングのコマンド
 
@@ -267,6 +276,7 @@ gstn doc migration clear --project <id> --yes                    # 今すぐ終�
 
 ## Error codes
 
-`FG-CLI-0001`…`0011` (usage, not logged in, server unreachable, response invalid, config invalid,
-credential store failed, output failed, wait timed out, input failed, setup failed, PC token renewal failed). `gstn doc`: `FG-DOC-0001`…`0004`
+`FG-CLI-0001`…`0015` (usage, not logged in, server unreachable, response invalid, config invalid,
+credential store failed, output failed, wait timed out, input failed, setup failed, PC token renewal failed,
+project not inferred, origin on another server, origin not a project, MCP registration failed). `gstn doc`: `FG-DOC-0001`…`0004`
 (lint problem, bounded, type definition invalid, format would change). Server errors keep their own code and request id.

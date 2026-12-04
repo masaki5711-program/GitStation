@@ -54,6 +54,13 @@
           "host": {
             "type": "string"
           },
+          "mcp": {
+            "enum": [
+              "registered",
+              "claude_not_found",
+              "failed"
+            ]
+          },
           "personal_expires_at": {
             "type": "string"
           },
@@ -71,7 +78,8 @@
           "stored_in",
           "personal_expires_at",
           "agent_expires_at",
-          "git_config_key"
+          "git_config_key",
+          "mcp"
         ],
         "type": "object"
       },
@@ -80,7 +88,7 @@
         "POST /api/v1/device-connections/token"
       ],
       "scopes": [],
-      "summary": "Connect this PC once: approve it in the browser (or with a code), store the gstn/git and Claude Code tokens in the OS credential store, set up git. The tokens renew themselves."
+      "summary": "Connect this PC once: approve it in the browser (or with a code), store the gstn/git and Claude Code tokens in the OS credential store, set up git, register `gstn mcp` with Claude Code at user scope. The tokens renew themselves."
     },
     {
       "args": [

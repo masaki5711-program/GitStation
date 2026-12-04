@@ -58,7 +58,11 @@ impl ClientError {
     pub fn local(code: ErrorCode, detail: impl Into<String>) -> Self {
         let exit = if matches!(
             code,
-            ErrorCode::CliUsageInvalid | ErrorCode::CliConfigInvalid
+            ErrorCode::CliUsageInvalid
+                | ErrorCode::CliConfigInvalid
+                | ErrorCode::CliProjectNotInferred
+                | ErrorCode::CliRemoteOtherServer
+                | ErrorCode::CliRemoteNotAProject
         ) {
             Exit::Usage
         } else if code == ErrorCode::CliNotLoggedIn {

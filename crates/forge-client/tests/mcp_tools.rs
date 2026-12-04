@@ -626,6 +626,11 @@ fn every_missing_required_argument_is_refused_before_sending() {
         let required: Vec<&forge_client::agent_tools::Param> =
             t.params.iter().filter(|p| p.required).collect();
         for dropped in &required {
+            // Plan 24 P5: a path project_id is filled from the git remote
+            // (project_infer.rs), not refused.
+            if dropped.name == "project_id" && t.defaults_project() {
+                continue;
+            }
             let mut args = serde_json::Map::new();
             for p in required.iter().filter(|p| p.name != dropped.name) {
                 let v = match (p.kind, p.format) {
@@ -647,7 +652,7 @@ fn every_missing_required_argument_is_refused_before_sending() {
             ));
         }
     }
-    assert!(calls.len() > 40, "{}", calls.len());
+    assert!(calls.len() > 20, "{}", calls.len());
     let srv = ok_server();
     let messages: Vec<Value> = calls.iter().map(|c| c.3.clone()).collect();
     let (_, out) = mcp(&srv, &messages);
