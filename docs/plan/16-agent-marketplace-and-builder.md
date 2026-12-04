@@ -167,3 +167,42 @@ lock には 09 §4 の項目に、部品ごとの `digest`・`key_id`、生成�
 5. 社外の部品: 入れない（オンプレの契約）。**決定（推奨）**。
 6. forge 自身はビルダーの対象にしない。root からは部品を切り出すだけ。**決定（推奨）**。
 7. 教訓からのフック: 自動の注入は規則のファイルだけ。止めるフックは人が部品として公開する道を通す。**決定（推奨）**。
+
+## 10. 改訂（2026-12-04）— マーケットプレイス上のビルダー、ベース、マイモデル、利用者による公開
+
+利用者の依頼（2026-12-04）: ビルダーをマーケットプレイス上に置き、「大枠のベース」から細かい部品を揃えてエージェントモデルを組み立て、
+ダウンロードできるようにし、自分のエージェントモデルとして保存でき、部品は利用者が自由に公開できるようにする。
+
+### 10.1 決定（利用者、2026-12-04、どれも推奨どおり）
+
+1. **公開は 2 段**: **コミュニティ（未審査）** は部品の持ち主が一人で公開できる。対象は文と参照だけの部品（skill / agent / rule /
+   command / ベース）。フック、`exec`・`network`・`permissions` の能力を宣言する部品、静的検査で引っかかった部品は **公式**
+   だけ（今の二人承認、FG-AGENT-0009）。段は署名の対象に入れ、後から書き換えられない。
+2. **ビルダーの本体はマーケットプレイス**（`/-/marketplace/builder`）: ベースを選ぶ → 枠ごとに部品を入れ替える → 差分と能力の印 →
+   保存 / ZIP / プロジェクトへの適用（MR）。プロジェクト設定の「エージェント」は、マイモデルから適用・更新する画面とビルダーへの
+   リンクにする。
+3. **マイモデルは既定で本人だけ**: 人に渡すときは「ベースとして公開」（コミュニティの段）を通す。グループ内の共有は後回し。
+4. **未審査の部品はリポジトリに入れてよいが、自動マージしない**: MR と lock に「未審査」と表示し、`forge/agent-lock` が緑でも自動
+   マージの例外を当てない（人が承認する）。管理者は設定で全体を禁止できる。
+
+### 10.2 形
+
+- **ベース** = 部品の種類 `kind = base`。アダプター 1 つ、既定の部品の組（版の範囲つき）、入れ替えられる枠を持ち、ファイルは
+  持たない（他の部品を参照するだけ）。普通の部品と同じ tag → 公開 → 署名 → 取り消しの道に乗る。
+- **ダウンロード** = サーバーの ZIP（ファイルと `agent.lock.json`）と `gstn agent install|export` の両方。どちらも `forge-agent`
+  の同じ compile を使い、install は書く前に必ず verify し、lock が管理していないファイルは上書きしない。
+- **マイモデル** = DB の追記だけの表（`agent_models`、`agent_model_versions`: 選んだ部品の完全な版の固定と lock の要約）。
+- コミュニティの部品の slug は名前空間つき（`@user/name`）。他人の名前空間は 404。
+
+### 10.3 段階
+
+| 段階 | 内容 |
+|---|---|
+| B0 | ADR-0032 Amendment（段は署名の対象、`kind = base`、名前空間つきの slug）、評価の eval（コミュニティの部品の exec 宣言、段の書き換え） |
+| B1 | `forge-agent`（純粋）: base の manifest、段、ベース + 入れ替えからの compile、export の並び。`FG-AGENT-0018 CommunityCapabilityNotAllowed` |
+| B2 | マイグレーション 1 本: `agent_parts.tier`・`owner_user_id`、`kind` に `base`、`agent_models`・`agent_model_versions`（追記だけ） |
+| B3 | 権限: `AgentPartPublishCommunity`、`AgentPartRevokeCommunity`、プロジェクトなしの `AgentBuilderPreview`、`AgentModelRead/List/Export`、`AgentModelSave/Archive`（人だけ）、`AgentModelApply`。表の allow / deny |
+| B4 | コミュニティの公開とベースの公開（`forge-marketplace`、`gstn part publish --community`）、runbook `agent-supply-chain` |
+| B5 | ビルダー API、マイモデル、ZIP、`gstn agent install|export`。`FG-AGENT-0019 InstallTargetConflict` |
+| B6 | 画面（ビルダー、マイモデル、「公式 / 未審査」の印、公開の段）と i18n（ja / en / id）、Playwright の journey |
+| B7 | 公式のベース `claude-code-v2-standard`・`claude-code-tmux-standard`、未審査の部品を含む MR の帯と自動マージの例外の除外 |
