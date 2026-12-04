@@ -6,7 +6,7 @@
 | HTTP ステータス | 500 |
 | 重大度 | info |
 | Runbook | なし |
-| 発生させるテスト | `a_callback_with_another_state_is_refused` |
+| 発生させるテスト | `a_browser_that_never_comes_back_times_out` |
 
 ## 利用者向けメッセージ
 
@@ -16,11 +16,11 @@
 
 ## 原因 (cause)
 
-`gstn setup` (plan 24 P4, ADR-0044) did not receive this PC's tokens. Browser flow: gstn could not listen on 127.0.0.1 (`reason=listen_failed` with `kind`, or `port_below_1024`), the browser did not come back to `http://127.0.0.1:<port>/callback` within the wait (`reason=callback_timeout`, default 5 minutes), it came back with another `state` than gstn sent (`reason=state_mismatch`: a page or program other than this setup called the port; nothing was exchanged), the person pressed 「キャンセル」 (`reason=access_denied`), the page answered another `error` (`reason=callback_error`), or the callback had no usable `code` (`reason=callback_invalid`). Device-code flow (`--device-code`, or when no browser could be opened): the person denied the code (`reason=access_denied`), the code expired before it was approved (`reason=expired_token`, 10 minutes), or the server answered an unknown `status` (`reason=unknown_status`). Also `reason=rng_unavailable` (the OS random source failed: no PKCE verifier or state could be made) and `reason=client_name_invalid` (`--name` empty, longer than 80 characters or with control characters). Nothing is stored unless both tokens were received; a failure of the server itself carries the server's code instead (FG-AUTH-0033 for a used or expired code, FG-WEB-0010 when rate-limited).
+`gstn setup` (plan 24 P4, ADR-0044) did not receive this PC's tokens. Browser flow: gstn could not listen on 127.0.0.1 (`reason=listen_failed` with `kind`, or `port_below_1024`), the browser did not come back to `http://127.0.0.1:<port>/callback` with this setup's `state` within the wait (`reason=callback_timeout`, default 5 minutes; a callback with a wrong or missing state, or a local client that sends nothing in 5 seconds, is answered 400 or dropped and the wait goes on, RFC 8252 §8.9), the person pressed 「キャンセル」 (`reason=access_denied`), the page answered another `error` (`reason=callback_error`), or the callback had no usable `code` (`reason=callback_invalid`). Device-code flow (`--device-code`, or when no browser could be opened): the person denied the code (`reason=access_denied`), the code expired before it was approved (`reason=expired_token`, 10 minutes), or the server answered an unknown `status` (`reason=unknown_status`). Also `reason=rng_unavailable` (the OS random source failed: no PKCE verifier or state could be made) and `reason=client_name_invalid` (`--name` empty, longer than 80 characters or with control characters). Nothing is stored unless both tokens were received; a failure of the server itself carries the server's code instead (FG-AUTH-0033 for a used or expired code, FG-WEB-0010 when rate-limited).
 
 ## 調べ方 (diagnosis)
 
-The detail line carries `reason` and the flow (`flow=loopback` or `flow=device_code`). `state_mismatch` twice in a row: another program on this PC is calling the port — check local software. `callback_timeout`: the browser did not open the page or the person did not press 「接続する」; run `gstn setup --device-code` on a PC without a usable browser. `listen_failed`: local firewall or policy forbids listening on 127.0.0.1.
+The detail line carries `reason` and the flow (`flow=loopback` or `flow=device_code`). `callback_timeout`: the browser did not open the page or the person did not press 「接続する」; run `gstn setup --device-code` on a PC without a usable browser. `listen_failed`: local firewall or policy forbids listening on 127.0.0.1.
 
 ## 対処 (fix)
 

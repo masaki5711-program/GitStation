@@ -49,6 +49,11 @@ pub const TOKEN_PATH: &str = "/api/v1/device-connections/token";
 pub const ROTATE_PATH: &str = "/api/v1/user/device-token/rotate";
 const META_FILE: &str = "devices.toml";
 const MAX_REQUEST_HEAD: usize = 8192;
+/// The longest one local connection may take to send its request.
+const MAX_CONNECTION_TIME: Duration = Duration::from_secs(5);
+/// How long a renewal waits for another gstn's renewal to finish.
+pub const RENEW_LOCK_WAIT: Duration = Duration::from_secs(10);
+const RENEW_LOCK_FILE: &str = ".renew.lock";
 const MAX_CLIENT_NAME: usize = 80;
 /// The longest a poll waits after a refusal to serve (429, network).
 const MAX_POLL_INTERVAL: u64 = 60;
@@ -171,11 +176,16 @@ impl Callback {
     }
 
     /// Wait for `GET /callback` and return its `code`. Other paths (a
-    /// browser's `/favicon.ico`) and unreadable connections are answered or
-    /// dropped and the wait goes on; a callback with another `state` ends it.
+    /// browser's `/favicon.ico`), unreadable or slow connections, and a
+    /// callback with a wrong or missing `state` (answered 400, RFC 8252
+    /// §8.9) are passed over and the wait goes on; only this setup's state
+    /// ends it (with a code, or `error=access_denied`).
     pub fn wait(&self, state: &str, timeout: Duration) -> Result<Zeroizing<String>> {
         let deadline = Instant::now() + timeout;
         loop {
+            if Instant::now() >= deadline {
+                return Err(fail("callback_timeout", "loopback"));
+            }
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     if let Some(done) = serve_one(stream, state, deadline) {
@@ -218,13 +228,12 @@ fn serve_one(
     state: &str,
     deadline: Instant,
 ) -> Option<Result<Zeroizing<String>>> {
-    let left = deadline
-        .saturating_duration_since(Instant::now())
-        .clamp(Duration::from_millis(100), Duration::from_secs(5));
-    if s.set_nonblocking(false).is_err() || s.set_read_timeout(Some(left)).is_err() {
+    // One connection gets at most 5 seconds, and never past the deadline.
+    let end = deadline.min(Instant::now() + MAX_CONNECTION_TIME);
+    if s.set_nonblocking(false).is_err() {
         return None;
     }
-    let target = read_target(&mut s)?;
+    let target = read_target(&mut s, end)?;
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
     if path != "/callback" {
         respond(&mut s, "404 Not Found", "Not found");
@@ -241,9 +250,11 @@ fn serve_one(
             _ => {}
         }
     }
-    if got_state.as_deref() != Some(state) {
+    if !got_state.is_some_and(|g| same_secret(g.as_bytes(), state.as_bytes())) {
+        // Not this setup's answer (another page or program on this PC):
+        // refused, and the wait goes on.
         respond(&mut s, "400 Bad Request", PAGE_REFUSED);
-        return Some(Err(fail("state_mismatch", "loopback")));
+        return None;
     }
     if let Some(e) = error {
         if e == "access_denied" {
@@ -265,11 +276,23 @@ fn serve_one(
     }
 }
 
-/// The request target of a `GET` (`None`: not a readable GET request).
-fn read_target(s: &mut TcpStream) -> Option<String> {
+/// Equal in time independent of where the bytes differ (the length is not
+/// secret: the state's length is fixed).
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The request target of a `GET` read by `end` (`None`: not a readable GET
+/// request in time).
+fn read_target(s: &mut TcpStream, end: Instant) -> Option<String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        s.set_read_timeout(Some(left)).ok()?;
         let n = s.read(&mut chunk).ok()?;
         if n == 0 {
             break;
@@ -764,8 +787,9 @@ pub fn warning_text(e: &ClientError) -> String {
     s
 }
 
-/// Renew `token` (the one stored for `slot`) when it is due. `now` is the
-/// Unix time (a parameter for the tests).
+/// Renew `token` (the one stored for `slot`) when it is due, waiting at most
+/// [`RENEW_LOCK_WAIT`] for another gstn's renewal. `now` is the Unix time
+/// (a parameter for the tests).
 pub fn renew_if_due(
     cfg: &Config,
     store: &TokenStore,
@@ -773,18 +797,20 @@ pub fn renew_if_due(
     token: Token,
     now: i64,
 ) -> Renewal {
-    let host = cfg.host_key();
-    let keep = |token: Token, outcome, problem, expires_at| Renewal {
-        token,
-        outcome,
-        problem,
-        expires_at,
-    };
+    renew_if_due_waiting(cfg, store, slot, token, now, RENEW_LOCK_WAIT)
+}
+
+/// What the stored metadata says about `token`.
+enum Pre {
+    Due(SlotMeta),
+    Stop(Outcome, Option<ClientError>, Option<String>),
+}
+
+fn precheck(cfg: &Config, host: &str, slot: Slot, token: &Token, now: i64) -> Pre {
     let meta = match read_meta(&cfg.dir) {
         Ok(m) => m,
         Err(e) => {
-            return keep(
-                token,
+            return Pre::Stop(
                 Outcome::RetryLater,
                 Some(rotation_problem(
                     slot,
@@ -795,32 +821,183 @@ pub fn renew_if_due(
             )
         }
     };
-    let Some(entry) = meta.hosts.get(&host) else {
-        return keep(token, Outcome::NotDevice, None, None);
+    let Some(entry) = meta.hosts.get(host) else {
+        return Pre::Stop(Outcome::NotDevice, None, None);
     };
     let sm = entry.slot(slot).clone();
-    if sm.fingerprint != fingerprint(&token) {
-        return keep(token, Outcome::NotDevice, None, None);
+    if sm.fingerprint != fingerprint(token) {
+        return Pre::Stop(Outcome::NotDevice, None, None);
     }
     if let Some(reason) = &sm.needs_setup {
-        return keep(
-            token,
+        return Pre::Stop(
             Outcome::NeedsSetup,
             Some(rotation_problem(slot, reason, None)),
             Some(sm.expires_at),
         );
     }
     let Some(expires) = parse_utc(&sm.expires_at) else {
-        return keep(
-            token,
+        return Pre::Stop(
             Outcome::RetryLater,
             Some(rotation_problem(slot, "expiry_unreadable", None)),
             None,
         );
     };
     if expires - now >= i64::try_from(ROTATE_WHEN_LEFT_SECS).unwrap_or(i64::MAX) {
-        return keep(token, Outcome::NotDue, None, Some(sm.expires_at));
+        return Pre::Stop(Outcome::NotDue, None, Some(sm.expires_at));
     }
+    Pre::Due(sm)
+}
+
+/// One gstn renews at a time on this PC (git's credential helper, an IDE and
+/// Claude Code may run at once): two renewals of the same old token would
+/// make the server see a reuse and disconnect the PC (ADR-0044 §5). The lock
+/// is a file created exclusively in the config directory; one left by a
+/// crashed gstn is stale after `stale_after`.
+struct RenewLock {
+    path: PathBuf,
+}
+
+enum Lock {
+    Held(RenewLock),
+    Busy,
+    Failed(String),
+}
+
+impl RenewLock {
+    fn acquire(dir: &Path, wait: Duration, stale_after: Duration) -> Lock {
+        let path = dir.join(RENEW_LOCK_FILE);
+        let start = Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut f) => {
+                    // The holder's pid is for a person reading the file; the
+                    // lock is the file's existence.
+                    drop(f.write_all(std::process::id().to_string().as_bytes()));
+                    return Lock::Held(RenewLock { path });
+                }
+                // Windows answers PermissionDenied for a file being deleted.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    let stale = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > stale_after);
+                    if stale {
+                        if let Err(e) = std::fs::remove_file(&path) {
+                            if e.kind() != std::io::ErrorKind::NotFound {
+                                return Lock::Failed(format!("stale_lock_kept: {:?}", e.kind()));
+                            }
+                        }
+                        continue;
+                    }
+                    if start.elapsed() >= wait {
+                        return Lock::Busy;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => return Lock::Failed(format!("{:?}", e.kind())),
+            }
+        }
+    }
+}
+
+impl Drop for RenewLock {
+    fn drop(&mut self) {
+        // Best effort: a lock file left behind is stale after a while and
+        // then removed by the next renewal.
+        drop(std::fs::remove_file(&self.path));
+    }
+}
+
+/// [`renew_if_due`] with the lock wait as a parameter (tests).
+pub fn renew_if_due_waiting(
+    cfg: &Config,
+    store: &TokenStore,
+    slot: Slot,
+    token: Token,
+    now: i64,
+    lock_wait: Duration,
+) -> Renewal {
+    let host = cfg.host_key();
+    let stop = |token, outcome, problem, expires_at| Renewal {
+        token,
+        outcome,
+        problem,
+        expires_at,
+    };
+    let due = match precheck(cfg, &host, slot, &token, now) {
+        Pre::Due(sm) => sm,
+        Pre::Stop(o, p, e) => return stop(token, o, p, e),
+    };
+    let stale_after = cfg.timeout + cfg.connect_timeout + Duration::from_secs(60);
+    let _lock = match RenewLock::acquire(&cfg.dir, lock_wait, stale_after) {
+        Lock::Held(l) => l,
+        // Another gstn is renewing: use the current token this time (it is
+        // valid until the new one is first used, plus 60 seconds).
+        Lock::Busy => return stop(token, Outcome::RetryLater, None, Some(due.expires_at)),
+        Lock::Failed(why) => {
+            return stop(
+                token,
+                Outcome::RetryLater,
+                Some(rotation_problem(
+                    slot,
+                    &format!("lock_failed ({why})"),
+                    None,
+                )),
+                Some(due.expires_at),
+            )
+        }
+    };
+    // Under the lock: another gstn may have renewed it while we waited.
+    match store.load(&slot.key(&host), None) {
+        Ok(Some(l)) if l.token != token => {
+            let expires_at = read_meta(&cfg.dir)
+                .ok()
+                .and_then(|m| m.hosts.get(&host).map(|d| d.slot(slot).expires_at.clone()));
+            return stop(l.token, Outcome::RotatedElsewhere, None, expires_at);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return stop(
+                token,
+                Outcome::RetryLater,
+                Some(rotation_problem(slot, "store_unreadable", Some(&e))),
+                Some(due.expires_at),
+            )
+        }
+    }
+    let sm = match precheck(cfg, &host, slot, &token, now) {
+        Pre::Due(sm) => sm,
+        Pre::Stop(o, p, e) => return stop(token, o, p, e),
+    };
+    rotate_now(cfg, store, slot, token, sm, &host)
+}
+
+/// Ask the server for the replacement (under the lock).
+fn rotate_now(
+    cfg: &Config,
+    store: &TokenStore,
+    slot: Slot,
+    token: Token,
+    sm: SlotMeta,
+    host: &str,
+) -> Renewal {
+    let host = host.to_string();
+    let keep = |token: Token, outcome, problem, expires_at| Renewal {
+        token,
+        outcome,
+        problem,
+        expires_at,
+    };
     let answer = ApiClient::new(cfg, Some(token.clone()))
         .and_then(|c| c.request(Method::Post, ROTATE_PATH, &[], None));
     let err = match answer {
@@ -901,9 +1078,14 @@ pub fn renew_if_due(
             );
         }
     };
+    // Only over the entry of this token (never over a fresh one).
+    let ours = fingerprint(&token);
     let marked = update_meta(&cfg.dir, |m| {
         if let Some(d) = m.hosts.get_mut(&host) {
-            d.slot_mut(slot).needs_setup = Some(final_reason.clone());
+            let s = d.slot_mut(slot);
+            if s.fingerprint == ours {
+                s.needs_setup = Some(final_reason.clone());
+            }
         }
     });
     let mut problem = rotation_problem(slot, &final_reason, Some(&err));

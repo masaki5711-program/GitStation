@@ -106,21 +106,57 @@ fn silent(_: &str) -> forge_client::error::Result<()> {
 
 // ── the loopback callback ──────────────────────────────────────────────
 
+/// RFC 8252 §8.9: a callback with a wrong or missing state is answered 400
+/// and the wait goes on; only this setup's state ends it.
 #[test]
-fn a_callback_with_another_state_is_refused() {
+fn a_callback_with_another_state_is_ignored() {
     let cb = Callback::listen().expect("listen");
     assert!(cb.port() >= 1024);
     let addr = format!("127.0.0.1:{}", cb.port());
-    let t = std::thread::spawn(move || get(&addr, "/callback?code=fga_x&state=forged"));
-    let e = cb
+    let t = std::thread::spawn(move || {
+        let forged = get(&addr, "/callback?code=fga_x&state=forged");
+        let missing = get(&addr, "/callback?error=access_denied");
+        let real = get(&addr, "/callback?code=fga_real&state=the-real-state");
+        (forged, missing, real)
+    });
+    let code = cb
         .wait("the-real-state", Duration::from_secs(10))
-        .expect_err("refused");
-    assert_eq!(e.code_id(), "FG-CLI-0010");
+        .expect("the real callback");
+    assert_eq!(code.as_str(), "fga_real");
+    let (forged, missing, real) = t.join().expect("thread");
+    assert!(forged.contains("400"), "{forged}");
+    assert!(missing.contains("400"), "{missing}");
+    assert!(real.contains("200"), "{real}");
+}
+
+/// A local client that trickles bytes cannot hold the wait past its
+/// deadline (nor one connection past about 5 seconds).
+#[test]
+fn a_slow_local_client_cannot_hold_the_wait_past_the_deadline() {
+    let cb = Callback::listen().expect("listen");
+    let addr = format!("127.0.0.1:{}", cb.port());
+    std::thread::spawn(move || {
+        let mut s = TcpStream::connect(&addr).expect("connect");
+        for _ in 0..100 {
+            if s.write_all(b"G").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let started = std::time::Instant::now();
+    let e = cb
+        .wait("st", Duration::from_millis(700))
+        .expect_err("timeout");
     assert!(e
         .detail()
         .unwrap_or_default()
-        .contains("reason=state_mismatch"));
-    assert!(t.join().expect("thread").contains("400"));
+        .contains("reason=callback_timeout"));
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
@@ -591,4 +627,118 @@ fn auth_rotate_without_setup_says_so() {
 fn the_token_struct_never_prints_the_secret() {
     let t = Token::parse(PERSONAL).expect("token");
     assert!(!format!("{t:?}").contains("SYNTHETIC"));
+}
+
+// ── renewal across processes ───────────────────────────────────────────
+
+/// Two gstn processes (git's credential helper and Claude Code, say) find
+/// the same token due at once: only one asks the server (a second rotation
+/// of the old token would look like reuse); the other takes its result.
+#[test]
+fn concurrent_renewals_rotate_once() {
+    let s = server(|| {
+        std::thread::sleep(Duration::from_millis(400));
+        renewed()
+    });
+    let sb = Sandbox::new();
+    assert_eq!(run_setup(&sb, &s).code, 0);
+    set_expiry(&sb, PAST);
+    let sb = Arc::new(sb);
+    let url = s.mock.url.clone();
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let sb = Arc::clone(&sb);
+            let url = url.clone();
+            std::thread::spawn(move || {
+                let cfg = config(&sb, &url);
+                let r = setup::renew_if_due(
+                    &cfg,
+                    &test_store(&sb),
+                    Slot::Personal,
+                    Token::parse(PERSONAL).expect("token"),
+                    setup::now_unix(),
+                );
+                assert!(r.problem.is_none(), "{:?}", r.problem.map(|p| p.human()));
+                (r.outcome, r.token.expose().to_string())
+            })
+        })
+        .collect();
+    let mut outcomes: Vec<_> = threads
+        .into_iter()
+        .map(|t| t.join().expect("thread"))
+        .collect();
+    outcomes.sort_by_key(|(o, _)| o.as_str());
+    assert_eq!(
+        s.rotates.load(Ordering::SeqCst),
+        1,
+        "exactly one rotate call"
+    );
+    assert_eq!(outcomes[0].0, setup::Outcome::Rotated);
+    assert_eq!(outcomes[1].0, setup::Outcome::RotatedElsewhere);
+    assert!(outcomes.iter().all(|(_, t)| t == RENEWED));
+    assert!(
+        !sb.path().join(".renew.lock").exists(),
+        "the lock is released"
+    );
+}
+
+/// A renewal lock held by another process (and not stale) skips renewal this
+/// time: the current token is used, the server is not asked.
+#[test]
+fn a_busy_renewal_lock_skips_renewal_this_time() {
+    let s = server(renewed);
+    let sb = Sandbox::new();
+    assert_eq!(run_setup(&sb, &s).code, 0);
+    set_expiry(&sb, PAST);
+    std::fs::write(sb.path().join(".renew.lock"), "other").expect("lock");
+    let cfg = config(&sb, &s.mock.url);
+    let r = setup::renew_if_due_waiting(
+        &cfg,
+        &test_store(&sb),
+        Slot::Personal,
+        Token::parse(PERSONAL).expect("token"),
+        setup::now_unix(),
+        Duration::from_millis(100),
+    );
+    assert_eq!(r.outcome, setup::Outcome::RetryLater);
+    assert!(r.problem.is_none());
+    assert_eq!(r.token.expose(), PERSONAL);
+    assert_eq!(s.rotates.load(Ordering::SeqCst), 0);
+    assert!(
+        sb.path().join(".renew.lock").exists(),
+        "another's lock is kept"
+    );
+}
+
+/// git asks for another host: nothing is looked up or renewed.
+#[test]
+fn git_credential_for_another_host_renews_nothing() {
+    let s = server(renewed);
+    let sb = Sandbox::new();
+    assert_eq!(run_setup(&sb, &s).code, 0);
+    set_expiry(&sb, PAST);
+    let other = sb.run(
+        &s.mock.url,
+        &["auth", "git-credential", "get"],
+        "protocol=https\nhost=elsewhere.example\n\n",
+    );
+    assert_eq!(other.code, 0, "{}", other.all());
+    assert_eq!(other.stdout, "");
+    assert_eq!(s.rotates.load(Ordering::SeqCst), 0);
+    let u = Url::parse(&s.mock.url).expect("url");
+    let ours = sb.run(
+        &s.mock.url,
+        &["auth", "git-credential", "get"],
+        &format!(
+            "protocol=http\nhost={}:{}\n\n",
+            u.host_str().expect("host"),
+            u.port().expect("port")
+        ),
+    );
+    assert_eq!(ours.code, 0, "{}", ours.all());
+    assert!(
+        ours.stdout.contains(&format!("password={RENEWED}")),
+        "renewed on use"
+    );
+    assert_eq!(s.rotates.load(Ordering::SeqCst), 1);
 }
