@@ -30,8 +30,8 @@ use serde::Deserialize;
 use crate::manifest::manifest_from_parts;
 use crate::scan::markdown_runs_commands;
 use crate::{
-    case_key, check_install_path, digest, is_managed_path, sha256, unhex32, verify_signature,
-    Digest, KeyRing, Problem,
+    case_key, check_install_path, check_tier, digest, is_managed_path, sha256, unhex32,
+    verify_part_signature, Digest, KeyRing, Problem, Tier,
 };
 
 /// Whether a managed file can run code or change what runs: anything but
@@ -85,6 +85,9 @@ pub struct LockPart {
     pub selected_by: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    /// `community` for an unreviewed part (plan 16 §10); absent: official.
+    #[serde(default)]
+    pub tier: Option<String>,
     pub files: Vec<LockFile>,
 }
 
@@ -251,14 +254,26 @@ fn verify_part(part: &LockPart, label: &str, keys: &KeyRing, problems: &mut Vec<
         }
         Some(_) => {}
     }
-    if let Err(p) = verify_signature(keys, &part.key_id, &recomputed, &part.signature) {
+    let tier = match part.tier.as_deref() {
+        None => Tier::Official,
+        Some(t) => match Tier::parse(t) {
+            Some(tier) => tier,
+            None => {
+                problems.push(mismatch("lock_invalid", label));
+                return;
+            }
+        },
+    };
+    if let Err(p) = verify_part_signature(keys, &part.key_id, &recomputed, tier, &part.signature) {
         let what = p.subject.unwrap_or_default();
         problems.push(Problem::new(
             p.code,
             p.reason,
             Some(format!("{label} key {what}")),
         ));
+        return;
     }
+    problems.append(&mut check_tier(&manifest, tier, &[]));
 }
 
 /// A path several parts write (A7): every writer's text is pinned by its

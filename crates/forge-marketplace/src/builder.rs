@@ -283,6 +283,8 @@ impl Marketplace {
                     .collect(),
                 selected_by: s.selected_by.clone(), // clone: as above
                 reason: s.reason.clone(),           // clone: as above
+                // Plan 16 B2 adds `agent_parts.tier`; until then every row is official.
+                tier: forge_agent::Tier::Official,
             });
         }
         let ring = server_ring(&self.db).await?;

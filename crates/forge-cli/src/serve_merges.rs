@@ -449,6 +449,8 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::PartChecksNotGreen
         // Plan 16 A5b: the server-decided hook test, a publish refusal.
         | ErrorCode::PartHookTestNotPassed
+        // Plan 16 B1: the community tier's limits, a publish / build refusal.
+        | ErrorCode::CommunityCapabilityNotAllowed
         | ErrorCode::PartVersionRevoked
         | ErrorCode::PartVersionExists
         // Plan 16 A9: the update job's refusals, never a merge run's.

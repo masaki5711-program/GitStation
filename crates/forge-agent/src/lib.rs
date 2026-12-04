@@ -24,31 +24,48 @@
 //!   lock, deterministic; [`recommend`]: the rules-only recommendation
 //!   (the base model and what it requires, the current lock's parts).
 //!
+//! - `tier` (plan 16 §10): official / community, part of the signed
+//!   statement ([`sign_part`], [`verify_part_signature`]), and the
+//!   community tier's limits ([`check_tier`]); `base`: base parts and
+//!   [`compile_from_base`]; [`export_listing`]: what a download holds.
+//!
 //! Every finding is a [`Problem`]: a registered `FG-AGENT-*` code, a stable
 //! `reason` and an optional subject (a path, a host, a kid).
 
+mod base;
 pub mod bundle;
 mod compile;
 mod digest;
+mod export;
 pub mod hook_test;
 pub mod import;
+mod kind;
 mod lock;
 mod manifest;
+mod merge;
 mod path;
 mod recommend;
 mod scan;
 mod semver;
 mod sign;
+mod slug;
+mod tier;
 
+pub use base::{
+    compile_from_base, resolve_base, BaseBuild, BaseSource, BaseSpec, Slot, SlotDecl,
+    MAX_BASE_PARTS, MAX_BASE_SLOTS,
+};
 pub use compile::{
     compile, is_merged_path, merge_json, CompileInput, Compiled, CustomFile, SourcePart,
     MAX_MERGE_SOURCE, MAX_SELECTED_PARTS, MERGED_PATHS,
 };
 pub use digest::{digest, Digest};
+pub use export::{export_listing, ExportEntry};
+pub use kind::{Capability, Kind};
 pub use lock::{verify_lock, Lock, LockFile, LockPart, LockReport, LOCK_PATH};
 pub use manifest::{
-    parse_part, Capability, EntryKind, Kind, Manifest, Part, PartFile, TreeEntry, MANIFEST,
-    MAX_PART_BYTES, MAX_PART_FILES,
+    parse_part, EntryKind, Manifest, Part, PartFile, TreeEntry, MANIFEST, MAX_PART_BYTES,
+    MAX_PART_FILES,
 };
 pub use path::{case_key, check_install_path, is_managed_path, is_per_checkout_path};
 pub use recommend::{recommend, CatalogVersion, Recommendation, Recommended, DEFAULT_ADAPTER};
@@ -58,6 +75,8 @@ pub use sign::{
     public_key_from_seed, sign_digest, sign_digest_in, verify_signature, verify_signature_in,
     KeyRing, PublicKey, SignatureDomain, SIGNATURE_DOMAIN,
 };
+pub use slug::{is_namespaced_slug, MAX_SLUG};
+pub use tier::{check_tier, sign_part, verify_part_signature, Tier};
 
 use forge_errors::ErrorCode;
 
@@ -87,11 +106,12 @@ impl Problem {
     /// first code of the most serious problem is the one a caller exits
     /// with (tampering before keys before drift before form).
     pub fn rank(&self) -> usize {
-        const ORDER: [ErrorCode; 7] = [
+        const ORDER: [ErrorCode; 8] = [
             ErrorCode::PartSignatureInvalid,
             ErrorCode::SigningKeyUnavailable,
             ErrorCode::PartCapabilityUndeclared,
             ErrorCode::McpEndpointNotAllowed,
+            ErrorCode::CommunityCapabilityNotAllowed,
             ErrorCode::AgentLockMismatch,
             ErrorCode::SelectionUnresolved,
             ErrorCode::PartManifestInvalid,
@@ -154,3 +174,11 @@ mod tests;
 #[cfg(test)]
 #[path = "compile_tests.rs"]
 mod compile_tests;
+
+#[cfg(test)]
+#[path = "base_tests.rs"]
+mod base_tests;
+
+#[cfg(test)]
+#[path = "tier_tests.rs"]
+mod tier_tests;

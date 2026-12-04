@@ -12,6 +12,16 @@
 //! u32 n_files        { field(path) sha256[32] } sorted by path bytes
 //! field(x) = u32 big-endian byte length ‖ x
 //! ```
+//!
+//! A base (plan 16 §10, kind `base`, no files) appends its own fields;
+//! every other kind's encoding is unchanged, so no published digest moves:
+//!
+//! ```text
+//! "base\n" field(adapter)
+//! u32 n_parts { field(part) }                   sorted, unique
+//! u32 n_slots { field(name) field(kind) field(default or "") u8 optional }
+//!                                               sorted by name
+//! ```
 
 use std::fmt;
 
@@ -78,6 +88,29 @@ pub fn digest(manifest: &Manifest, files: &[(String, [u8; 32])]) -> Digest {
     for (path, hash) in sorted {
         field(&mut out, path.as_bytes());
         out.extend_from_slice(hash);
+    }
+    if let Some(base) = &manifest.base {
+        out.extend_from_slice(b"base\n");
+        field(&mut out, base.adapter.as_bytes());
+        let mut parts: Vec<&str> = base.parts.iter().map(String::as_str).collect();
+        parts.sort_unstable();
+        parts.dedup();
+        count(&mut out, parts.len());
+        for p in parts {
+            field(&mut out, p.as_bytes());
+        }
+        let mut slots: Vec<&crate::Slot> = base.slots.iter().collect();
+        slots.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        count(&mut out, slots.len());
+        for s in slots {
+            field(&mut out, s.name.as_bytes());
+            field(&mut out, s.kind.as_str().as_bytes());
+            field(
+                &mut out,
+                s.default.as_deref().unwrap_or_default().as_bytes(),
+            );
+            out.push(u8::from(s.optional));
+        }
     }
     Digest(sha256(&out))
 }

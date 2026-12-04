@@ -33,7 +33,7 @@ pub struct Version {
 impl Version {
     /// Parse `M.m.p` or `M.m.p-pre.release` (what `part.toml` accepts).
     pub fn parse(s: &str) -> Option<Version> {
-        if !crate::manifest::valid_semver(s) {
+        if !valid_semver(s) {
             return None;
         }
         let (core, pre) = match s.split_once('-') {
@@ -245,10 +245,39 @@ impl Range {
 }
 
 /// `slug@range` (or a bare `slug`: any release) split into its slug and
-/// range; `None` when the range is not one.
+/// range; `None` when the range is not one. A namespaced slug's leading `@`
+/// is part of the slug (`@user/name@^1`).
 pub fn split_require(require: &str) -> Option<(&str, Range)> {
-    match require.split_once('@') {
-        Some((slug, range)) => Range::parse(range).map(|r| (slug, r)),
-        None => Range::parse("*").map(|r| (require, r)),
+    match crate::slug::split_slug_range(require) {
+        (slug, Some(range)) => Range::parse(range).map(|r| (slug, r)),
+        (slug, None) => Range::parse("*").map(|r| (slug, r)),
     }
+}
+
+/// Semantic Versioning 2.0.0 without build metadata: `M.m.p` or
+/// `M.m.p-pre.release`, no leading zeros in numbers.
+pub(crate) fn valid_semver(s: &str) -> bool {
+    if s.len() > 64 {
+        return false;
+    }
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
+    let nums: Vec<&str> = core.split('.').collect();
+    if nums.len() != 3 || !nums.iter().all(|n| numeric_identifier(n)) {
+        return false;
+    }
+    match pre {
+        None => true,
+        Some(p) => p.split('.').all(|id| {
+            !id.is_empty()
+                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && (!id.bytes().all(|c| c.is_ascii_digit()) || numeric_identifier(id))
+        }),
+    }
+}
+
+fn numeric_identifier(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) && (n == "0" || !n.starts_with('0'))
 }

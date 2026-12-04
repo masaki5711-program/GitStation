@@ -1317,6 +1317,7 @@ fn signed(slug: &str, kind: &str, files: &[(&str, &str)]) -> forge_agent::Source
             .collect(),
         selected_by: "user".to_owned(),
         reason: None,
+        tier: forge_agent::Tier::Official,
     }
 }
 

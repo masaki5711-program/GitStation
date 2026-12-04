@@ -12,6 +12,8 @@ allow-dbg-in-tests = true
 # and forge-marketplace will allow it at its one call site.
 disallowed-methods = [
     { path = "forge_agent::sign_digest", reason = "only forge-marketplace's publish step signs agent parts (ADR-0032, plan 16 A3/A5)" },
+    # Plan 16 B1 (ADR-0032 Amendment 2026-12-04): the tiered (v2) statement.
+    { path = "forge_agent::sign_part", reason = "only forge-marketplace's publish step signs agent parts, with the tier its authorized publish decided (ADR-0032 Amendment 2026-12-04)" },
     # Plan 21 E1 (ADR-0041 §3): the domain signer is called only by the
     # wrappers of each signed kind (forge_edge::sign_manifest), and edge
     # manifests have no production signer (only the optional E4 builder).

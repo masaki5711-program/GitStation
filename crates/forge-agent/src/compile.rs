@@ -6,8 +6,9 @@
 //! 1. **Each part is verified first** (the first of the three places of
 //!    plan 16 §2.2): its manifest fields lint, its digest is recomputed
 //!    from its files' contents and must be the stored one, and its
-//!    signature must hold under the key ring (`FG-AGENT-0002` /
-//!    `FG-AGENT-0003`). The server reads the parts from the database; a
+//!    signature must hold under the key ring for its tier (`FG-AGENT-0002`
+//!    / `FG-AGENT-0003`); a community part must keep the tier's rules,
+//!    static scan included (`FG-AGENT-0018`). The server reads the parts from the database; a
 //!    row changed there is caught here.
 //! 2. **The selection**: slugs unique, exactly one `adapter` (the base
 //!    model), every `requires` (`slug@range`) met by a selected part
@@ -29,21 +30,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use forge_errors::ErrorCode;
 use serde::Serialize;
-use serde_json::{Map, Value};
 
 use crate::lock::LOCK_PATH;
 use crate::manifest::manifest_from_parts;
+pub use crate::merge::{merge_json, MAX_MERGE_SOURCE};
 use crate::semver::{split_require, Version};
-use crate::{case_key, digest, hex, sha256, verify_signature, Digest, KeyRing, Kind, Problem};
+use crate::{
+    case_key, digest, hex, sha256, verify_part_signature, Digest, KeyRing, Kind, Problem, Tier,
+};
 
 /// The JSON files several parts may write together (merged).
 pub const MERGED_PATHS: [&str; 2] = [".claude/settings.json", ".mcp.json"];
-/// The largest source text of a merged file (bytes).
-pub const MAX_MERGE_SOURCE: usize = 64 * 1024;
 /// The most parts one build selects.
 pub const MAX_SELECTED_PARTS: usize = 200;
-/// How deep a merged JSON value nests at most.
-const MAX_MERGE_DEPTH: usize = 32;
 
 /// One selected, published part version with its files' contents (from
 /// the database).
@@ -60,9 +59,11 @@ pub struct SourcePart {
     pub signature: String,
     /// `(install path, content)`.
     pub files: Vec<(String, Vec<u8>)>,
-    /// `rule` / `user` / `llm` (plan 09 §4).
+    /// `rule` / `user` / `llm` (plan 09 §4); `base` for a base's default.
     pub selected_by: String,
     pub reason: Option<String>,
+    /// The publish tier, covered by the signature (plan 16 §10).
+    pub tier: Tier,
 }
 
 /// A hand-added file kept from the previous lock.
@@ -130,6 +131,9 @@ struct OutPart<'a> {
     selected_by: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'a str>,
+    /// Only `community`: an official part's entry is what it was before B1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tier: Option<&'static str>,
     files: Vec<OutFile>,
 }
 
@@ -173,14 +177,24 @@ fn verify_part(part: &SourcePart, keys: &KeyRing, problems: &mut Vec<Problem>) {
         ));
         return;
     }
-    if let Err(p) = verify_signature(keys, &part.key_id, &recomputed, &part.signature) {
+    if let Err(p) =
+        verify_part_signature(keys, &part.key_id, &recomputed, part.tier, &part.signature)
+    {
         let what = p.subject.unwrap_or_default();
         problems.push(Problem::new(
             p.code,
             p.reason,
             Some(format!("{label} key {what}")),
         ));
+        return;
     }
+    // The tier's rules hold for every part used, not only at publication.
+    problems.append(&mut crate::tier::check_source(
+        manifest,
+        part.tier,
+        &part.files,
+        recomputed,
+    ));
 }
 
 /// The selection's own rules (module docs, step 2).
@@ -342,6 +356,10 @@ pub fn compile(input: &CompileInput<'_>) -> Result<Compiled, Vec<Problem>> {
                 signature: &p.signature,
                 selected_by: &p.selected_by,
                 reason: p.reason.as_deref(),
+                tier: match p.tier {
+                    Tier::Official => None,
+                    Tier::Community => Some(Tier::Community.as_str()),
+                },
                 files: out_files,
             }
         })
@@ -361,71 +379,4 @@ pub fn compile(input: &CompileInput<'_>) -> Result<Compiled, Vec<Problem>> {
         lock: bytes,
         lock_digest,
     })
-}
-
-/// Deep-merge the JSON objects `sources` (`(slug, text)`, in slug order)
-/// written to `path` (module docs, step 3): pretty JSON with a final
-/// newline.
-pub fn merge_json(path: &str, sources: &[(&str, &[u8])]) -> Result<Vec<u8>, Problem> {
-    let mut acc = Value::Object(Map::new());
-    for (slug, text) in sources {
-        if text.len() > MAX_MERGE_SOURCE {
-            return Err(unresolved(
-                "merge_source_invalid",
-                format!("{path} ({slug})"),
-            ));
-        }
-        let value: Value = serde_json::from_slice(text)
-            .map_err(|_| unresolved("merge_source_invalid", format!("{path} ({slug})")))?;
-        if !value.is_object() {
-            return Err(unresolved(
-                "merge_source_invalid",
-                format!("{path} ({slug})"),
-            ));
-        }
-        merge_into(&mut acc, value, path, "", 0)?;
-    }
-    let mut out = serde_json::to_vec_pretty(&acc)
-        .map_err(|_| unresolved("merge_source_invalid", path.to_owned()))?;
-    out.push(b'\n');
-    Ok(out)
-}
-
-fn merge_into(
-    acc: &mut Value,
-    next: Value,
-    path: &str,
-    at: &str,
-    depth: usize,
-) -> Result<(), Problem> {
-    if depth > MAX_MERGE_DEPTH {
-        return Err(unresolved("merge_source_invalid", format!("{path} {at}")));
-    }
-    match (acc, next) {
-        (Value::Object(a), Value::Object(b)) => {
-            for (k, v) in b {
-                let here = format!("{at}/{k}");
-                match a.get_mut(&k) {
-                    Some(existing) => merge_into(existing, v, path, &here, depth + 1)?,
-                    None => {
-                        a.insert(k, v);
-                    }
-                }
-            }
-            Ok(())
-        }
-        (Value::Array(a), Value::Array(b)) => {
-            for v in b {
-                if !a.contains(&v) {
-                    a.push(v);
-                }
-            }
-            Ok(())
-        }
-        (a, b) if *a == b => Ok(()),
-        _ => Err(unresolved(
-            "merge_conflict",
-            format!("{path} {}", if at.is_empty() { "/" } else { at }),
-        )),
-    }
 }
