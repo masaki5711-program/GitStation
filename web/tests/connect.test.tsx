@@ -110,15 +110,20 @@ describe('the loopback consent', () => {
       state: 'st-1',
     });
     expect(assign).toHaveBeenCalledWith('http://127.0.0.1:53700/callback?code=fga_x&state=st-1');
+    // One consent only: nothing left to press.
+    expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
   });
 
   it('never follows a redirect to another place than the port it showed', async () => {
     const { assign } = await open(CONSENT, {
-      [`POST ${LOOPBACK}`]: () => json(200, { redirect_url: 'https://evil.example/callback?code=fga_x' }),
+      [`POST ${LOOPBACK}`]: () =>
+        json(200, { redirect_url: 'https://evil.example/callback?code=fga_x' }, { 'x-request-id': 'req-redir-1' }),
     });
     await armAndPress(await screen.findByRole('button', { name: 'Connect' }));
     await screen.findByRole('alert');
     expect(assign).not.toHaveBeenCalled();
+    // The answer's request id goes with the notice (to find it in the logs).
+    expect(screen.getByTestId('request-id').textContent).toBe('req-redir-1');
   });
 
   it('cancel writes nothing and tells gstn access_denied', async () => {
@@ -178,6 +183,13 @@ describe('the device-code entry', () => {
       decision: 'approve',
       confirm_other_address: false,
     });
+  });
+
+  it('does not look up a malformed ?user_code= on load', async () => {
+    const { server } = await open('/-/connect/device?user_code=AAAA', {});
+    const input = await screen.findByLabelText('Code');
+    expect((input as HTMLInputElement).value).toBe('AAAA');
+    expect(server.to('GET', PENDING)).toHaveLength(0);
   });
 
   it('needs the explicit confirmation when the address differs or is unknown', async () => {

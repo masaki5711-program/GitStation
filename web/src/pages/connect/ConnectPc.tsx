@@ -13,7 +13,6 @@ import { useSearchParams } from 'react-router';
 
 import {
   cancelUrl,
-  isLoopbackRedirect,
   parseConsentLink,
   useApproveLoopback,
   type ConsentLink,
@@ -59,30 +58,22 @@ function Consent({ link }: { link: ConsentLink }) {
   const button = useRef<HTMLButtonElement>(null);
   const { armed, waited, take } = useArmed(button);
   const [tooSoon, setTooSoon] = useState(false);
-  const [left, setLeft] = useState<'approved' | 'canceled' | null>(null);
-  // The server's redirect named another place than the page showed: never
-  // followed, said (it cannot happen unless something is broken).
-  const [badRedirect, setBadRedirect] = useState(false);
+  const [canceled, setCanceled] = useState(false);
+  // Approved (the mutation itself navigates to gstn) or canceled: one
+  // decision only, never a second consent.
+  const left = approve.isSuccess ? 'approved' : canceled ? 'canceled' : null;
 
   const press = () => {
     if (approve.isPending || left !== null) return;
     const accepted = take();
     setTooSoon(!accepted && armed);
     if (!accepted) return;
-    approve.mutate(link, {
-      onSuccess: (answer) => {
-        if (!isLoopbackRedirect(answer.redirect_url, link)) {
-          setBadRedirect(true);
-          return;
-        }
-        setLeft('approved');
-        api.assign(answer.redirect_url);
-      },
-    });
+    approve.mutate(link);
   };
+  // Cancel needs no arming: it writes nothing and only tells gstn no.
   const cancel = () => {
     if (approve.isPending || left !== null) return;
-    setLeft('canceled');
+    setCanceled(true);
     api.assign(cancelUrl(link));
   };
 
@@ -147,7 +138,6 @@ function Consent({ link }: { link: ConsentLink }) {
         ) : (
           <ErrorNotice failure={{ kind: 'unexpected', status: null, requestId: null }} />
         ))}
-      {badRedirect && <ErrorNotice failure={{ kind: 'unexpected', status: null, requestId: null }} />}
       <div className={styles.buttons}>
         <button
           type="button"

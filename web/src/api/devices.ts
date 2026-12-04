@@ -5,7 +5,7 @@
 // let the page say "this link is broken" instead of sending it.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { call, callNoContent } from './client';
+import { ApiFailure, call, callNoContent } from './client';
 import { useApi } from './context';
 import type { components } from './schema.gen';
 
@@ -76,12 +76,18 @@ export function normalizeUserCode(input: string): string | null {
   return `${letters.slice(0, 4)}-${letters.slice(4)}`;
 }
 
+/** The consent: POST, then the page leaves for gstn's loopback listener.
+ * The navigation is the mutation's own `onSuccess` (it runs even when the
+ * page re-rendered or remounted meanwhile). A redirect to anywhere but the
+ * port the page showed is never followed: it fails as `unexpected` with the
+ * answer's request id (`x-request-id`), so it can be found in the logs. */
 export function useApproveLoopback() {
   const api = useApi();
   return useMutation({
-    mutationFn: (link: ConsentLink) =>
-      call(() =>
-        api.POST('/api/v1/user/device-connections/loopback', {
+    mutationFn: async (link: ConsentLink) => {
+      let requestId: string | null = null;
+      const answer = await call(async () => {
+        const result = await api.POST('/api/v1/user/device-connections/loopback', {
           body: {
             client_name: link.clientName,
             code_challenge: link.codeChallenge,
@@ -89,8 +95,18 @@ export function useApproveLoopback() {
             redirect_port: link.redirectPort,
             state: link.state,
           },
-        }),
-      ),
+        });
+        requestId = result.response.headers.get('x-request-id');
+        return result;
+      });
+      if (!isLoopbackRedirect(answer.redirect_url, link)) {
+        throw new ApiFailure({ kind: 'unexpected', status: 200, requestId });
+      }
+      return answer.redirect_url;
+    },
+    onSuccess: (url) => {
+      api.assign(url);
+    },
   });
 }
 

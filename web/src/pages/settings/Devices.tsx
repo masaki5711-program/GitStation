@@ -41,6 +41,7 @@ function DeviceTable({ devices }: { devices: Device[] }) {
   const refresh = useRefreshSessionOn403();
   const confirm = useConfirm<Device>();
   const revoke = useRevokeDevice();
+  const target = confirm.target;
   if (devices.length === 0) {
     return (
       <>
@@ -95,25 +96,26 @@ function DeviceTable({ devices }: { devices: Device[] }) {
           </tbody>
         </table>
       </div>
-      <ConfirmDialog
-        open={confirm.target !== null}
-        title={t('devices.revokeTitle')}
-        message={<p>{t('devices.revokeBody', { name: confirm.target?.name ?? '' })}</p>}
-        confirmLabel={t('devices.revoke')}
-        busy={revoke.isPending}
-        error={revoke.isError ? revoke.error : null}
-        onConfirm={() => {
-          if (confirm.target === null) return;
-          revoke.mutate(confirm.target.id, {
-            onSuccess: () => {
-              confirm.close();
-              focusHeading('devices-title');
-            },
-            onError: refresh,
-          });
-        }}
-        onCancel={confirm.close}
-      />
+      {target !== null && (
+        <ConfirmDialog
+          open
+          title={t('devices.revokeTitle')}
+          message={<p>{t('devices.revokeBody', { name: target.name })}</p>}
+          confirmLabel={t('devices.revoke')}
+          busy={revoke.isPending}
+          error={revoke.isError ? revoke.error : null}
+          onConfirm={() => {
+            revoke.mutate(target.id, {
+              onSuccess: () => {
+                confirm.close();
+                focusHeading('devices-title');
+              },
+              onError: refresh,
+            });
+          }}
+          onCancel={confirm.close}
+        />
+      )}
     </>
   );
 }

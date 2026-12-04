@@ -25,6 +25,9 @@ export function ConnectDevice() {
   const { t } = useTranslation();
   const [search] = useSearchParams();
   const [typed, setTyped] = useState(() => search.get('user_code') ?? '');
+  // A `?user_code=` is looked up on load only when it is a well-formed code;
+  // anything else waits in the field for the person to press 「次へ」 (every
+  // failed lookup costs the person's budget, FG-WEB-0010).
   const [code, setCode] = useState<string | null>(() => normalizeUserCode(search.get('user_code') ?? ''));
   const [attempt, setAttempt] = useState(0);
   useDocumentTitle(t('connectDevice.title'));
@@ -140,6 +143,8 @@ function Decide({ code, pending, again }: { code: string; pending: Pending; agai
     if (!accepted) return;
     decide.mutate({ userCode: code, approve: true, confirmOtherAddress: elsewhere && confirmed });
   };
+  // Deny needs no arming: refusing can never connect a PC (a clickjacked
+  // deny costs the person a retry on the PC, nothing more).
   const deny = () => {
     if (decide.isPending) return;
     decide.mutate({ userCode: code, approve: false, confirmOtherAddress: false });

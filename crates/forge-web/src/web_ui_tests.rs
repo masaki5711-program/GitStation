@@ -147,6 +147,11 @@ const SHELL_PATHS: &[&str] = &[
     "/acme/x/-/webhooks",
     "/acme/x/-/webhooks/3/deliveries",
     // The simple editor (E2): an existing file and a new one in a folder.
+    // Connecting a PC (plan 24 P3): the loopback consent gstn opens (with
+    // its query) and the device-code entry.
+    "/-/connect?redirect_port=51234&state=st-1&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&client_name=laptop-07",
+    "/-/connect/device",
+    "/-/connect/device?user_code=BCDF-GHJK",
     "/acme/x/-/edit/main/docs/spec.md",
     "/acme/x/-/new/main/docs",
     // The act-as confirmation popup (U3): the same shell for everyone.
