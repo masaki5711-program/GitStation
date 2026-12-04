@@ -728,17 +728,29 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
    部品・lock は作り直さなくてよい。lock の部品の欄に `tier` を足す（`community` のときだけ書く。無ければ公式。`"official"` と明示した値や知らない値は、
    生成が書かない形なので FG-AGENT-0007 `lock_invalid`）。公式の部品の要約と、公式の部品だけの lock のバイト列は B1 の前と同じ
    （`official_encodings_are_unchanged` の固定値）。生成（`compile`）・`verify_lock` は部品の段で署名を確かめる。
-4. **コミュニティの段の制限（FG-AGENT-0018 CommunityCapabilityNotAllowed、422、info）**: コミュニティの部品は **Markdown だけ**で、
-   何も動かさない。`forge_agent::check_tier` が、種類 hook・mcp・adapter（`community_kind_not_allowed`）、**どの能力の宣言も**（`exec`・
-   `network`・`permissions`・`fs-write`。`community_capability_not_allowed`）、`.md` でないファイル（スクリプト・JSON・`settings.json`・
-   `.mcp.json` など）と `.claude/hooks/**`（`community_file_not_allowed`）、静的な検査の **どんな指摘も**（宣言で覆えるものも、
-   `community_scan_flagged`）断る。`check_tier_content` が、front matter に動かす鍵（`hooks`・`command`・`mcpServers`・`statusLine`・
-   `apiKeyHelper`・`env`・`args`。大小・`-`・`_` を問わず、どの深さでも）か `` !` `` の行を持つ Markdown、UTF-8 でない Markdown を断る
-   （`community_markdown_runs_code`）。初めの版は `fs-write` を「フックでしか起きない」として許していたが、独立レビュー（2026-12-04、
-   CRITICAL）が、skill の front matter の `hooks:` → `command: node <同じ部品の .js>`（`fs-write` を宣言）で、静的な検査が何も言わずに
-   コードが動くことを示した（`community_rejects_front_matter_hook_exploit`）。公開（B4）だけでなく、生成（`compile`）はコミュニティの部品の
-   ファイルを毎回もう一度検査し、`verify_lock` も宣言の制限と、作業ツリーにある Markdown の中身を確かめる（`lock_rechecks_community_content`。
-   DB の行の書き換え・後から厳しくした検査への備え）。
+4. **コミュニティの段の制限（FG-AGENT-0018 CommunityCapabilityNotAllowed、422、info）— 許す一覧（allow-list）**: コミュニティの部品は
+   **決まった場所の Markdown だけ**で、何も動かさず、何も読み込まない。`forge_agent::check_tier`（宣言と場所）と `check_tier_content`
+   （中身。生成と `verify_lock` が同じ関数を呼ぶ）が、一覧に無いものを全部断る:
+   - 種類は skill・agent・command・rule・base だけ（`community_kind_not_allowed`）。能力の宣言は一つも許さない（`fs-write` も。
+     `community_capability_not_allowed`）。静的な検査の指摘はどれも断る（`community_scan_flagged`）。
+   - 場所（`community_file_not_allowed`）: skill は `.claude/skills/<name>/**/*.md`、agent は `.claude/agents/<name>.md`、command は
+     `.claude/commands/**/*.md`、rule は `.claude/rules/<name>.md`（`<name>` は `@user/<name>` の名前）。`CLAUDE.md`・`settings*`・
+     `output-styles`・`hooks`・スクリプト・JSON は置けない。rule は毎回読み込まれるが、計画 16 §10.1 の 1 がコミュニティの対象に rule を
+     挙げているので、名前 1 つのファイルに限って許す。
+   - バイト列（`community_file_not_text`）: UTF-8、BOM なし、NUL なし、CR は CRLF の行末だけ。
+   - front matter（`community_front_matter_not_allowed`）: YAML として読まず、**狭い文法**に合うものだけを通す。1 行目がちょうど `---`、
+     閉じる行がちょうど `---`、その間のすべての行が `key: value`。key は種類ごとの一覧（skill: `name`・`description`、agent: `name`・
+     `description`・`model`（`sonnet`・`opus`・`haiku`・`inherit`）、command・rule: `description`）で重ならない。value は 1 行の素の値で、
+     空白・制御文字・`{ [ & * ! | > ' " ? @ % # - : ,` とバッククォートで始まらず、` #`・`: ` を含まず、末尾に空白が無い（1024 バイトまで）。
+     字下げ・`-`・flow の `{}`・タグ・アンカー・引用符・`?` の鍵・空の行・タブは全部ここで断られる。`permissionMode`・`allowed-tools`・
+     `tools`・`hooks`・`mcpServers` などは一覧に無いので断られる。
+   - 本文: `` !` ``（シェルの行。front matter の中も）は `community_markdown_runs_code`、行頭か空白の後の `@` に続く文字
+     （`@~/.ssh/id_rsa`・`@./x` などの読み込み）は `community_import_not_allowed`。
+   経緯: 初めの版は `fs-write` を「フックでしか起きない」として許し、独立レビュー（2026-12-04、CRITICAL）が front matter の `hooks:` →
+   `command: node <同じ部品の .js>` で動くことを示した（`community_rejects_front_matter_hook_exploit`）。次の版は禁じる鍵の一覧（deny-list）を
+   行ごとに読んだが、再レビュー（同日、CRITICAL）が flow の写像・エスケープした鍵・`?` の鍵・タグ・タブで隠せること、`permissionMode`・
+   `allowed-tools`・`tools: Bash`・BOM・`CLAUDE.md`・`@` の読み込みが通ることを示したので、許す一覧に替えた。どの抜け道も生成と
+   `verify_lock` の両方の試験にある（`community_tests.rs`）。公開（B4）も同じ関数を使う。
 5. **名前空間つきの slug**: コミュニティの部品の slug は `@<user>/<name>`（どちらも普通の slug の文字: 小文字・数字・`-`、各 64 バイトまで）。
    公式の slug は今までどおり名前空間なし。段と形が合わなければ FG-AGENT-0001（`community_slug_not_namespaced`・
    `namespaced_slug_not_official`）。`requires`・`parts` の `@user/name@^1` は、先頭の `@` の後の最後の `@` で範囲を分ける。`<user>` を

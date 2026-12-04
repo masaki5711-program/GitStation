@@ -34,6 +34,7 @@
 
 mod base;
 pub mod bundle;
+mod community;
 mod compile;
 mod digest;
 mod export;
@@ -55,6 +56,7 @@ pub use base::{
     compile_from_base, resolve_base, BaseBuild, BaseSource, BaseSpec, Slot, SlotDecl,
     MAX_BASE_PARTS, MAX_BASE_SLOTS,
 };
+pub use community::MODELS;
 pub use compile::{
     compile, is_merged_path, merge_json, CompileInput, Compiled, CustomFile, SourcePart,
     MAX_MERGE_SOURCE, MAX_SELECTED_PARTS, MERGED_PATHS,
@@ -76,7 +78,7 @@ pub use sign::{
     KeyRing, PublicKey, SignatureDomain, SIGNATURE_DOMAIN,
 };
 pub use slug::{is_namespaced_slug, MAX_SLUG};
-pub use tier::{check_tier, check_tier_content, sign_part, verify_part_signature, Tier, EXEC_KEYS};
+pub use tier::{check_tier, check_tier_content, sign_part, verify_part_signature, Tier};
 
 use forge_errors::ErrorCode;
 
@@ -186,3 +188,7 @@ mod tier_tests;
 #[cfg(test)]
 #[path = "tier_lock_tests.rs"]
 mod tier_lock_tests;
+
+#[cfg(test)]
+#[path = "community_tests.rs"]
+mod community_tests;

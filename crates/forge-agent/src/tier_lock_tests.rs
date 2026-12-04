@@ -44,7 +44,7 @@ fn mcp_agent() -> SourcePart {
     )
 }
 
-fn compile_with(part: SourcePart) -> Result<Compiled, Vec<Problem>> {
+pub(crate) fn compile_with(part: SourcePart) -> Result<Compiled, Vec<Problem>> {
     let adapter = catalog().first().unwrap().clone();
     compile(&CompileInput {
         project_id: 1,
@@ -72,13 +72,13 @@ fn community_rejects_front_matter_hook_exploit() {
     let found = reasons(&err);
     assert!(found.contains(&("FG-AGENT-0018", "community_file_not_allowed")));
     assert!(found.contains(&("FG-AGENT-0018", "community_capability_not_allowed")));
-    assert!(found.contains(&("FG-AGENT-0018", "community_markdown_runs_code")));
+    assert!(found.contains(&("FG-AGENT-0018", "community_front_matter_not_allowed")));
 }
 
 #[test]
 fn community_rejects_executable_front_matter_keys() {
     let err = compile_with(mcp_agent()).unwrap_err();
-    assert!(reasons(&err).contains(&("FG-AGENT-0018", "community_markdown_runs_code")));
+    assert!(reasons(&err).contains(&("FG-AGENT-0018", "community_front_matter_not_allowed")));
 }
 
 /// A lock entry exactly as the builder writes it, without the builder.
@@ -97,7 +97,7 @@ fn entry(p: &SourcePart, tier: Option<&str>) -> Value {
     e
 }
 
-fn verify(parts: &[(SourcePart, Option<&str>)]) -> Vec<Problem> {
+pub(crate) fn verify(parts: &[(SourcePart, Option<&str>)]) -> Vec<Problem> {
     let lock = json!({
         "schema_version": 1,
         "parts": parts.iter().map(|(p, t)| entry(p, *t)).collect::<Vec<_>>(),
@@ -116,9 +116,9 @@ fn lock_rechecks_community_content() {
     let found = reasons(&found);
     assert!(found.contains(&("FG-AGENT-0018", "community_file_not_allowed")));
     assert!(found.contains(&("FG-AGENT-0018", "community_capability_not_allowed")));
-    assert!(found.contains(&("FG-AGENT-0018", "community_markdown_runs_code")));
+    assert!(found.contains(&("FG-AGENT-0018", "community_front_matter_not_allowed")));
     let found = verify(&[(mcp_agent(), Some("community"))]);
-    assert!(reasons(&found).contains(&("FG-AGENT-0018", "community_markdown_runs_code")));
+    assert!(reasons(&found).contains(&("FG-AGENT-0018", "community_front_matter_not_allowed")));
 }
 
 #[test]

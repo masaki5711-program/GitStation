@@ -2,13 +2,11 @@
 //!
 //! - **official**: published through the two-person review (A4/A5).
 //! - **community**: published by the part's owner alone, unreviewed. Only
-//!   text and references: kinds skill / agent / rule / command / base,
-//!   Markdown files only (no script, JSON, `settings.json` or `.mcp.json`),
-//!   no capability at all (`fs-write` included), no Markdown that runs
-//!   anything (front matter `hooks:` / `command:` / `mcpServers:` and the
-//!   other [`EXEC_KEYS`], a `` !` `` line), and no static-scan finding
-//!   (`FG-AGENT-0018`). Its slug is namespaced (`@user/name`); an official
-//!   slug never is.
+//!   text: kinds skill / agent / command / rule / base, no capability, no
+//!   static-scan finding, and every file on the allow-list of
+//!   [`crate::community`] (paths per kind, strict front matter, plain
+//!   body) — `FG-AGENT-0018`. Its slug is namespaced (`@user/name`); an
+//!   official slug never is.
 //!
 //! The tier is part of the signed statement, so it cannot be changed after
 //! publication: the v2 statement is `"forge-agent-part-signature-v2\0"`
@@ -18,6 +16,7 @@
 
 use forge_errors::ErrorCode;
 
+use crate::community::{content_problems, path_allowed};
 use crate::sign::{sign_digest_in, verify_signature_in, SignatureDomain};
 use crate::{
     is_namespaced_slug, scan, sha256, Digest, KeyRing, Kind, Manifest, Part, PartFile, Problem,
@@ -97,64 +96,20 @@ fn community(reason: &'static str, subject: &str) -> Problem {
     Problem::about(ErrorCode::CommunityCapabilityNotAllowed, reason, subject)
 }
 
-/// Whether `path` is a file a community part may not install: anything
-/// but Markdown, and anything where a hook or a server lives.
-fn not_text_path(path: &str) -> bool {
-    let key = crate::case_key(path);
-    !key.ends_with(".md")
-        || key.starts_with(".claude/hooks/")
-        || key == ".claude/settings.json"
-        || key == ".mcp.json"
-}
-
-/// Front matter keys (compared ignoring case, `-` and `_`) through which
-/// Markdown makes Claude Code run a program or reach a server.
-pub const EXEC_KEYS: [&str; 7] = [
-    "hooks",
-    "command",
-    "mcpservers",
-    "statusline",
-    "apikeyhelper",
-    "env",
-    "args",
-];
-
-/// Whether Markdown `text` may run anything: an executable front matter
-/// key at any depth, or what the static scan already counts.
-fn markdown_runs_code(text: &str) -> bool {
-    if crate::scan::markdown_runs_commands(text) {
-        return true;
-    }
-    let mut lines = text.lines();
-    if lines.next().map(str::trim_end) != Some("---") {
-        return false;
-    }
-    lines
-        .take_while(|l| l.trim_end() != "---")
-        .filter_map(|l| l.trim().trim_start_matches("- ").split_once(':'))
-        .any(|(key, _)| {
-            let key: String = key
-                .trim()
-                .trim_matches(['"', '\''])
-                .chars()
-                .filter(|c| *c != '-' && *c != '_')
-                .flat_map(char::to_lowercase)
-                .collect();
-            EXEC_KEYS.contains(&key.as_str())
-        })
-}
-
 /// The tier's rules on a part's file contents (module docs): for community,
-/// every Markdown file must run nothing (`community_markdown_runs_code`);
-/// other paths are refused by [`check_tier`]. Nothing for official.
-pub fn check_tier_content(tier: Tier, files: &[(&str, &[u8])]) -> Vec<Problem> {
+/// each file must pass the allow-list of [`crate::community`] (strict front
+/// matter, plain text, no shell line, no import). Nothing for official.
+/// The builder and `verify_lock` both call this one function.
+pub fn check_tier_content(
+    manifest: &Manifest,
+    tier: Tier,
+    files: &[(&str, &[u8])],
+) -> Vec<Problem> {
     match tier {
         Tier::Official => Vec::new(),
         Tier::Community => files
             .iter()
-            .filter(|(path, _)| crate::case_key(path).ends_with(".md"))
-            .filter(|(_, bytes)| std::str::from_utf8(bytes).map_or(true, markdown_runs_code))
-            .map(|(path, _)| community("community_markdown_runs_code", path))
+            .flat_map(|(path, bytes)| content_problems(manifest.kind, path, bytes))
             .collect(),
     }
 }
@@ -199,7 +154,11 @@ pub fn check_tier(manifest: &Manifest, tier: Tier, scan_findings: &[Problem]) ->
             for cap in &manifest.capabilities {
                 out.push(community("community_capability_not_allowed", cap.as_str()));
             }
-            for f in manifest.files.iter().filter(|f| not_text_path(f)) {
+            for f in manifest
+                .files
+                .iter()
+                .filter(|f| !path_allowed(manifest.kind, &manifest.slug, f))
+            {
                 out.push(community("community_file_not_allowed", f));
             }
             for finding in scan_findings {
@@ -249,7 +208,7 @@ pub(crate) fn check_source(
                 .iter()
                 .map(|f| (f.path.as_str(), f.content.as_slice()))
                 .collect();
-            out.append(&mut check_tier_content(tier, &contents));
+            out.append(&mut check_tier_content(&part.manifest, tier, &contents));
             out
         }
     }

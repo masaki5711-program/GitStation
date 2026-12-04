@@ -287,7 +287,7 @@ fn verify_part(
         .iter()
         .filter_map(|f| tree.get(&f.path).map(|b| (f.path.as_str(), b.as_slice())))
         .collect();
-    problems.append(&mut check_tier_content(tier, &contents));
+    problems.append(&mut check_tier_content(&manifest, tier, &contents));
 }
 
 /// A path several parts write (A7): every writer's text is pinned by its
