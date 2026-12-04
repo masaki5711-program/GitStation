@@ -342,6 +342,41 @@ fn the_proxy_carries_the_configured_push_size_and_timeout_to_the_server() {
     assert!(nginx.contains("proxy_buffering off;"));
 }
 
+/// Every proxied location replaces `X-Forwarded-For` with the client, the
+/// installed configuration trusts the (loopback) proxy for it, and the PC
+/// connection routes are rate-limited per client (plan 24 P2 review).
+#[test]
+fn the_proxy_forwards_the_client_and_forge_trusts_only_it() {
+    let cfg = Installed::new().load(&Env::default());
+    let nginx = read("ops/linux/nginx/gitstation.conf");
+    let passes = nginx.matches("proxy_pass http://gitstation;").count();
+    assert!(passes >= 3);
+    assert_eq!(
+        nginx
+            .matches("proxy_set_header X-Forwarded-For $remote_addr;")
+            .count(),
+        passes,
+        "every location sets X-Forwarded-For (never $proxy_add_x_forwarded_for)"
+    );
+    let loopback = "127.0.0.1".parse().expect("ip");
+    assert!(cfg
+        .server
+        .trusted_proxies
+        .iter()
+        .any(|n| n.contains(loopback)));
+    for route in [
+        "location = /api/v1/device-connections {",
+        "location = /api/v1/device-connections/token {",
+    ] {
+        let block = nginx.split(route).nth(1).expect(route);
+        let block = block.split('}').next().unwrap_or_default();
+        assert!(
+            block.contains("limit_req zone=gitstation_device_"),
+            "{route}"
+        );
+    }
+}
+
 #[test]
 fn the_dedicated_postgresql_fits_the_configured_pools() {
     let cfg = Installed::new().load(&Env::default());

@@ -329,6 +329,8 @@ pub fn serve(bind: &str, cfg: &Config) -> Result<String, ForgeError> {
         let oidc = crate::oidc::service(cfg, &db)?;
         let mut state = app_state(&db, database, cfg.web.session_idle, oidc.as_ref())
             .with_web_origin(&web_origin)
+            // Plan 24 P2 review: the client behind the reverse proxy.
+            .with_trusted_proxies(&cfg.server.trusted_proxies)
             // D5 MR3: the deletion grace period (`hosting.deletion_grace_days`).
             .with_hosting(
                 forge_hosting::Hosting::new(db.clone()) // clone: the pool handle is shared

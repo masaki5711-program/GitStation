@@ -30,7 +30,8 @@ async fn connect(t: &FreshDb, user: UserId, tag: &str) -> Connected {
         &ChangeContext::new(Actor::User(user), rid(&format!("req-{tag}-2"))),
         user,
         &started.user_code,
-        Decision::Approve,
+        // No addresses here: an unknown address needs the confirmation.
+        Decision::ApproveOtherAddress,
     )
     .await
     .expect("approve");

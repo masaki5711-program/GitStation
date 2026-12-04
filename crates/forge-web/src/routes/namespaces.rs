@@ -157,6 +157,18 @@ impl CallerLimiter {
             .with_context(crate::error::RETRY_AFTER_CONTEXT, retry)
     }
 
+    /// `Some(retry_after_secs)` when `user` has used up the window, without
+    /// counting (for limits that count only failures: check before the
+    /// work, [`CallerLimiter::check`] after a failure). A poisoned table
+    /// answers `None`: the following `check` recovers and logs it.
+    pub fn blocked(&self, user: UserId, now: Instant) -> Option<u64> {
+        let callers = self.callers.lock().ok()?;
+        let (start, count) = callers.get(&user.get())?;
+        let elapsed = now.duration_since(*start);
+        (elapsed < self.window && *count >= self.limit)
+            .then(|| self.window.saturating_sub(elapsed).as_secs().max(1))
+    }
+
     /// Count one request of `user`; `Err(retry_after_secs)` over the limit.
     /// A table poisoned by a panic while it was held is recovered and
     /// emptied (every caller starts a new window), and `FG-SYS-0001

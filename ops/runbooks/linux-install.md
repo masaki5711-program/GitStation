@@ -178,8 +178,10 @@ curl -fsS https://<GitStation のホスト名>/healthz
 
 - PFS の nginx が既に 443 を持つなら、新しい nginx は入れず、その設定に `server` ブロックを足す（PFS チームの合意）。
 - `client_max_body_size` と `proxy_*_timeout` は `git.http.push_max_bytes` / `git.http.timeout_ms` 以上に保つ。
-- forge が見る接続元は**プロキシだけ**（信頼するプロキシの設定は無い）。1 人あたりの制限はプロキシの `limit_conn`（接続元ごと 32）と
-  `limit_req`（サインインの開始とコールバック、接続元ごと 10 回 / 分）で行う。forge 側の `server.max_connections_per_peer` はプロキシ全体の
+- forge のソケットの相手は**プロキシだけ**。例の設定の `server.trusted_proxies = "127.0.0.1, ::1"` で、forge はプロキシが置き換えた
+  `X-Forwarded-For` から利用者のアドレスを読む（PC の接続の制限と承認のアドレスの照合。runbook `connections`）。1 人あたりの制限は
+  プロキシの `limit_conn`（接続元ごと 32）と `limit_req`（サインインの開始とコールバック、接続元ごと 10 回 / 分。PC の接続の開始
+  20 回 / 分、トークンの要求 120 回 / 分）でも行う。forge 側の `server.max_connections_per_peer` はプロキシ全体の
   上限になるので、例の設定の 512 から、想定する同時接続（利用者数 × 数本 + git の clone）に合わせて決める（`max_connections` 以下。runbook `connections`）。
   社内の NAT の後ろに多数の利用者がいて 1 つのアドレスに見えるなら、`limit_conn` を上げる。
 

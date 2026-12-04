@@ -4215,6 +4215,31 @@
         ],
         "type": "object"
       },
+      "ConnectionBody": {
+        "additionalProperties": false,
+        "description": "The PC's device and its two tokens.",
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/DeviceTokenBody",
+            "description": "Claude Code (`is_agent = true`)."
+          },
+          "device_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "personal": {
+            "$ref": "#/components/schemas/DeviceTokenBody",
+            "description": "gstn and git (`is_agent = false`)."
+          }
+        },
+        "required": [
+          "device_id",
+          "personal",
+          "agent"
+        ],
+        "type": "object"
+      },
       "ContextCheckBody": {
         "additionalProperties": false,
         "description": "One check run on the head.",
@@ -5286,6 +5311,50 @@
         ],
         "type": "object"
       },
+      "DecideBody": {
+        "additionalProperties": false,
+        "description": "`POST …/decide`.",
+        "properties": {
+          "confirm_other_address": {
+            "description": "The person confirmed that the PC is elsewhere (needed to approve\nwhen the addresses differ; default false).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "decision": {
+            "description": "`approve` or `deny`.",
+            "type": "string"
+          },
+          "user_code": {
+            "description": "As shown on the PC (`XXXX-XXXX`; case, `-` and spaces ignored).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_code",
+          "decision"
+        ],
+        "type": "object"
+      },
+      "DecidedBody": {
+        "additionalProperties": false,
+        "description": "What `…/decide` did.",
+        "properties": {
+          "address_differs": {
+            "type": "boolean"
+          },
+          "state": {
+            "description": "`approved` or `denied`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "address_differs"
+        ],
+        "type": "object"
+      },
       "DelegationBody": {
         "additionalProperties": false,
         "description": "One delegation.",
@@ -6058,6 +6127,92 @@
           "ref",
           "merge_requests",
           "merge_requests_truncated"
+        ],
+        "type": "object"
+      },
+      "DeviceBody": {
+        "additionalProperties": false,
+        "description": "One connected PC.",
+        "properties": {
+          "active_tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "last_seen_at",
+          "revoked_at",
+          "active_tokens"
+        ],
+        "type": "object"
+      },
+      "DeviceList": {
+        "additionalProperties": false,
+        "description": "The caller's PCs.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "DeviceTokenBody": {
+        "additionalProperties": false,
+        "description": "One device token, its secret shown this once.",
+        "properties": {
+          "expires_at": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "public_id": {
+            "type": "string"
+          },
+          "token": {
+            "description": "The whole token. Store it now.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "public_id",
+          "expires_at",
+          "token"
         ],
         "type": "object"
       },
@@ -9049,6 +9204,44 @@
         ],
         "type": "object"
       },
+      "LoopbackBody": {
+        "additionalProperties": false,
+        "description": "`POST …/loopback`: the consent page's 「接続する」.",
+        "properties": {
+          "client_name": {
+            "description": "The PC name the page showed.",
+            "type": "string"
+          },
+          "code_challenge": {
+            "description": "PKCE S256 (43 characters of base64url).",
+            "type": "string"
+          },
+          "redirect_host": {
+            "description": "`127.0.0.1` (default) or `[::1]`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirect_port": {
+            "description": "The port the page showed (1024..=65535).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "description": "gstn's `state`, returned as is.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_name",
+          "code_challenge",
+          "redirect_port",
+          "state"
+        ],
+        "type": "object"
+      },
       "MarkedRead": {
         "additionalProperties": false,
         "description": "One item marked read.",
@@ -10829,6 +11022,36 @@
         ],
         "type": "object"
       },
+      "PendingBody": {
+        "additionalProperties": false,
+        "description": "`GET …/pending`: what the approval page shows.",
+        "properties": {
+          "address_differs": {
+            "description": "The PC started from another address than this browser's: the\napproval needs `confirm_other_address`.",
+            "type": "boolean"
+          },
+          "client_name": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "requested_ip": {
+            "description": "The address the PC started from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client_name",
+          "requested_ip",
+          "address_differs",
+          "expires_at"
+        ],
+        "type": "object"
+      },
       "PipelineBody": {
         "additionalProperties": false,
         "description": "A pipeline (with its jobs on the one-pipeline routes).",
@@ -12576,6 +12799,19 @@
         },
         "required": [
           "outcome"
+        ],
+        "type": "object"
+      },
+      "RedirectBody": {
+        "additionalProperties": false,
+        "description": "Where the browser goes next (only `http://127.0.0.1:<port>/callback`\nor `http://[::1]:<port>/callback`).",
+        "properties": {
+          "redirect_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "redirect_url"
         ],
         "type": "object"
       },
@@ -15138,6 +15374,43 @@
         ],
         "type": "object"
       },
+      "StartAnswer": {
+        "additionalProperties": false,
+        "description": "The started device-code connection (RFC 8628 §3.2).",
+        "properties": {
+          "device_code": {
+            "description": "The PC's secret for its polls. Never shown to the person.",
+            "type": "string"
+          },
+          "expires_in": {
+            "description": "Seconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval": {
+            "description": "Seconds between polls.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_code": {
+            "description": "What the person types on the approval page (`XXXX-XXXX`).",
+            "type": "string"
+          },
+          "verification_uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_code",
+          "user_code",
+          "verification_uri",
+          "expires_in",
+          "interval"
+        ],
+        "type": "object"
+      },
       "StartDiscussion": {
         "additionalProperties": false,
         "description": "`POST …/discussions`.",
@@ -15625,6 +15898,42 @@
           "script",
           "enabled",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "TokenAnswer": {
+        "additionalProperties": false,
+        "description": "The answer to a token request.",
+        "properties": {
+          "connection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConnectionBody",
+                "description": "Only with `connected`."
+              }
+            ]
+          },
+          "interval": {
+            "description": "Seconds to wait before the next poll (not for `connected`).",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`connected`, `authorization_pending`, `slow_down`, `access_denied`\nor `expired_token`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "interval",
+          "connection"
         ],
         "type": "object"
       },
@@ -20531,6 +20840,66 @@
         },
         "summary": "Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped)",
         "x-forge-action": "ClientDownload"
+      }
+    },
+    "/api/v1/device-connections": {
+      "post": {
+        "operationId": "post_api_v1_device_connections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartAnswer"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "A PC starts a device-code connection (public; per-address limit; the device code once)",
+        "x-forge-action": "DeviceConnectStart"
+      }
+    },
+    "/api/v1/device-connections/token": {
+      "post": {
+        "operationId": "post_api_v1_device_connections_token",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenAnswer"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "A PC polls with its device code or exchanges its loopback code and PKCE verifier (public; per-address limit; the two tokens once)",
+        "x-forge-action": "DeviceConnectToken"
       }
     },
     "/api/v1/groups": {
@@ -31482,6 +31851,207 @@
         "summary": "Set the caller's delegation ({\"delegate\", \"starts_at\", \"ends_at\"}: an active person, not oneself, at most 30 days; replaces any): the delegate may approve merge requests for the caller, and deployments where the environment allows it (web sessions only; audited)",
         "x-forge-action": "ApprovalDelegationManage",
         "x-forge-max-body-bytes": 4096
+      }
+    },
+    "/api/v1/user/device-connections/decide": {
+      "post": {
+        "operationId": "post_api_v1_user_device_connections_decide",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecidedBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Approve or deny a device-code connection (sessions only; another address needs confirm_other_address)",
+        "x-forge-action": "DeviceConnectApprove",
+        "x-forge-max-body-bytes": 2048
+      }
+    },
+    "/api/v1/user/device-connections/loopback": {
+      "post": {
+        "operationId": "post_api_v1_user_device_connections_loopback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoopbackBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedirectBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Consent to a loopback PC connection: the redirect to 127.0.0.1 / [::1] with a one-time code (sessions only)",
+        "x-forge-action": "DeviceConnectApprove",
+        "x-forge-max-body-bytes": 2048
+      }
+    },
+    "/api/v1/user/device-connections/pending": {
+      "get": {
+        "operationId": "get_api_v1_user_device_connections_pending",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "The pending device-code connection a user code names, for the approval page (sessions only)",
+        "x-forge-action": "DeviceConnectApprove"
+      }
+    },
+    "/api/v1/user/device-token/rotate": {
+      "post": {
+        "operationId": "post_api_v1_user_device_token_rotate",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceTokenBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Replace the presented device token with a new one (a device token only; the secret once)",
+        "x-forge-action": "DeviceTokenRotate"
+      }
+    },
+    "/api/v1/user/devices": {
+      "get": {
+        "operationId": "get_api_v1_user_devices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "The caller's connected PCs",
+        "x-forge-action": "DeviceList"
+      }
+    },
+    "/api/v1/user/devices/{id}": {
+      "delete": {
+        "operationId": "delete_api_v1_user_devices_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Disconnect one of the caller's PCs: the PC and all its tokens are revoked",
+        "x-forge-action": "DeviceRevoke"
       }
     },
     "/api/v1/user/merge-requests": {

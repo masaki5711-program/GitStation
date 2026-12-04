@@ -424,6 +424,8 @@ pub(crate) fn decide(
             | Action::WebShell
             | Action::ClientInstallerRead
             | Action::WebLogin
+            | Action::DeviceConnectStart
+            | Action::DeviceConnectToken
             | Action::OidcBackchannelLogout,
             _,
         ) => Ok(()),
@@ -815,6 +817,20 @@ pub(crate) fn decide(
             if !matches!(principal.credential(), Credential::Token(_)) {
                 return Err(deny(ErrorCode::Forbidden).with_context("reason", "token_required"));
             }
+            own_token(*owner)
+        }
+        // Plan 24 P2 (ADR-0044 §3, §6): one's own PCs, for nobody else —
+        // an administrator included. Approving a connection is a person's,
+        // in a session (session-only above; the backstop as for
+        // `TokenCreate`: a token never connects a PC).
+        (Action::DeviceList | Action::DeviceRevoke, Resource::Token { owner }) => own_token(*owner),
+        (Action::DeviceConnectApprove, Resource::Token { owner }) => {
+            if matches!(principal.credential(), Credential::Token(_)) {
+                return Err(
+                    deny(ErrorCode::Forbidden).with_context("reason", "token_cannot_connect_pc")
+                );
+            }
+            people_only()?;
             own_token(*owner)
         }
         // ADR-0038 §3.5: one's own delegation, for nobody else — an
@@ -1943,6 +1959,9 @@ pub(crate) fn decide(
             | Action::SshKeyAdd
             | Action::SshKeyDelete
             | Action::DeviceTokenRotate
+            | Action::DeviceList
+            | Action::DeviceRevoke
+            | Action::DeviceConnectApprove
             | Action::ApprovalDelegationRead
             | Action::ApprovalDelegationManage
             | Action::NotificationPreferencesRead

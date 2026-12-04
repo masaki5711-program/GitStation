@@ -326,6 +326,12 @@ pub struct ServerConfig {
     pub bind: String,
     /// `server.*` connection limits (M1 phase 9 MR0).
     pub limits: ServerLimitsConfig,
+    /// `server.trusted_proxies`: comma-separated addresses or CIDRs of the
+    /// reverse proxies in front of forge (default: none). Only a request
+    /// whose socket peer is one of them has its `X-Forwarded-For` read
+    /// (the client is the rightmost address that is not a trusted proxy);
+    /// from any other peer the header is ignored (ADR-0016 §9, ADR-0044 §9).
+    pub trusted_proxies: Vec<crate::deploy::IpNet>,
 }
 
 #[derive(Debug)]
@@ -479,6 +485,7 @@ fn build(values: &BTreeMap<&'static str, String>) -> Result<Config, ForgeError> 
         server: ServerConfig {
             bind: bind.to_owned(),
             limits: server_limits(get)?,
+            trusted_proxies: trusted_proxies(text("server.trusted_proxies")?)?,
         },
         storage: StorageConfig {
             root: text("storage.root")?.map(PathBuf::from),
@@ -560,6 +567,19 @@ fn build(values: &BTreeMap<&'static str, String>) -> Result<Config, ForgeError> 
         llm: LlmConfig::load(get)?,
     }
     .validate_across()
+}
+
+/// `server.trusted_proxies`: empty or unset is none; every entry must parse.
+fn trusted_proxies(raw: Option<&str>) -> Result<Vec<crate::deploy::IpNet>, ForgeError> {
+    const KEY: &str = "server.trusted_proxies";
+    match raw.map(str::trim) {
+        None | Some("") => Ok(Vec::new()),
+        Some(list) => list
+            .split(',')
+            .map(|n| crate::deploy::IpNet::parse(n.trim()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid(KEY, "invalid")),
+    }
 }
 
 /// `server.*` connection limits, defaults from [`ServerLimitsConfig::DEFAULT`].

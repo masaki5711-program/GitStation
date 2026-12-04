@@ -78,6 +78,8 @@ pub mod specs;
 // M3 X5: the context API (plan 03 §6).
 pub mod context;
 pub mod tokens;
+// Plan 24 P2 (ADR-0044): connecting a PC.
+pub mod devices;
 // M4 C13: the caller's SSH keys (ADR-0033 §2).
 pub mod ssh_keys;
 // ADR-0038 §3.5: a person's delegation of approvals.

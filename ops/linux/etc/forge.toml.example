@@ -25,10 +25,14 @@
 # collide with PFS (Keycloak often uses 8080, PostgreSQL 5432). Change the
 # nginx upstream together with it.
 bind = "127.0.0.1:18080"
-# Behind the proxy every client is the proxy's address (no trusted-proxy
-# setting): the per-peer cap is the proxy's cap. At most max_connections.
+# The socket peer of every request is the proxy: the per-peer cap is the
+# proxy's cap. At most max_connections.
 max_connections = 1024
 max_connections_per_peer = 512
+# The proxy (same host) sets X-Forwarded-For; forge reads the client from it
+# only for these peers (rate limits per PC, the device-code approval's
+# address check, audit source_ip). Remove when nothing proxies on this host.
+trusted_proxies = "127.0.0.1, ::1"
 
 [storage]
 # Bare repositories. A real directory (not a symlink), forge:forge 0750.

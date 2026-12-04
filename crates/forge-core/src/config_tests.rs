@@ -2582,3 +2582,29 @@ fn auth_directory_needs_the_access_token_sign_in() {
         Some("http://127.0.0.1:4200")
     );
 }
+
+/// `server.trusted_proxies`: none by default; addresses and CIDRs parse;
+/// a bad entry or an empty value is `FG-SYS-0002`.
+#[test]
+fn trusted_proxies_default_to_none_and_reject_bad_entries() {
+    let none = load(None, &env(&[])).expect("defaults");
+    assert!(none.server.trusted_proxies.is_empty());
+    let set = load(
+        None,
+        &env(&[(
+            "FORGE_SERVER_TRUSTED_PROXIES",
+            "127.0.0.1, ::1, 192.0.2.0/24",
+        )]),
+    )
+    .expect("proxies");
+    assert_eq!(set.server.trusted_proxies.len(), 3);
+    assert!(set.server.trusted_proxies[2].contains("192.0.2.9".parse().expect("ip")));
+    for (value, reason) in [
+        ("192.0.2.1/33", "invalid"),
+        ("proxy.example", "invalid"),
+        (" ", "empty"),
+    ] {
+        let e = load(None, &env(&[("FORGE_SERVER_TRUSTED_PROXIES", value)])).expect_err(value);
+        assert_invalid(&e, "server.trusted_proxies", reason);
+    }
+}

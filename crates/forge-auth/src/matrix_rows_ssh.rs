@@ -101,8 +101,65 @@ pub(crate) const SSH_ROWS: &[Row] = &[
     // --- plan 24 (ADR-0044 §5): a device token rotates only itself ---
     row(A::DeviceTokenRotate, W::DevTokenApi, F::OwnToken, Allow),
     row(A::DeviceTokenRotate, W::DevTokenReadRepository, F::OwnToken, deny(E::InsufficientScope)),
+    // A session presents no token: forge-web's loader still builds the
+    // ctx, so this Forbidden is what the route answers.
     row(A::DeviceTokenRotate, W::Reporter, F::OwnToken, deny(E::Forbidden)),
+    row(A::DeviceTokenRotate, W::DevTokenApi, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceTokenRotate, W::Disabled, F::OwnToken, deny(E::AccountDisabled)),
     row(A::DeviceTokenRotate, W::AdminTokenApi, F::ForeignToken, deny(E::NotFound)),
     row(A::DeviceTokenRotate, W::Anonymous, F::OwnToken, deny(E::Unauthenticated)),
     row(A::DeviceTokenRotate, W::SshKeyDeveloper, F::OwnToken, deny(E::InsufficientScope)),
+    // --- plan 24 P2 (ADR-0044): connecting, listing and disconnecting PCs ---
+    // Start and token: public (the PC has no credential; the code is the
+    // proof), whoever calls.
+    row(A::DeviceConnectStart, W::Anonymous, F::Instance, Allow),
+    row(A::DeviceConnectStart, W::Disabled, F::Instance, Allow),
+    row(A::DeviceConnectStart, W::DevTokenReadRepository, F::Instance, Allow),
+    row(A::DeviceConnectToken, W::Anonymous, F::Instance, Allow),
+    row(A::DeviceConnectToken, W::Disabled, F::Instance, Allow),
+    row(A::DeviceConnectToken, W::DevTokenApi, F::Instance, Allow),
+    // Approve: a person's own session only; a token never connects a PC.
+    row(A::DeviceConnectApprove, W::Reporter, F::OwnToken, Allow),
+    row(A::DeviceConnectApprove, W::Admin, F::OwnToken, Allow),
+    row(A::DeviceConnectApprove, W::DevTokenApi, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceConnectApprove, W::AdminTokenAdmin, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceConnectApprove, W::SshKeyDeveloper, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceConnectApprove, W::Admin, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceConnectApprove, W::Reporter, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceConnectApprove, W::Anonymous, F::OwnToken, deny(E::Unauthenticated)),
+    row(A::DeviceConnectApprove, W::Disabled, F::OwnToken, deny(E::AccountDisabled)),
+    // One's own PCs, for nobody else (administrators included).
+    row(A::DeviceList, W::Reporter, F::OwnToken, Allow),
+    row(A::DeviceList, W::OwnerTokenReadApi, F::OwnToken, Allow),
+    row(A::DeviceList, W::DevTokenReadRepository, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceList, W::Reporter, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceList, W::Admin, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceList, W::Anonymous, F::OwnToken, deny(E::Unauthenticated)),
+    row(A::DeviceRevoke, W::Reporter, F::OwnToken, Allow),
+    row(A::DeviceRevoke, W::DevTokenApi, F::OwnToken, Allow),
+    row(A::DeviceRevoke, W::DevTokenReadRepository, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceRevoke, W::Reporter, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceRevoke, W::AdminTokenApi, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceRevoke, W::Disabled, F::OwnToken, deny(E::AccountDisabled)),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The PC's start and token requests are public (no credential yet;
+    /// the code is the proof), take no scope and never act for a person.
+    #[test]
+    fn device_connect_start_and_token_are_public() {
+        for action in [A::DeviceConnectStart, A::DeviceConnectToken] {
+            assert!(action.is_public(), "{action:?}");
+            assert_eq!(action.required_scope(), None, "{action:?}");
+            assert_eq!(action.act_as_rule(), crate::action::ActAsRule::Denied);
+            assert!(SSH_ROWS
+                .iter()
+                .any(|r| r.action == action && r.actor == W::Anonymous && r.expect == Allow));
+        }
+        // Approving is never public.
+        assert!(!A::DeviceConnectApprove.is_public());
+    }
+}

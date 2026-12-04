@@ -1320,3 +1320,109 @@ async fn sweep_expires_stale_authorizations() {
     assert_eq!(again.done, 0);
     t.drop_now().await;
 }
+
+#[tokio::test]
+async fn approval_from_another_address_needs_an_explicit_confirmation() {
+    let t = FreshDb::migrated().await;
+    let alice = human(&t, "alice").await;
+    let mut su = t.superuser().await;
+    let s = started(&t, "req-conf-1").await;
+    // The browser is elsewhere: a plain approval is refused, nothing written.
+    let err = decide(
+        &t.db,
+        &person(alice, "req-conf-2", BROWSER_IP),
+        alice,
+        &s.user_code,
+        Decision::Approve,
+    )
+    .await
+    .expect_err("needs the second confirmation");
+    assert_reason(
+        &err,
+        ErrorCode::DeviceApprovalNeedsConfirmation,
+        "address_mismatch",
+    );
+    assert_eq!(state_of(&mut su, s.authorization_id).await, "pending");
+    assert!(audit_actions(&mut su, "req-conf-2").await.is_empty());
+    // Confirmed: approved, the mismatch recorded.
+    let decided = decide(
+        &t.db,
+        &person(alice, "req-conf-3", BROWSER_IP),
+        alice,
+        &s.user_code,
+        Decision::ApproveOtherAddress,
+    )
+    .await
+    .expect("confirmed");
+    assert!(decided.ip_mismatch);
+    assert_eq!(state_of(&mut su, s.authorization_id).await, "approved");
+    let confirmed: Option<bool> = sqlx::query_scalar(
+        "SELECT (details->>'other_address_confirmed')::boolean FROM forge.audit_log WHERE request_id = 'req-conf-3'",
+    )
+    .fetch_one(&mut su)
+    .await
+    .expect("audit");
+    assert_eq!(confirmed, Some(true));
+    t.drop_now().await;
+}
+
+/// An unknown address on either side (behind a proxy that forwarded
+/// nothing usable) is never taken as "the same place": a plain approval
+/// needs the second confirmation too (plan 24 P2 review).
+#[tokio::test]
+async fn an_unknown_address_always_needs_the_second_confirmation() {
+    let t = FreshDb::migrated().await;
+    let alice = human(&t, "alice").await;
+    let mut su = t.superuser().await;
+    // The browser's address is unknown.
+    let s = started(&t, "req-unk-1").await;
+    let mut browser = person(alice, "req-unk-2", PC_IP);
+    browser.source_ip = None;
+    let err = decide(&t.db, &browser, alice, &s.user_code, Decision::Approve)
+        .await
+        .expect_err("unknown browser address");
+    assert_reason(
+        &err,
+        ErrorCode::DeviceApprovalNeedsConfirmation,
+        "address_unknown",
+    );
+    assert_eq!(state_of(&mut su, s.authorization_id).await, "pending");
+    // The PC's address is unknown.
+    let mut anonymous = pc("req-unk-3");
+    anonymous.source_ip = None;
+    let u = start(&t.db, &anonymous, "build-pc-02")
+        .await
+        .expect("start");
+    let err = decide(
+        &t.db,
+        &person(alice, "req-unk-4", PC_IP),
+        alice,
+        &u.user_code,
+        Decision::Approve,
+    )
+    .await
+    .expect_err("unknown PC address");
+    assert_reason(
+        &err,
+        ErrorCode::DeviceApprovalNeedsConfirmation,
+        "address_unknown",
+    );
+    // Confirmed: approved and recorded as unconfirmed-address.
+    let decided = decide(
+        &t.db,
+        &person(alice, "req-unk-5", PC_IP),
+        alice,
+        &u.user_code,
+        Decision::ApproveOtherAddress,
+    )
+    .await
+    .expect("confirmed");
+    assert!(decided.ip_mismatch);
+    // A denial needs no confirmation.
+    let mut browser = person(alice, "req-unk-6", PC_IP);
+    browser.source_ip = None;
+    decide(&t.db, &browser, alice, &s.user_code, Decision::Deny)
+        .await
+        .expect("deny");
+    t.drop_now().await;
+}

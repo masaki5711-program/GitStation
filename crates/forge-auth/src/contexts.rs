@@ -579,6 +579,36 @@ impl ResourceCtx for TokenCtx {
     }
 }
 
+/// One connected PC as loaded (its id and owner from one row):
+/// `DeviceRevoke` (plan 24 P2). Decided on its owner, like a token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceCtx {
+    device_id: i64,
+    owner: UserId,
+}
+
+impl DeviceCtx {
+    pub fn new(device_id: i64, owner: UserId) -> Self {
+        Self { device_id, owner }
+    }
+
+    pub fn owner(&self) -> UserId {
+        self.owner
+    }
+}
+
+impl sealed::Sealed for DeviceCtx {}
+
+impl ResourceCtx for DeviceCtx {
+    type Id = i64;
+    fn resource(&self) -> Resource {
+        Resource::Token { owner: self.owner }
+    }
+    fn id(&self) -> i64 {
+        self.device_id
+    }
+}
+
 /// The tokens of `owner` as a whole (`TokenList`): the id is the owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenOwnerCtx {

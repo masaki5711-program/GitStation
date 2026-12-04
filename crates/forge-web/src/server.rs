@@ -406,6 +406,70 @@ async fn send_busy(mut stream: TcpStream, request_id: &RequestId) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerAddr(pub IpAddr);
 
+/// The client a request comes from, as far as forge can tell (ADR-0016 §9,
+/// ADR-0044 §9). Never logged: an address is personal data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientAddr {
+    /// The socket peer (not a trusted proxy), or the address a trusted
+    /// proxy forwarded.
+    Known(IpAddr),
+    /// A trusted proxy (`via`) forwarded no usable address: the client is
+    /// not known. Rate limits fall back to the proxy's address.
+    Unknown { via: IpAddr },
+}
+
+impl ClientAddr {
+    /// The client's address, `None` when unknown.
+    pub fn known(self) -> Option<IpAddr> {
+        match self {
+            ClientAddr::Known(ip) => Some(ip),
+            ClientAddr::Unknown { .. } => None,
+        }
+    }
+
+    /// The address a per-client rate limit counts: the client, or the
+    /// proxy when the client is unknown (one shared bucket, never none).
+    pub fn limit_key(self) -> IpAddr {
+        match self {
+            ClientAddr::Known(ip) | ClientAddr::Unknown { via: ip } => ip,
+        }
+    }
+}
+
+/// The client of a request whose socket peer is `peer`: `X-Forwarded-For`
+/// is read only when `peer` is in `trusted` (`server.trusted_proxies`);
+/// then the client is the rightmost listed address that is not itself a
+/// trusted proxy (a client cannot forge the entries a trusted proxy
+/// appended). No header, an unparsable entry before an untrusted one, or
+/// only trusted entries: [`ClientAddr::Unknown`].
+pub fn client_addr(
+    peer: IpAddr,
+    headers: &axum::http::HeaderMap,
+    trusted: &[forge_core::deploy::IpNet],
+) -> ClientAddr {
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|n| n.contains(ip));
+    if !is_trusted(peer) {
+        return ClientAddr::Known(peer);
+    }
+    let unknown = ClientAddr::Unknown { via: peer };
+    let mut entries: Vec<&str> = Vec::new();
+    for value in headers.get_all("x-forwarded-for") {
+        let Ok(value) = value.to_str() else {
+            return unknown;
+        };
+        entries.extend(value.split(',').map(str::trim));
+    }
+    for entry in entries.iter().rev() {
+        let Ok(ip) = entry.parse::<IpAddr>() else {
+            return unknown;
+        };
+        if !is_trusted(ip) {
+            return ClientAddr::Known(ip.to_canonical());
+        }
+    }
+    unknown
+}
+
 /// One accepted connection until it ends. Holds its global slot and its
 /// peer slot for as long as it lives.
 async fn run_connection(
