@@ -59,6 +59,7 @@ fn part(
             .collect(),
         selected_by: "rule".to_owned(),
         reason: Some("base_model".to_owned()),
+        tier: Tier::Official,
     }
 }
 

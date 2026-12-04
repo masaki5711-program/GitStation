@@ -283,6 +283,12 @@ impl Marketplace {
                     .collect(),
                 selected_by: s.selected_by.clone(), // clone: as above
                 reason: s.reason.clone(),           // clone: as above
+                // Plan 16 B2 adds `agent_parts.tier`; until then every row is
+                // official. Hard prerequisite before any community row exists:
+                // publish must sign with `forge_agent::sign_part` (the v1
+                // `sign_digest` statement verifies as official; ADR-0032
+                // Amendment 2026-12-04).
+                tier: forge_agent::Tier::Official,
             });
         }
         let ring = server_ring(&self.db).await?;

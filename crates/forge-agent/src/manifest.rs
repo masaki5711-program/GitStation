@@ -2,7 +2,7 @@
 //!
 //! ```toml
 //! slug = "format-on-save"
-//! kind = "hook"                 # skill agent rule hook command mcp adapter
+//! kind = "hook"                 # skill agent rule hook command mcp adapter base
 //! version = "1.2.3"             # semver
 //! requires = ["node-runtime@^1"]
 //! capabilities = ["exec"]       # exec network permissions
@@ -11,13 +11,18 @@
 //!
 //! The directory holds `part.toml` and exactly the files it lists, each at
 //! its install path. Unknown keys are refused (nothing is silently ignored).
+//! A `base` part (plan 16 §10) lists no files: its `adapter`, `parts` and
+//! `[[slots]]` are checked by [`crate::base`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use forge_errors::ErrorCode;
 use serde::Deserialize;
 
-use crate::{check_install_path, sha256, Digest, Problem};
+use crate::base::{lint_base, BaseSpec, SlotDecl};
+pub(crate) use crate::semver::valid_semver;
+use crate::slug::{valid_part_slug, valid_require};
+use crate::{check_install_path, sha256, Capability, Digest, Kind, Problem};
 
 /// The manifest's file name at the root of a part directory.
 pub const MANIFEST: &str = "part.toml";
@@ -26,85 +31,7 @@ pub const MAX_PART_FILES: usize = 200;
 /// Most bytes in one part version, `part.toml` included (plan 16 §3).
 pub const MAX_PART_BYTES: usize = 1024 * 1024;
 
-const MAX_SLUG: usize = 64;
 const MAX_REQUIRES: usize = 32;
-
-/// What a part is (plan 16 §2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    Skill,
-    Agent,
-    Rule,
-    Hook,
-    Command,
-    Mcp,
-    Adapter,
-}
-
-impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Kind::Skill => "skill",
-            Kind::Agent => "agent",
-            Kind::Rule => "rule",
-            Kind::Hook => "hook",
-            Kind::Command => "command",
-            Kind::Mcp => "mcp",
-            Kind::Adapter => "adapter",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Kind> {
-        Some(match s {
-            "skill" => Kind::Skill,
-            "agent" => Kind::Agent,
-            "rule" => Kind::Rule,
-            "hook" => Kind::Hook,
-            "command" => Kind::Command,
-            "mcp" => Kind::Mcp,
-            "adapter" => Kind::Adapter,
-            _ => return None,
-        })
-    }
-}
-
-/// What a part may do on a developer's PC beyond reading and writing its
-/// own text (plan 16 §6, the marketplace's badges). Undeclared use is
-/// `FG-AGENT-0005`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Capability {
-    /// Runs other programs (`child_process`, an MCP server's `command`, a
-    /// hook command that is not `node`).
-    Exec,
-    /// Talks to the network (`http`, `net`, `fetch`, an MCP `url`).
-    Network,
-    /// Widens Claude Code's `permissions` in `settings.json`.
-    Permissions,
-    /// Writes, removes or renames files (`fs.writeFile`, `unlink`, …): a
-    /// hook cannot be checked to write only under `.claude/`.
-    FsWrite,
-}
-
-impl Capability {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Capability::Exec => "exec",
-            Capability::Network => "network",
-            Capability::Permissions => "permissions",
-            Capability::FsWrite => "fs-write",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Capability> {
-        Some(match s {
-            "exec" => Capability::Exec,
-            "network" => Capability::Network,
-            "permissions" => Capability::Permissions,
-            "fs-write" => Capability::FsWrite,
-            _ => return None,
-        })
-    }
-}
 
 /// A checked `part.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,8 +42,11 @@ pub struct Manifest {
     /// `slug@range` strings, sorted and unique (resolved by the builder).
     pub requires: Vec<String>,
     pub capabilities: BTreeSet<Capability>,
-    /// The install paths, sorted and unique.
+    /// The install paths, sorted and unique (none for a base).
     pub files: Vec<String>,
+    /// A base's adapter, default parts and slots; `Some` exactly when
+    /// `kind` is [`Kind::Base`].
+    pub base: Option<BaseSpec>,
 }
 
 /// What an entry of the part directory is; only regular files are allowed.
@@ -173,10 +103,17 @@ struct RawManifest {
     requires: Vec<String>,
     #[serde(default)]
     capabilities: Vec<String>,
+    #[serde(default)]
     files: Vec<String>,
+    #[serde(default)]
+    adapter: Option<String>,
+    #[serde(default)]
+    parts: Option<Vec<String>>,
+    #[serde(default)]
+    slots: Option<Vec<SlotDecl>>,
 }
 
-fn invalid(reason: &'static str, subject: Option<String>) -> Problem {
+pub(crate) fn invalid(reason: &'static str, subject: Option<String>) -> Problem {
     Problem::new(ErrorCode::PartManifestInvalid, reason, subject)
 }
 
@@ -257,18 +194,48 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Vec<Problem>> {
             Some(e.message().chars().take(200).collect()),
         )]
     })?;
-    manifest_from_parts(
+    if raw.kind != Kind::Base.as_str() {
+        if raw.adapter.is_some() || raw.parts.is_some() || raw.slots.is_some() {
+            return Err(vec![invalid("base_fields_outside_base", None)]);
+        }
+        return manifest_from_parts(
+            &raw.slug,
+            &raw.kind,
+            &raw.version,
+            &raw.requires,
+            &raw.capabilities,
+            &raw.files,
+        );
+    }
+    let spec = lint_base(
+        raw.adapter.as_deref(),
+        raw.parts.as_deref().unwrap_or_default(),
+        raw.slots.as_deref().unwrap_or_default(),
+    );
+    let fields = lint_fields(
         &raw.slug,
         &raw.kind,
         &raw.version,
         &raw.requires,
         &raw.capabilities,
         &raw.files,
-    )
+    );
+    match (fields, spec) {
+        (Ok(m), Ok(spec)) => Ok(Manifest {
+            base: Some(spec),
+            ..m
+        }),
+        (Ok(_), Err(p)) | (Err(p), Ok(_)) => Err(p),
+        (Err(mut a), Err(mut b)) => {
+            a.append(&mut b);
+            Err(a)
+        }
+    }
 }
 
-/// The manifest lint, shared with the lock (whose part entries carry the
-/// same fields).
+/// The manifest lint, shared with the lock and the builder (whose part
+/// entries carry the same fields). A base installs nothing, so it is never
+/// one of them (`base_not_installable`).
 pub(crate) fn manifest_from_parts(
     slug: &str,
     kind: &str,
@@ -277,8 +244,26 @@ pub(crate) fn manifest_from_parts(
     capabilities: &[String],
     files: &[String],
 ) -> Result<Manifest, Vec<Problem>> {
+    if kind == Kind::Base.as_str() {
+        return Err(vec![invalid(
+            "base_not_installable",
+            Some(slug.chars().take(140).collect()),
+        )]);
+    }
+    lint_fields(slug, kind, version, requires, capabilities, files)
+}
+
+/// Every kind's fields (a base's own ones: [`lint_base`]).
+fn lint_fields(
+    slug: &str,
+    kind: &str,
+    version: &str,
+    requires: &[String],
+    capabilities: &[String],
+    files: &[String],
+) -> Result<Manifest, Vec<Problem>> {
     let mut problems = Vec::new();
-    if !valid_slug(slug) {
+    if !valid_part_slug(slug) {
         problems.push(invalid(
             "slug_invalid",
             Some(slug.chars().take(80).collect()),
@@ -320,7 +305,18 @@ pub(crate) fn manifest_from_parts(
             )),
         }
     }
-    if files.is_empty() {
+    if kind_parsed == Some(Kind::Base) {
+        // A base references parts; it holds nothing of its own.
+        for (field, reason) in [
+            (files.is_empty(), "base_has_files"),
+            (capabilities.is_empty(), "base_has_capabilities"),
+            (requires.is_empty(), "base_has_requires"),
+        ] {
+            if !field {
+                problems.push(invalid(reason, None));
+            }
+        }
+    } else if files.is_empty() {
         problems.push(invalid("no_files", None));
     }
     let mut seen = BTreeSet::new();
@@ -356,6 +352,7 @@ pub(crate) fn manifest_from_parts(
         requires,
         capabilities: caps,
         files: seen.into_iter().collect(),
+        base: None,
     })
 }
 
@@ -366,64 +363,4 @@ fn hook_file_allowed(path: &str) -> bool {
     [".js", ".cjs", ".mjs", ".json", ".md"]
         .iter()
         .any(|ext| key.ends_with(ext))
-}
-
-pub(crate) fn valid_slug(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b.len() <= MAX_SLUG
-        && b.first()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && !s.ends_with('-')
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
-}
-
-/// Semantic Versioning 2.0.0 without build metadata: `M.m.p` or
-/// `M.m.p-pre.release`, no leading zeros in numbers.
-pub(crate) fn valid_semver(s: &str) -> bool {
-    if s.len() > 64 {
-        return false;
-    }
-    let (core, pre) = match s.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (s, None),
-    };
-    let nums: Vec<&str> = core.split('.').collect();
-    if nums.len() != 3 || !nums.iter().all(|n| numeric_identifier(n)) {
-        return false;
-    }
-    match pre {
-        None => true,
-        Some(p) => p.split('.').all(|id| {
-            !id.is_empty()
-                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                && (!id.bytes().all(|c| c.is_ascii_digit()) || numeric_identifier(id))
-        }),
-    }
-}
-
-fn numeric_identifier(n: &str) -> bool {
-    !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) && (n == "0" || !n.starts_with('0'))
-}
-
-/// `slug` or `slug@range` (range: semver operators and versions; resolved
-/// by the builder, A7).
-fn valid_require(s: &str) -> bool {
-    let (slug, range) = match s.split_once('@') {
-        Some((a, b)) => (a, Some(b)),
-        None => (s, None),
-    };
-    valid_slug(slug)
-        && range.is_none_or(|r| {
-            !r.is_empty()
-                && r.len() <= 64
-                && r.bytes().all(|c| {
-                    c.is_ascii_alphanumeric()
-                        || matches!(
-                            c,
-                            b'.' | b'^' | b'~' | b'<' | b'>' | b'=' | b'*' | b',' | b' ' | b'-'
-                        )
-                })
-        })
 }

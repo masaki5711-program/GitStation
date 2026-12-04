@@ -705,3 +705,74 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
   UPDATE を外した（挿入だけ・purge の削除）。マイグレーションの鍵の説明を直した（ADD CONSTRAINT の ACCESS EXCLUSIVE は検証の間も続く）。
 - 残す（LOW）: Runner は試験のイメージを許可したレジストリと digest の形でしか確かめない（サーバーを信じる、今までのジョブと同じ）。
   フックは `FORGE_HOOK_TEST_PART` などで試験を見分けうる — これは動くかどうかの試験で、悪意の判定は静的な検査と二人の目が担う。
+
+## Amendment（2026-12-04、計画 16 §10 B0・B1 `feat/cross-agent-base-tier`: ベースの部品、公開の段、名前空間つきの slug）
+
+利用者の決定（2026-12-04、計画 16 §10.1 の 1〜4、どれも推奨どおり）を部品の形・署名・確かめに入れる。B1 は純粋な `forge-agent` だけ
+（DB の列は B2、権限は B3、公開のルートは B4、ビルダーの API・ZIP・`gstn agent install|export` は B5）。
+
+1. **`kind = base`**: ベースは部品の種類の 1 つ。`part.toml` に `adapter`（`slug@range`、1 つ）、`parts`（既定の部品の組、`slug@range`、
+   64 まで、slug は重ならない）、`[[slots]]`（`name`・`kind`・`default`・`optional`、32 まで）を持つ。**ファイルを持たない**
+   （`files` があれば FG-AGENT-0001 `base_has_files`。`capabilities`・`requires` も `base_has_capabilities`・`base_has_requires`）。
+   枠の `name` は普通の slug で重ならず（`slot_name_invalid`）、`kind` は adapter・base 以外（`slot_kind_invalid`）、`default` は `parts` の
+   slug の 1 つで、2 つの枠が同じ部品を既定にしない（`slot_default_not_in_base`・`slot_default_shared`）。base 以外の部品が
+   `adapter`・`parts`・`slots` を書けば `base_fields_outside_base`。ベースは何も置かないので、lock や生成の部品の組には入らない
+   （`base_not_installable`）。
+2. **要約**: base 以外の種類の符号化は変えない（公開済みの要約は 1 つも動かない）。base だけ、ファイルの後に `"base\n"` ‖ adapter ‖
+   parts（並べて重複なし）‖ 枠（name の順に name・kind・default の有無の 1 バイト・default（無ければ空）・optional の 1 バイト）を足す。`parts` を並べ替えても
+   同じ要約、範囲を 1 つ変えれば別の要約（`base_manifest_rejects_files`）。
+3. **段（`official` | `community`）は署名する文に入る**: v2 の文は `"forge-agent-part-signature-v2\0"` ‖ `"tier=<段>\0"` ‖ 要約の 32 バイト
+   （`forge_agent::sign_part`・`verify_part_signature`。`sign_part` は `clippy.toml` の `disallowed-methods` で公開の段だけに絞る）。
+   コミュニティの署名を公式として出しても、その逆も `bad_signature`（`tier_is_covered_by_signature`）。**段の無い v1 の文**（B1 より前の
+   すべての署名、`"forge-agent-part-signature-v1\0"` ‖ 要約）は公式としてだけ通る（`v1_statement_verifies_as_official`）ので、公開済みの
+   部品・lock は作り直さなくてよい。lock の部品の欄に `tier` を足す（`community` のときだけ書く。無ければ公式。`"official"` と明示した値や知らない値は、
+   生成が書かない形なので FG-AGENT-0007 `lock_invalid`）。公式の部品の要約と、公式の部品だけの lock のバイト列は B1 の前と同じ
+   （`official_encodings_are_unchanged` の固定値）。生成（`compile`）・`verify_lock` は部品の段で署名を確かめる。
+4. **コミュニティの段の制限（FG-AGENT-0018 CommunityCapabilityNotAllowed、422、info）— 許す一覧（allow-list）**: コミュニティの部品は
+   **決まった場所の Markdown だけ**で、何も動かさず、何も読み込まない。`forge_agent::check_tier`（宣言と場所）と `check_tier_content`
+   （中身。生成と `verify_lock` が同じ関数を呼ぶ）が、一覧に無いものを全部断る:
+   - 種類は skill・agent・command・rule・base だけ（`community_kind_not_allowed`）。能力の宣言は一つも許さない（`fs-write` も。
+     `community_capability_not_allowed`）。静的な検査の指摘はどれも断る（`community_scan_flagged`）。
+   - 場所（`community_file_not_allowed`）: skill は `.claude/skills/<name>/**/*.md`、agent は `.claude/agents/<name>.md`、command は
+     `.claude/commands/**/*.md`、rule は `.claude/rules/<name>.md`（`<name>` は `@user/<name>` の名前）。`CLAUDE.md`・`settings*`・
+     `output-styles`・`hooks`・スクリプト・JSON は置けない。rule は毎回読み込まれるが、計画 16 §10.1 の 1 がコミュニティの対象に rule を
+     挙げているので、名前 1 つのファイルに限って許す。
+   - バイト列（`community_file_not_text`）: UTF-8、BOM なし、NUL なし、CR は CRLF の行末だけ。
+   - front matter（`community_front_matter_not_allowed`）: YAML として読まず、**狭い文法**に合うものだけを通す。1 行目がちょうど `---`、
+     閉じる行がちょうど `---`、その間のすべての行が `key: value`。key は種類ごとの一覧（skill: `name`・`description`、agent: `name`・
+     `description`・`model`（`sonnet`・`opus`・`haiku`・`inherit`）、command・rule: `description`）で重ならない。value は 1 行の素の値で、
+     空白・制御文字・`{ [ & * ! | > ' " ? @ % # - : ,` とバッククォートで始まらず、` #`・`: ` を含まず、末尾に空白が無い（1024 バイトまで）。
+     字下げ・`-`・flow の `{}`・タグ・アンカー・引用符・`?` の鍵・空の行・タブは全部ここで断られる。`permissionMode`・`allowed-tools`・
+     `tools`・`hooks`・`mcpServers` などは一覧に無いので断られる。
+   - 本文: `` !` ``（シェルの行。front matter の中も）は `community_markdown_runs_code`、行頭か空白の後の `@` に続く文字
+     （`@~/.ssh/id_rsa`・`@./x` などの読み込み）は `community_import_not_allowed`。
+   経緯: 初めの版は `fs-write` を「フックでしか起きない」として許し、独立レビュー（2026-12-04、CRITICAL）が front matter の `hooks:` →
+   `command: node <同じ部品の .js>` で動くことを示した（`community_rejects_front_matter_hook_exploit`）。次の版は禁じる鍵の一覧（deny-list）を
+   行ごとに読んだが、再レビュー（同日、CRITICAL）が flow の写像・エスケープした鍵・`?` の鍵・タグ・タブで隠せること、`permissionMode`・
+   `allowed-tools`・`tools: Bash`・BOM・`CLAUDE.md`・`@` の読み込みが通ることを示したので、許す一覧に替えた。どの抜け道も生成と
+   `verify_lock` の両方の試験にある（`community_tests.rs`）。公開（B4）も同じ関数を使う。
+5. **名前空間つきの slug**: コミュニティの部品の slug は `@<user>/<name>`（どちらも普通の slug の文字: 小文字・数字・`-`、各 64 バイトまで）。
+   公式の slug は今までどおり名前空間なし。段と形が合わなければ FG-AGENT-0001（`community_slug_not_namespaced`・
+   `namespaced_slug_not_official`）。`requires`・`parts` の `@user/name@^1` は、先頭の `@` の後の最後の `@` で範囲を分ける。`<user>` を
+   利用者のログイン名からどう作るか、他人の名前空間を 404 にするのは B4（ルート）。
+6. **ベース + 入れ替えからの生成**: `resolve_base` / `compile_from_base`（`BaseBuild`: ベースの版、枠ごとの入れ替え（`slug@range`、または
+   `None` で optional の枠を空に）、足す部品、公開済みで取り消されていない版の一覧）。まずベース自身の鎖（欄の lint → 要約 → 段つきの署名 →
+   段の制限）を確かめ、各 slug を範囲の中の最新の版に決め、今までの `compile` に渡す（同じ確かめ・同じバイト列。一覧の並びによらない:
+   `compile_from_base_plus_overrides_is_deterministic`）。ベースの既定は `selected_by = "base"`（理由 `base <slug>@<版>`）、入れ替え・足した
+   部品は `user`。FG-AGENT-0008 の `reason` に `slot_unknown`（ベースに無い枠）・`slot_unresolved`（既定も入れ替えも無い必須の枠、必須の枠を
+   空に）・`slot_kind_mismatch`（枠と種類の違う部品）を足す（`base_slot_unresolved_is_selection_error`）。範囲に合う版が無ければ
+   今までの `part_not_found`。
+7. **書き出しの並び**: `export_listing(&Compiled)` は生成が書くファイル全部（部品のファイルと `.gitstation/agent.lock.json`）を path の順に、
+   SHA-256（lock と同じ 16 進）と大きさつきで返す。サーバーの ZIP と `gstn agent export` はこの並びをそのまま使う（B5）。並びの部品の
+   ファイルは lock の値と一致し、`verify_lock` が通る（`export_listing_matches_lock`）。
+8. **整理**: 400 行を超えていた `manifest.rs`・`compile.rs` から、種類と能力（`kind.rs`）、slug（`slug.rs`）、semver の形（`semver.rs`）、
+   JSON の合成（`merge.rs`）を分けた。公開の API の名前は変えない。
+
+### 残すこと
+
+- lock はまだベースを記録しない（どのベースから作ったか）。ベースの欄が要約の作り直しに要るので、マイモデル（`agent_model_versions`、B2・B5）が
+  ベースの版と要約を持つ。lock に入れるなら B5 で `schema_version` と一緒に決める。
+- `forge-marketplace` の生成は、B2 で `agent_parts.tier` が入るまで全部の行を公式として渡す。公開は今も `sign_digest`（v1、段なし）で
+  署名し、v1 は公式として通る。**コミュニティの行を作る前（B2・B4 の前提、必須）に、公開を `sign_part` に替える**。それまでの守り:
+  コミュニティの slug は必ず名前空間つきで、名前空間つきの slug は公式として `namespaced_slug_not_official` で断られる（生成と
+  `verify_lock`。`v1_signed_community_part_is_never_official`）。

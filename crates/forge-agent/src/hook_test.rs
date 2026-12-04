@@ -127,7 +127,7 @@ pub fn valid_image(image: &str) -> bool {
 
 /// A part directory the job may be pointed at: a part slug.
 pub fn valid_part_dir(slug: &str) -> bool {
-    crate::manifest::valid_slug(slug)
+    crate::slug::valid_slug(slug)
 }
 
 /// A YAML double-quoted scalar of a printable-ASCII line.
