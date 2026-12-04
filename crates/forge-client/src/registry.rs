@@ -91,6 +91,19 @@ pub const EXIT_CODES: &[(i32, &str)] = &[
 
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "setup",
+        summary: "Connect this PC once: approve it in the browser (or with a code), store the gstn/git and Claude Code tokens in the OS credential store, set up git. The tokens renew themselves.",
+        args: &[
+            arg("--server", "option", false, "The server's base URL (written to config.toml when none is set)."),
+            arg("--device-code", "flag", false, "Show a code to approve in a browser elsewhere (a PC without a browser, an SSH session)."),
+            arg("--name", "option", false, "The PC's name on the approval page (default: the computer's name)."),
+        ],
+        examples: &["gstn setup", "gstn setup --server https://git.example.internal", "gstn setup --device-code"],
+        scopes: &[],
+        routes: &["POST /api/v1/device-connections", "POST /api/v1/device-connections/token"],
+        output: r#"{"type":"object","required":["host","device_id","flow","stored_in","personal_expires_at","agent_expires_at","git_config_key"],"properties":{"host":{"type":"string"},"device_id":{"type":"integer"},"flow":{"enum":["loopback","device_code"]},"stored_in":{"enum":["keyring","file"]},"personal_expires_at":{"type":"string"},"agent_expires_at":{"type":"string"},"git_config_key":{"type":["string","null"]}}}"#,
+    },
+    CommandSpec {
         name: "auth login",
         summary: "Verify a token against the server and store it (OS credential store, else a 0600 file).",
         args: &[arg("--with-token", "flag", true, "Read the token from standard input (never prompts, never an argument).")],
@@ -118,6 +131,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         output: r#"{"type":"object","required":["host","removed"],"properties":{"host":{"type":"string"},"removed":{"type":"boolean"}}}"#,
     },
     CommandSpec {
+        name: "auth rotate",
+        summary: "Renew this PC's two tokens now when fewer than 13 days are left (every command already does it on use). FG-CLI-0011 when a token cannot be renewed.",
+        args: &[],
+        examples: &["gstn auth rotate --json"],
+        scopes: &["api"],
+        routes: &["POST /api/v1/user/device-token/rotate"],
+        output: r#"{"type":"object","required":["host","slots"],"properties":{"host":{"type":"string"},"slots":{"type":"array","items":{"type":"object","required":["slot","outcome","expires_at"],"properties":{"slot":{"enum":["personal","agent"]},"outcome":{"enum":["not_device","not_due","rotated","rotated_elsewhere","needs_setup","retry_later","missing"]},"expires_at":{"type":["string","null"]}}}}}}"#,
+    },
+    CommandSpec {
         name: "auth git-credential",
         summary: "git credential helper for the configured host only (get/store/erase), or --install it in the global git config.",
         args: &[
@@ -128,6 +150,27 @@ pub const COMMANDS: &[CommandSpec] = &[
         scopes: &["read_repository", "write_repository"],
         routes: &[],
         output: r#"{"type":"object","description":"--install only; get/store/erase speak the git credential protocol on stdout","required":["installed","git_config_key","helper"],"properties":{"installed":{"type":"boolean"},"git_config_key":{"type":"string"},"helper":{"type":"string"}}}"#,
+    },
+    CommandSpec {
+        name: "device list",
+        summary: "List the PCs connected to your account (gstn setup), with when each was last seen and how many tokens it holds.",
+        args: &[],
+        examples: &["gstn device list --json"],
+        scopes: &["read_api"],
+        routes: &["GET /api/v1/user/devices"],
+        output: r#"{"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id","name","created_at","last_seen_at","revoked_at","active_tokens"]}}}}"#,
+    },
+    CommandSpec {
+        name: "device revoke",
+        summary: "Disconnect one of your PCs: all its tokens stop working at once. Needs --yes.",
+        args: &[
+            arg("id", "positional", true, "The PC id (device list)."),
+            arg("--yes", "flag", true, "Confirm (gstn never prompts)."),
+        ],
+        examples: &["gstn device revoke 3 --yes"],
+        scopes: &["api"],
+        routes: &["DELETE /api/v1/user/devices/{id}"],
+        output: r#"{"type":"object","required":["id","revoked"],"properties":{"id":{"type":"integer"},"revoked":{"const":true}}}"#,
     },
     CommandSpec {
         name: "project list",

@@ -35,6 +35,9 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 keyring-core = "1"
 
 zeroize = "1"
+# Plan 24 P4: the PKCE verifier and the state of `gstn setup` (already in
+# the tree through ring; the OS random source, no userspace generator).
+getrandom.workspace = true
 # M4 C6: the sha256 of a downloaded CI artifact.
 sha2.workspace = true
 

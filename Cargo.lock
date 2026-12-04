@@ -1178,6 +1178,7 @@ dependencies = [
  "forge-doc",
  "forge-edge",
  "forge-errors",
+ "getrandom 0.2.17",
  "keyring-core",
  "percent-encoding",
  "reqwest",

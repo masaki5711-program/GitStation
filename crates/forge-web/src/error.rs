@@ -118,7 +118,10 @@ struct Body<'a> {
     user_message: &'a str,
     request_id: &'a str,
     /// Only `FG-INT-0007` (the feed's 410, plan 02 §11.2): why the cursor
-    /// cannot continue — one of [`FEED_GONE_REASONS`], never anything else.
+    /// cannot continue — one of [`FEED_GONE_REASONS`]; and `FG-AUTH-0034`
+    /// (plan 24 P4): why a PC token was not renewed — one of
+    /// [`ROTATION_REASONS`] (gstn stops retrying on `already_replaced`,
+    /// ADR-0044 Risks). Never anything else.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
     /// Only `FG-CI-0013` (plan 18 S5): the next step — one of [`HINTS`],
@@ -149,15 +152,31 @@ pub(crate) const FEED_GONE_REASONS: [&str; 4] = [
     "visible_set_changed",
 ];
 
-/// The public `reason` of a feed 410 (a fixed word from the context;
-/// anything else is not shown).
-fn feed_gone_reason(err: &ForgeError) -> Option<&'static str> {
-    if err.code() != forge_errors::ErrorCode::FeedCursorExpired {
+/// The `reason` values a refused PC token renewal (FG-AUTH-0034) may show:
+/// the caller's own token's state, which gstn acts on (`owner_mismatch` and
+/// `revoked` stay in the log).
+pub(crate) const ROTATION_REASONS: [&str; 4] = [
+    "already_replaced",
+    "too_early",
+    "device_revoked",
+    "not_device_bound",
+];
+
+/// The public `reason` of a feed 410 or a refused renewal (a fixed word from
+/// the context; anything else is not shown).
+fn public_reason(err: &ForgeError) -> Option<&'static str> {
+    let code = err.code();
+    let known: &[&'static str] = if code == forge_errors::ErrorCode::FeedCursorExpired {
+        &FEED_GONE_REASONS
+    } else if code == forge_errors::ErrorCode::DeviceTokenRotationRefused {
+        &ROTATION_REASONS
+    } else {
         return None;
-    }
+    };
     let reason = err.context().iter().find(|(k, _)| *k == "reason")?;
-    FEED_GONE_REASONS
-        .into_iter()
+    known
+        .iter()
+        .copied()
         .find(|known| *known == reason.1.as_str())
 }
 
@@ -205,7 +224,7 @@ impl IntoResponse for ApiError {
             error_code: code.id(),
             user_message: self.err.user_message(self.lang),
             request_id: self.request_id.as_str(),
-            reason: feed_gone_reason(&self.err),
+            reason: public_reason(&self.err),
             hint: hint(&self.err),
         };
         let view = crate::error_page::ErrorView {
@@ -335,5 +354,37 @@ mod hint_tests {
         let unknown =
             body(ForgeError::new(ErrorCode::RequiredCheckStale).with_context("hint", "x")).await;
         assert!(unknown.get("hint").is_none());
+    }
+
+    /// Plan 24 P4: a refused PC token renewal names its reason from the
+    /// closed list, so gstn stops retrying on `already_replaced` (ADR-0044
+    /// Risks); `owner_mismatch` and any other word stay in the log.
+    #[tokio::test]
+    async fn a_refused_renewal_names_only_a_listed_reason() {
+        for reason in super::ROTATION_REASONS {
+            let json = body(
+                ForgeError::new(ErrorCode::DeviceTokenRotationRefused)
+                    .with_context("reason", reason)
+                    .with_context("token_id", "7"),
+            )
+            .await;
+            assert_eq!(
+                json["error_code"],
+                ErrorCode::DeviceTokenRotationRefused.id()
+            );
+            assert_eq!(json["reason"], reason);
+            assert!(json.get("token_id").is_none());
+        }
+        let hidden = body(
+            ForgeError::new(ErrorCode::DeviceTokenRotationRefused)
+                .with_context("reason", "owner_mismatch"),
+        )
+        .await;
+        assert!(hidden.get("reason").is_none());
+        // The same word under another code is not shown.
+        let other =
+            body(ForgeError::new(ErrorCode::DeviceCodeInvalid).with_context("reason", "too_early"))
+                .await;
+        assert!(other.get("reason").is_none());
     }
 }

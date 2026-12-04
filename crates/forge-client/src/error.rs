@@ -114,6 +114,27 @@ impl ClientError {
         }
     }
 
+    /// Keep the server's public `reason` word (lowercase letters and `_`
+    /// only, at most 64; anything else is dropped) and show it as the detail.
+    #[must_use]
+    pub fn with_server_reason(mut self, reason: Option<&str>) -> Self {
+        if let Some(r) = reason.filter(|r| {
+            !r.is_empty() && r.len() <= 64 && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        }) {
+            self.detail = Some(format!("reason={r}"));
+        }
+        self
+    }
+
+    /// The `reason` word of the detail: for a server's error, the public
+    /// `reason` it sent (FG-INT-0007, FG-AUTH-0034), if any.
+    pub fn server_reason(&self) -> Option<&str> {
+        self.detail
+            .as_deref()?
+            .strip_prefix("reason=")
+            .filter(|r| r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+    }
+
     pub fn code_id(&self) -> &str {
         &self.code_id
     }
