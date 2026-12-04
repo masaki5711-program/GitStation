@@ -705,3 +705,54 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
   UPDATE を外した（挿入だけ・purge の削除）。マイグレーションの鍵の説明を直した（ADD CONSTRAINT の ACCESS EXCLUSIVE は検証の間も続く）。
 - 残す（LOW）: Runner は試験のイメージを許可したレジストリと digest の形でしか確かめない（サーバーを信じる、今までのジョブと同じ）。
   フックは `FORGE_HOOK_TEST_PART` などで試験を見分けうる — これは動くかどうかの試験で、悪意の判定は静的な検査と二人の目が担う。
+
+## Amendment（2026-12-04、計画 16 §10 B0・B1 `feat/cross-agent-base-tier`: ベースの部品、公開の段、名前空間つきの slug）
+
+利用者の決定（2026-12-04、計画 16 §10.1 の 1〜4、どれも推奨どおり）を部品の形・署名・確かめに入れる。B1 は純粋な `forge-agent` だけ
+（DB の列は B2、権限は B3、公開のルートは B4、ビルダーの API・ZIP・`gstn agent install|export` は B5）。
+
+1. **`kind = base`**: ベースは部品の種類の 1 つ。`part.toml` に `adapter`（`slug@range`、1 つ）、`parts`（既定の部品の組、`slug@range`、
+   64 まで、slug は重ならない）、`[[slots]]`（`name`・`kind`・`default`・`optional`、32 まで）を持つ。**ファイルを持たない**
+   （`files` があれば FG-AGENT-0001 `base_has_files`。`capabilities`・`requires` も `base_has_capabilities`・`base_has_requires`）。
+   枠の `name` は普通の slug で重ならず（`slot_name_invalid`）、`kind` は adapter・base 以外（`slot_kind_invalid`）、`default` は `parts` の
+   slug の 1 つで、2 つの枠が同じ部品を既定にしない（`slot_default_not_in_base`・`slot_default_shared`）。base 以外の部品が
+   `adapter`・`parts`・`slots` を書けば `base_fields_outside_base`。ベースは何も置かないので、lock や生成の部品の組には入らない
+   （`base_not_installable`）。
+2. **要約**: base 以外の種類の符号化は変えない（公開済みの要約は 1 つも動かない）。base だけ、ファイルの後に `"base\n"` ‖ adapter ‖
+   parts（並べて重複なし）‖ 枠（name の順に name・kind・default（無ければ空）・optional の 1 バイト）を足す。`parts` を並べ替えても
+   同じ要約、範囲を 1 つ変えれば別の要約（`base_manifest_rejects_files`）。
+3. **段（`official` | `community`）は署名する文に入る**: v2 の文は `"forge-agent-part-signature-v2\0"` ‖ `"tier=<段>\0"` ‖ 要約の 32 バイト
+   （`forge_agent::sign_part`・`verify_part_signature`。`sign_part` は `clippy.toml` の `disallowed-methods` で公開の段だけに絞る）。
+   コミュニティの署名を公式として出しても、その逆も `bad_signature`（`tier_is_covered_by_signature`）。**段の無い v1 の文**（B1 より前の
+   すべての署名、`"forge-agent-part-signature-v1\0"` ‖ 要約）は公式としてだけ通る（`v1_statement_verifies_as_official`）ので、公開済みの
+   部品・lock は作り直さなくてよい。lock の部品の欄に `tier` を足す（`community` のときだけ書く。無ければ公式。知らない値は
+   FG-AGENT-0007 `lock_invalid`）。生成（`compile`）・`verify_lock` は部品の段で署名を確かめる。
+4. **コミュニティの段の制限（FG-AGENT-0018 CommunityCapabilityNotAllowed、422、info）**: `forge_agent::check_tier` が、種類 hook・mcp・
+   adapter（`community_kind_not_allowed`）、能力 `exec`・`network`・`permissions`（`community_capability_not_allowed`。`fs-write` は
+   フックでしか起きない）、`.claude/hooks/**`・`.claude/settings.json`・`.mcp.json` のファイル（`community_file_not_allowed`）、静的な検査の
+   **どんな指摘も**（宣言で覆えるものも、`community_scan_flagged`）断る。公開（B4）だけでなく、生成（`compile`）はコミュニティの部品の
+   ファイルを毎回もう一度検査し、`verify_lock` も宣言の制限を確かめる（DB の行の書き換え・後から厳しくした検査への備え）。
+5. **名前空間つきの slug**: コミュニティの部品の slug は `@<user>/<name>`（どちらも普通の slug の文字: 小文字・数字・`-`、各 64 バイトまで）。
+   公式の slug は今までどおり名前空間なし。段と形が合わなければ FG-AGENT-0001（`community_slug_not_namespaced`・
+   `namespaced_slug_not_official`）。`requires`・`parts` の `@user/name@^1` は、先頭の `@` の後の最後の `@` で範囲を分ける。`<user>` を
+   利用者のログイン名からどう作るか、他人の名前空間を 404 にするのは B4（ルート）。
+6. **ベース + 入れ替えからの生成**: `resolve_base` / `compile_from_base`（`BaseBuild`: ベースの版、枠ごとの入れ替え（`slug@range`、または
+   `None` で optional の枠を空に）、足す部品、公開済みで取り消されていない版の一覧）。まずベース自身の鎖（欄の lint → 要約 → 段つきの署名 →
+   段の制限）を確かめ、各 slug を範囲の中の最新の版に決め、今までの `compile` に渡す（同じ確かめ・同じバイト列。一覧の並びによらない:
+   `compile_from_base_plus_overrides_is_deterministic`）。ベースの既定は `selected_by = "base"`（理由 `base <slug>@<版>`）、入れ替え・足した
+   部品は `user`。FG-AGENT-0008 の `reason` に `slot_unknown`（ベースに無い枠）・`slot_unresolved`（既定も入れ替えも無い必須の枠、必須の枠を
+   空に）・`slot_kind_mismatch`（枠と種類の違う部品）を足す（`base_slot_unresolved_is_selection_error`）。範囲に合う版が無ければ
+   今までの `part_not_found`。
+7. **書き出しの並び**: `export_listing(&Compiled)` は生成が書くファイル全部（部品のファイルと `.gitstation/agent.lock.json`）を path の順に、
+   SHA-256（lock と同じ 16 進）と大きさつきで返す。サーバーの ZIP と `gstn agent export` はこの並びをそのまま使う（B5）。並びの部品の
+   ファイルは lock の値と一致し、`verify_lock` が通る（`export_listing_matches_lock`）。
+8. **整理**: 400 行を超えていた `manifest.rs`・`compile.rs` から、種類と能力（`kind.rs`）、slug（`slug.rs`）、semver の形（`semver.rs`）、
+   JSON の合成（`merge.rs`）を分けた。公開の API の名前は変えない。
+
+### 残すこと
+
+- lock はまだベースを記録しない（どのベースから作ったか）。ベースの欄が要約の作り直しに要るので、マイモデル（`agent_model_versions`、B2・B5）が
+  ベースの版と要約を持つ。lock に入れるなら B5 で `schema_version` と一緒に決める。
+- `verify_lock` はコミュニティの部品のファイルを静的に検査し直さない（宣言・種類・ファイルの置き場所だけ）。生成と公開は検査する。
+- `forge-marketplace` の生成は、B2 で `agent_parts.tier` が入るまで全部の行を公式として渡す。公開（`sign_digest`、v1）を `sign_part` に
+  替えるのは B4。
