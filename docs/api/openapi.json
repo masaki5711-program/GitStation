@@ -18242,6 +18242,82 @@
         "x-forge-max-body-bytes": 4096
       }
     },
+    "/-/connect": {
+      "get": {
+        "operationId": "get_connect",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: connect a PC (the loopback consent)",
+        "x-forge-action": "WebShell"
+      },
+      "head": {
+        "operationId": "head_connect",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: connect a PC (the loopback consent)",
+        "x-forge-action": "WebShell"
+      }
+    },
+    "/-/connect/device": {
+      "get": {
+        "operationId": "get_connect_device",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: connect a PC with a device code",
+        "x-forge-action": "WebShell"
+      },
+      "head": {
+        "operationId": "head_connect_device",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: connect a PC with a device code",
+        "x-forge-action": "WebShell"
+      }
+    },
     "/-/groups": {
       "get": {
         "operationId": "get_groups",
@@ -31936,6 +32012,17 @@
     "/api/v1/user/device-connections/pending": {
       "get": {
         "operationId": "get_api_v1_user_device_connections_pending",
+        "parameters": [
+          {
+            "description": "As shown on the PC (`XXXX-XXXX`; case, `-` and spaces ignored)",
+            "in": "query",
+            "name": "user_code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

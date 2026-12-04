@@ -2104,6 +2104,11 @@ fn account_routes(registry: Registry<AppState>) -> Registry<AppState> {
             routes::devices::pending,
         )
         .responds::<routes::devices::PendingBody>(Verb::Get, routes::devices::PENDING)
+        .queries(
+            Verb::Get,
+            routes::devices::PENDING,
+            routes::devices::PENDING_QUERY,
+        )
         .route_with_body(
             Verb::Post,
             routes::devices::DECIDE,
@@ -4130,6 +4135,23 @@ fn shell_routes(mut registry: Registry<AppState>) -> Registry<AppState> {
                 MARKETPLACE_PART_PAGE,
                 Action::WebShell,
                 "SPA shell: one agent part of the marketplace",
+                shell,
+            )
+            // Connecting a PC (plan 24 P3, ADR-0044): gstn opens the
+            // loopback consent; a PC without a browser shows the device-code
+            // entry's address.
+            .route(
+                verb,
+                routes::devices::CONSENT_PATH,
+                Action::WebShell,
+                "SPA shell: connect a PC (the loopback consent)",
+                shell,
+            )
+            .route(
+                verb,
+                routes::devices::VERIFICATION_PATH,
+                Action::WebShell,
+                "SPA shell: connect a PC with a device code",
                 shell,
             )
             .scoped(

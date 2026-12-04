@@ -181,7 +181,11 @@ curl -fsS https://<GitStation のホスト名>/healthz
 - forge のソケットの相手は**プロキシだけ**。例の設定の `server.trusted_proxies = "127.0.0.1, ::1"` で、forge はプロキシが置き換えた
   `X-Forwarded-For` から利用者のアドレスを読む（PC の接続の制限と承認のアドレスの照合。runbook `connections`）。1 人あたりの制限は
   プロキシの `limit_conn`（接続元ごと 32）と `limit_req`（サインインの開始とコールバック、接続元ごと 10 回 / 分。PC の接続の開始
-  20 回 / 分、トークンの要求 120 回 / 分）でも行う。forge 側の `server.max_connections_per_peer` はプロキシ全体の
+  20 回 / 分、トークンの要求 120 回 / 分）でも行う。
+  **127.0.0.1 を信頼すると、forge のホストで動くものはすべて `X-Forwarded-For` で好きな接続元を名乗れる。** forge のホストでは、nginx と
+  forge のほかに信頼できないもの（利用者のプログラム、CI のジョブ、ほかのチームのサービス）を動かさない。動かすなら
+  `trusted_proxies` を外す（制限はプロキシ 1 つ分になり、承認は毎回 2 度目の確認になる）。`/8`（IPv4）や `/32`（IPv6）より広い範囲は
+  起動時に拒否される（FG-SYS-0002 `reason=too_wide`）。forge 側の `server.max_connections_per_peer` はプロキシ全体の
   上限になるので、例の設定の 512 から、想定する同時接続（利用者数 × 数本 + git の clone）に合わせて決める（`max_connections` 以下。runbook `connections`）。
   社内の NAT の後ろに多数の利用者がいて 1 つのアドレスに見えるなら、`limit_conn` を上げる。
 

@@ -196,6 +196,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/-/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** SPA shell: connect a PC (the loopback consent) */
+        get: operations["get_connect"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** SPA shell: connect a PC (the loopback consent) */
+        head: operations["head_connect"];
+        patch?: never;
+        trace?: never;
+    };
+    "/-/connect/device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** SPA shell: connect a PC with a device code */
+        get: operations["get_connect_device"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** SPA shell: connect a PC with a device code */
+        head: operations["head_connect_device"];
+        patch?: never;
+        trace?: never;
+    };
     "/-/groups": {
         parameters: {
             query?: never;
@@ -1158,6 +1194,40 @@ export interface paths {
         get: operations["get_api_v1_clients_gstn_target_binary"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A PC starts a device-code connection (public; per-address limit; the device code once) */
+        post: operations["post_api_v1_device_connections"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/device-connections/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A PC polls with its device code or exchanges its loopback code and PKCE verifier (public; per-address limit; the two tokens once) */
+        post: operations["post_api_v1_device_connections_token"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4001,6 +4071,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/user/device-connections/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve or deny a device-code connection (sessions only; another address needs confirm_other_address) */
+        post: operations["post_api_v1_user_device_connections_decide"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/device-connections/loopback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Consent to a loopback PC connection: the redirect to 127.0.0.1 / [::1] with a one-time code (sessions only) */
+        post: operations["post_api_v1_user_device_connections_loopback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/device-connections/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The pending device-code connection a user code names, for the approval page (sessions only) */
+        get: operations["get_api_v1_user_device_connections_pending"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/device-token/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replace the presented device token with a new one (a device token only; the secret once) */
+        post: operations["post_api_v1_user_device_token_rotate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's connected PCs */
+        get: operations["get_api_v1_user_devices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Disconnect one of the caller's PCs: the PC and all its tokens are revoked */
+        delete: operations["delete_api_v1_user_devices_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/user/merge-requests": {
         parameters: {
             query?: never;
@@ -5890,6 +6062,15 @@ export interface components {
             scan: components["schemas"]["ConflictScanBody"];
             withheld?: null | components["schemas"]["ContextWithheldBody"];
         };
+        /** @description The PC's device and its two tokens. */
+        ConnectionBody: {
+            /** @description Claude Code (`is_agent = true`). */
+            agent: components["schemas"]["DeviceTokenBody"];
+            /** Format: int64 */
+            device_id: number;
+            /** @description gstn and git (`is_agent = false`). */
+            personal: components["schemas"]["DeviceTokenBody"];
+        };
         /** @description One check run on the head. */
         ContextCheckBody: {
             conclusion: string | null;
@@ -6263,6 +6444,24 @@ export interface components {
             secret: string;
             webhook: components["schemas"]["WebhookBody"];
         };
+        /** @description `POST …/decide`. */
+        DecideBody: {
+            /**
+             * @description The person confirmed that the PC is elsewhere (needed to approve
+             *     when the addresses differ; default false).
+             */
+            confirm_other_address?: boolean | null;
+            /** @description `approve` or `deny`. */
+            decision: string;
+            /** @description As shown on the PC (`XXXX-XXXX`; case, `-` and spaces ignored). */
+            user_code: string;
+        };
+        /** @description What `…/decide` did. */
+        DecidedBody: {
+            address_differs: boolean;
+            /** @description `approved` or `denied`. */
+            state: string;
+        };
         /** @description One delegation. */
         DelegationBody: {
             /** @description The period covers now. */
@@ -6550,6 +6749,30 @@ export interface components {
             provider: string;
             /** @description `PBI-<n>`. */
             ref: string;
+        };
+        /** @description One connected PC. */
+        DeviceBody: {
+            /** Format: int64 */
+            active_tokens: number;
+            created_at: string;
+            /** Format: int64 */
+            id: number;
+            last_seen_at: string | null;
+            name: string;
+            revoked_at: string | null;
+        };
+        /** @description The caller's PCs. */
+        DeviceList: {
+            items: components["schemas"]["DeviceBody"][];
+        };
+        /** @description One device token, its secret shown this once. */
+        DeviceTokenBody: {
+            expires_at: string;
+            /** Format: int64 */
+            id: number;
+            public_id: string;
+            /** @description The whole token. Store it now. */
+            token: string;
         };
         /** @description `GET …/pipelines/{pipeline_id}/diagnosis`. */
         DiagnosisBody: {
@@ -7641,6 +7864,22 @@ export interface components {
             /** @description UTF-8 text, not empty. */
             text: string;
         };
+        /** @description `POST …/loopback`: the consent page's 「接続する」. */
+        LoopbackBody: {
+            /** @description The PC name the page showed. */
+            client_name: string;
+            /** @description PKCE S256 (43 characters of base64url). */
+            code_challenge: string;
+            /** @description `127.0.0.1` (default) or `[::1]`. */
+            redirect_host?: string | null;
+            /**
+             * Format: int32
+             * @description The port the page showed (1024..=65535).
+             */
+            redirect_port: number;
+            /** @description gstn's `state`, returned as is. */
+            state: string;
+        };
         /** @description One item marked read. */
         MarkedRead: {
             /** Format: int64 */
@@ -8332,6 +8571,18 @@ export interface components {
         PathFactBody: {
             path: string;
             rule: string;
+        };
+        /** @description `GET …/pending`: what the approval page shows. */
+        PendingBody: {
+            /**
+             * @description The PC started from another address than this browser's: the
+             *     approval needs `confirm_other_address`.
+             */
+            address_differs: boolean;
+            client_name: string;
+            expires_at: string;
+            /** @description The address the PC started from. */
+            requested_ip: string | null;
         };
         /** @description A pipeline (with its jobs on the one-pipeline routes). */
         PipelineBody: {
@@ -9094,6 +9345,13 @@ export interface components {
         RedeliveryQueued: {
             /** @description `queued`. */
             outcome: string;
+        };
+        /**
+         * @description Where the browser goes next (only `http://127.0.0.1:<port>/callback`
+         *     or `http://[::1]:<port>/callback`).
+         */
+        RedirectBody: {
+            redirect_url: string;
         };
         /** @description One branch or tag. */
         RefBody: {
@@ -9999,6 +10257,24 @@ export interface components {
             running_version?: string | null;
             tier: string;
         };
+        /** @description The started device-code connection (RFC 8628 §3.2). */
+        StartAnswer: {
+            /** @description The PC's secret for its polls. Never shown to the person. */
+            device_code: string;
+            /**
+             * Format: int64
+             * @description Seconds.
+             */
+            expires_in: number;
+            /**
+             * Format: int64
+             * @description Seconds between polls.
+             */
+            interval: number;
+            /** @description What the person types on the approval page (`XXXX-XXXX`). */
+            user_code: string;
+            verification_uri: string;
+        };
         /** @description `POST …/discussions`. */
         StartDiscussion: {
             /** @description The first note: plain text / Markdown, 1 character to 60 KiB. */
@@ -10211,6 +10487,20 @@ export interface components {
             script: string;
             updated_at: string;
             user: string;
+        };
+        /** @description The answer to a token request. */
+        TokenAnswer: {
+            connection: null | components["schemas"]["ConnectionBody"];
+            /**
+             * Format: int64
+             * @description Seconds to wait before the next poll (not for `connected`).
+             */
+            interval: number | null;
+            /**
+             * @description `connected`, `authorization_pending`, `slow_down`, `access_denied`
+             *     or `expired_token`.
+             */
+            status: string;
         };
         /** @description One token as the API shows it (never the secret or its hash). */
         TokenBody: {
@@ -11271,6 +11561,86 @@ export interface operations {
                     "application/json": components["schemas"]["IssuedBody"];
                 };
             };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_connect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    head_connect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_connect_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    head_connect_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
             /** @description Error: registered code, localized message, request id */
             default: {
                 headers: {
@@ -13242,6 +13612,64 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_device_connections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartAnswer"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_device_connections_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenAnswer"];
+                };
+            };
             /** @description Error: registered code, localized message, request id */
             default: {
                 headers: {
@@ -20354,6 +20782,191 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_user_device_connections_decide: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_user_device_connections_loopback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoopbackBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RedirectBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_user_device_connections_pending: {
+        parameters: {
+            query?: {
+                /** @description As shown on the PC (`XXXX-XXXX`; case, `-` and spaces ignored) */
+                user_code?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_user_device_token_rotate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceTokenBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_user_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceList"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_api_v1_user_devices_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
             cookie?: never;
         };
         requestBody?: never;

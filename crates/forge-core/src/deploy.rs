@@ -765,6 +765,16 @@ impl IpNet {
         Ok(Self { addr, prefix })
     }
 
+    /// The prefix length (32 / 128 for a bare address).
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    /// An IPv4 network.
+    pub fn is_ipv4(&self) -> bool {
+        self.addr.is_ipv4()
+    }
+
     pub fn contains(&self, ip: std::net::IpAddr) -> bool {
         let ip = canonical(ip);
         match (self.addr, ip) {

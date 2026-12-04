@@ -157,24 +157,21 @@ impl CallerLimiter {
             .with_context(crate::error::RETRY_AFTER_CONTEXT, retry)
     }
 
-    /// `Some(retry_after_secs)` when `user` has used up the window, without
-    /// counting (for limits that count only failures: check before the
-    /// work, [`CallerLimiter::check`] after a failure). A poisoned table
-    /// answers `None`: the following `check` recovers and logs it.
-    pub fn blocked(&self, user: UserId, now: Instant) -> Option<u64> {
-        let callers = self.callers.lock().ok()?;
-        let (start, count) = callers.get(&user.get())?;
-        let elapsed = now.duration_since(*start);
-        (elapsed < self.window && *count >= self.limit)
-            .then(|| self.window.saturating_sub(elapsed).as_secs().max(1))
-    }
-
     /// Count one request of `user`; `Err(retry_after_secs)` over the limit.
     /// A table poisoned by a panic while it was held is recovered and
     /// emptied (every caller starts a new window), and `FG-SYS-0001
     /// reason=caller_limiter_poisoned` is logged once: counting goes on,
     /// never unlimited and never refusing everyone.
     pub fn check(&self, user: UserId, now: Instant) -> Result<(), u64> {
+        self.reserve(user, now).map(|_| ())
+    }
+
+    /// Like [`CallerLimiter::check`], counting one request now, and the
+    /// start of the window it was counted in: a limit that counts only
+    /// failures reserves its slot before the work (so concurrent requests
+    /// cannot all pass a check-then-count) and gives it back with
+    /// [`CallerLimiter::refund`] when the work succeeded.
+    pub fn reserve(&self, user: UserId, now: Instant) -> Result<Instant, u64> {
         let mut callers = match self.callers.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
@@ -215,7 +212,20 @@ impl CallerLimiter {
             return Err(left.as_secs().max(1));
         }
         entry.1 += 1;
-        Ok(())
+        Ok(entry.0)
+    }
+
+    /// Give back a slot [`CallerLimiter::reserve`] took in the window that
+    /// started at `window` (nothing when that window has ended since).
+    pub fn refund(&self, user: UserId, window: Instant) {
+        // A poisoned table: the next `reserve` recovers and logs it.
+        if let Ok(mut callers) = self.callers.lock() {
+            if let Some(entry) = callers.get_mut(&user.get()) {
+                if entry.0 == window {
+                    entry.1 = entry.1.saturating_sub(1);
+                }
+            }
+        }
     }
 }
 

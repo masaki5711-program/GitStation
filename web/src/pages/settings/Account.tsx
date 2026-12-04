@@ -1,4 +1,4 @@
-// `/{username}/-/settings`: the signed-in person's account — tokens, SSH keys, sessions,
+// `/{username}/-/settings`: the signed-in person's account — tokens, SSH keys, connected PCs, sessions,
 // projects waiting for deletion and (administrators) users. The tab is the
 // `?tab=` query, so a link can point at one; no server change is needed (the
 // shell is served for `/{namespace}/-/settings`).
@@ -21,6 +21,7 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { SESSION_KEY, useSession } from '../../session/session';
 import { AdminUsers } from './AdminUsers';
 import { DelegationSection } from './Delegation';
+import { Devices } from './Devices';
 import { Integrations } from './Integrations';
 import { ConfirmDialog, Denied, Section, useConfirm, useFocusHeading, useRefreshSessionOn403 } from './common';
 import styles from './Settings.module.css';
@@ -30,7 +31,7 @@ import { SshKeys } from './SshKeys';
 import { Tokens } from './Tokens';
 import { PageHeader } from '../../ui/PageHeader';
 
-type Tab = 'tokens' | 'ssh-keys' | 'sessions' | 'notifications' | 'trash' | 'admin' | 'service-accounts' | 'integrations';
+type Tab = 'tokens' | 'ssh-keys' | 'devices' | 'sessions' | 'notifications' | 'trash' | 'admin' | 'service-accounts' | 'integrations';
 
 export function Account({ path }: { path: string }) {
   const { t } = useTranslation();
@@ -38,13 +39,14 @@ export function Account({ path }: { path: string }) {
   const [params] = useSearchParams();
   const wanted = params.get('tab');
   const tab: Tab =
-    wanted === 'ssh-keys' || wanted === 'sessions' || wanted === 'notifications' || wanted === 'trash' || ((wanted === 'admin' || wanted === 'service-accounts' || wanted === 'integrations') && session.user.is_admin)
+    wanted === 'ssh-keys' || wanted === 'devices' || wanted === 'sessions' || wanted === 'notifications' || wanted === 'trash' || ((wanted === 'admin' || wanted === 'service-accounts' || wanted === 'integrations') && session.user.is_admin)
       ? wanted
       : 'tokens';
   const base = `/${path}/-/settings`;
   const tabs: { id: Tab; label: string }[] = [
     { id: 'tokens', label: t('tokens.title') },
     { id: 'ssh-keys', label: t('sshKeys.title') },
+    { id: 'devices', label: t('devices.title') },
     { id: 'sessions', label: t('sessions.title') },
     { id: 'notifications', label: t('notifications.title') },
     { id: 'trash', label: t('trash.title') },
@@ -80,6 +82,7 @@ export function Account({ path }: { path: string }) {
       </nav>
       {tab === 'tokens' && <Tokens />}
       {tab === 'ssh-keys' && <SshKeys />}
+      {tab === 'devices' && <Devices />}
       {tab === 'sessions' && <Sessions />}
       {tab === 'notifications' && <Notifications />}
       {tab === 'trash' && <Trash />}
