@@ -2593,16 +2593,20 @@ fn trusted_proxies_default_to_none_and_reject_bad_entries() {
         None,
         &env(&[(
             "FORGE_SERVER_TRUSTED_PROXIES",
-            "127.0.0.1, ::1, 192.0.2.0/24",
+            "127.0.0.1, ::1, 192.0.2.0/24, 198.0.0.0/8, 2001:db8::/32",
         )]),
     )
     .expect("proxies");
-    assert_eq!(set.server.trusted_proxies.len(), 3);
+    assert_eq!(set.server.trusted_proxies.len(), 5);
     assert!(set.server.trusted_proxies[2].contains("192.0.2.9".parse().expect("ip")));
     for (value, reason) in [
         ("192.0.2.1/33", "invalid"),
         ("proxy.example", "invalid"),
         (" ", "empty"),
+        ("0.0.0.0/0", "too_wide"),
+        ("192.0.0.0/7", "too_wide"),
+        ("::/0", "too_wide"),
+        ("2001:db8::/31", "too_wide"),
     ] {
         let e = load(None, &env(&[("FORGE_SERVER_TRUSTED_PROXIES", value)])).expect_err(value);
         assert_invalid(&e, "server.trusted_proxies", reason);

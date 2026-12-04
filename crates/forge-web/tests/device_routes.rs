@@ -685,3 +685,36 @@ async fn failed_user_code_lookups_are_limited_per_person() {
     assert_eq!(other.status, StatusCode::OK, "{}", other.json);
     t.drop_now().await;
 }
+
+/// Concurrent wrong guesses cannot all pass a check-then-count: each
+/// lookup reserves its slot first, so at most the limit are looked up.
+#[tokio::test]
+async fn concurrent_user_code_guesses_stay_within_the_limit() {
+    let t = FreshDb::migrated().await;
+    let r = router(&t.db);
+    let alice = user(&t, "alice").await;
+    let guesses = (0..30).map(|_| {
+        call(
+            &r,
+            "GET",
+            "/api/v1/user/device-connections/pending?user_code=BBBB-BBBB",
+            Call {
+                who: Some(session(alice)),
+                peer: Some(PC),
+                ..Call::default()
+            },
+        )
+    });
+    let answers = futures_util::future::join_all(guesses).await;
+    let looked_up = answers
+        .iter()
+        .filter(|a| a.code() == "FG-AUTH-0033")
+        .count();
+    let refused = answers
+        .iter()
+        .filter(|a| a.status == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    assert_eq!(looked_up, 10);
+    assert_eq!(refused, 20);
+    t.drop_now().await;
+}

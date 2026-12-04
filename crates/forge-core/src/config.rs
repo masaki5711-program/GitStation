@@ -569,17 +569,25 @@ fn build(values: &BTreeMap<&'static str, String>) -> Result<Config, ForgeError> 
     .validate_across()
 }
 
-/// `server.trusted_proxies`: empty or unset is none; every entry must parse.
+/// `server.trusted_proxies`: unset is none; every entry must parse, and no
+/// network may be wider than a /8 (IPv4) or a /32 (IPv6): trusting
+/// `0.0.0.0/0` would let every client name its own address
+/// (`reason=too_wide`).
 fn trusted_proxies(raw: Option<&str>) -> Result<Vec<crate::deploy::IpNet>, ForgeError> {
     const KEY: &str = "server.trusted_proxies";
-    match raw.map(str::trim) {
-        None | Some("") => Ok(Vec::new()),
-        Some(list) => list
-            .split(',')
-            .map(|n| crate::deploy::IpNet::parse(n.trim()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| invalid(KEY, "invalid")),
+    let Some(list) = raw.map(str::trim).filter(|l| !l.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for entry in list.split(',') {
+        let net = crate::deploy::IpNet::parse(entry.trim()).map_err(|_| invalid(KEY, "invalid"))?;
+        let narrowest_allowed = if net.is_ipv4() { 8 } else { 32 };
+        if net.prefix() < narrowest_allowed {
+            return Err(invalid(KEY, "too_wide"));
+        }
+        out.push(net);
     }
+    Ok(out)
 }
 
 /// `server.*` connection limits, defaults from [`ServerLimitsConfig::DEFAULT`].

@@ -568,9 +568,10 @@ pub async fn pending(state: AppState, request: Dispatched<TokenOwnerCtx>) -> Res
     let code = user_code_param(request.raw_query());
     let w = request.into_write();
     let person = *w.proof.id();
-    if let Some(retry) = state.device_code_failures.blocked(person, Instant::now()) {
-        return refused(&w.ctx, code_refusal(&state, retry));
-    }
+    let slot = match state.device_code_failures.reserve(person, Instant::now()) {
+        Ok(slot) => slot,
+        Err(retry) => return refused(&w.ctx, code_refusal(&state, retry)),
+    };
     let built = async {
         let code = code?;
         let found = bounded(
@@ -580,12 +581,8 @@ pub async fn pending(state: AppState, request: Dispatched<TokenOwnerCtx>) -> Res
         )
         .await?;
         let Some(found) = found else {
-            return Err(code_failed(
-                &state,
-                person,
-                ForgeError::new(ErrorCode::DeviceCodeInvalid)
-                    .with_context("reason", "unknown_user_code"),
-            ));
+            return Err(ForgeError::new(ErrorCode::DeviceCodeInvalid)
+                .with_context("reason", "unknown_user_code"));
         };
         json(PendingBody {
             address_differs: differs(found.requested_ip.as_deref(), peer),
@@ -595,6 +592,7 @@ pub async fn pending(state: AppState, request: Dispatched<TokenOwnerCtx>) -> Res
         })
     }
     .await;
+    settle_code_slot(&state, person, slot, &built);
     respond(&w.ctx, StatusCode::OK, built)
 }
 
@@ -605,9 +603,10 @@ pub async fn decide(state: AppState, request: Dispatched<TokenOwnerCtx, DecideBo
         .and_then(ClientAddr::known);
     let w = request.into_write();
     let person = *w.proof.id();
-    if let Some(retry) = state.device_code_failures.blocked(person, Instant::now()) {
-        return refused(&w.ctx, code_refusal(&state, retry));
-    }
+    let slot = match state.device_code_failures.reserve(person, Instant::now()) {
+        Ok(slot) => slot,
+        Err(retry) => return refused(&w.ctx, code_refusal(&state, retry)),
+    };
     let built = async {
         let decision = match (w.input.decision.as_str(), w.input.confirm_other_address) {
             ("approve", Some(true)) => DeviceDecision::ApproveOtherAddress,
@@ -623,14 +622,7 @@ pub async fn decide(state: AppState, request: Dispatched<TokenOwnerCtx, DecideBo
                 &w.input.user_code,
                 decision,
             )
-            .await
-            .map_err(|e| {
-                if e.code() == ErrorCode::DeviceCodeInvalid {
-                    code_failed(&state, person, e)
-                } else {
-                    e
-                }
-            })?;
+            .await?;
         let state_name = match decision {
             DeviceDecision::Approve | DeviceDecision::ApproveOtherAddress => "approved",
             DeviceDecision::Deny => "denied",
@@ -649,6 +641,7 @@ pub async fn decide(state: AppState, request: Dispatched<TokenOwnerCtx, DecideBo
         })
     }
     .await;
+    settle_code_slot(&state, person, slot, &built);
     respond(&w.ctx, StatusCode::OK, built)
 }
 
@@ -662,12 +655,20 @@ fn code_refusal(state: &AppState, retry: u64) -> (ForgeError, Option<u64>) {
     )
 }
 
-/// Count a failed `user_code` lookup of `person`; the error stays the
-/// lookup's own (the next request is the one refused).
-fn code_failed(state: &AppState, person: UserId, err: ForgeError) -> ForgeError {
-    // ignore: over the limit the next request is refused by `blocked`.
-    let _ = state.device_code_failures.check(person, Instant::now());
-    err
+/// Every `user_code` lookup reserves a slot of `person`'s failure budget
+/// before it runs (atomic: concurrent guesses cannot all pass); only an
+/// unknown or used-up code (`FG-AUTH-0033`) keeps it, anything else gives
+/// it back.
+fn settle_code_slot<T>(
+    state: &AppState,
+    person: UserId,
+    slot: Instant,
+    outcome: &Result<T, ForgeError>,
+) {
+    let guessed_wrong = matches!(outcome, Err(e) if e.code() == ErrorCode::DeviceCodeInvalid);
+    if !guessed_wrong {
+        state.device_code_failures.refund(person, slot);
+    }
 }
 
 /// `POST …/loopback` → `200` with the redirect URL (the page navigates
