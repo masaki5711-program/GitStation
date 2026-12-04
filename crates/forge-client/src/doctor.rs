@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::app::{config_for, emit, token_store, EnvFn, Io};
 use crate::cli::Cli;
 use crate::config::Config;
-use crate::error::{ClientError, Result};
+use crate::error::{sanitize, ClientError, Result};
 use crate::http::{ApiClient, Method};
 use crate::setup::{self, Meta, Slot};
 use crate::store::{Source, Token, TokenStore};
@@ -241,7 +241,7 @@ fn server_checks(cfg: &Config, t: &Tokens, out: &mut Vec<Check>) -> Result<()> {
                 Status::Ok,
                 format!(
                     "the gstn/git token is {}'s",
-                    me["username"].as_str().unwrap_or("?")
+                    sanitize(me["username"].as_str().unwrap_or("?"))
                 ),
             ),
             Err(e) => check("server", Status::Fail, error_line(&e)).fix(SETUP_FIX),
@@ -255,7 +255,7 @@ fn server_checks(cfg: &Config, t: &Tokens, out: &mut Vec<Check>) -> Result<()> {
                 Status::Ok,
                 format!(
                     "the Claude Code token is the agent {}",
-                    me["username"].as_str().unwrap_or("?")
+                    sanitize(me["username"].as_str().unwrap_or("?"))
                 ),
             ),
             Ok(_) => check(

@@ -76,3 +76,44 @@ fn doctor_flags_tokens_in_the_environment() {
     );
     assert!(!o.all().contains(TOKEN), "never the token");
 }
+
+/// Review P6: the server's user name is shown sanitized (no terminal
+/// escapes or line breaks from the server in the report).
+#[test]
+fn doctor_shows_the_server_user_name_sanitized() {
+    let srv = Mock::start(|r| {
+        if r.target == "/api/v1/user" {
+            Resp::json(
+                200,
+                r#"{"id":7,"username":"al\u001b[31mice\nFAKE","display_name":"A","is_admin":false,"is_agent":true,"token_scopes":["api"]}"#,
+            )
+        } else {
+            Resp::json(
+                404,
+                r#"{"error_code":"FG-REPO-0005","user_message":"x","request_id":"r"}"#,
+            )
+        }
+    });
+    let o = Sandbox::new().run_env(
+        &srv.url,
+        &["doctor", "--json"],
+        "",
+        &[("GSTN_TOKEN", TOKEN), ("GSTN_AGENT_TOKEN", TOKEN)],
+    );
+    let report = o.json();
+    for name in ["server", "agent_server"] {
+        let d = check(&report, name)["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(!d.contains('\u{1b}') && !d.contains('\n'), "{name}: {d:?}");
+    }
+    let human = Sandbox::new().run_env(
+        &srv.url,
+        &["doctor"],
+        "",
+        &[("GSTN_TOKEN", TOKEN), ("GSTN_AGENT_TOKEN", TOKEN)],
+    );
+    assert!(!human.stdout.contains('\u{1b}'), "{:?}", human.stdout);
+    assert!(!human.stdout.contains("\nFAKE"), "{:?}", human.stdout);
+}
