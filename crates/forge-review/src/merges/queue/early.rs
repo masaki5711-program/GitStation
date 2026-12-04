@@ -119,6 +119,7 @@ pub(crate) fn refusal_without_git(facts: &DbFacts<'_>) -> Vec<BlockReason> {
         rules: Vec::new(),
         settings: facts.settings.clone(), // clone: the inputs own their facts
         protection: facts.protection.clone(), // clone: as above
+        maintainers: forge_db::review::approvals::MaintainersFact::Unknown,
     };
     let decision = evaluate_merge(&MergeFacts {
         state: facts.stored.state,

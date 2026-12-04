@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use forge_core::ids::{ApprovalId, ApprovalRuleId, GroupId, MergeRequestId, UserId};
 use forge_core::{ObjectId, RefName, RefPattern, Role, UncountedReason, UserKind};
+use forge_db::review::approvals::MaintainersFact;
 use forge_db::review::{ApprovalFacts, ApproverFacts, StoredApproval, StoredApprovalRule};
 
 use super::*;
@@ -300,6 +301,93 @@ fn a_config_change_needs_a_maintainer_approval() {
         evaluate(&author).blocks,
         vec![BlockReason::ConfigChangeNeedsMaintainerApproval]
     );
+}
+
+fn maintainers(users: &[UserId]) -> MaintainersFact {
+    MaintainersFact::Known(users.iter().copied().collect())
+}
+
+fn pushed_by(users: &[UserId]) -> Committers {
+    Committers::Known(users.iter().map(|u| (*u, u.get() * 100)).collect())
+}
+
+/// ADR-0024 Amendment 2026-12-04: the project's only Maintainer may change
+/// a configuration path without anyone's approval; only that rule eases.
+#[test]
+fn a_sole_maintainer_author_satisfies_the_config_rule_only() {
+    let mut i = inputs(Vec::new(), Vec::new());
+    i.changed = ChangedPathsFact::Known(vec![".forge/doctypes/design.yml".to_owned()]);
+    i.facts.maintainers = maintainers(&[AUTHOR]);
+    i.committers = pushed_by(&[AUTHOR]);
+    let report = evaluate(&i);
+    assert!(report.blocks.is_empty(), "{:?}", report.blocks);
+    assert_eq!(report.config_change, Some(true));
+    // The author's own approval still never counts.
+    i.facts.approvals.push(approver(AUTHOR, Role::Owner));
+    assert_eq!(
+        reason_of(&evaluate(&i), AUTHOR),
+        Some(UncountedReason::Author)
+    );
+    // Other requirements are untouched: an approval rule and the minimum.
+    let mut ruled = i.clone();
+    ruled.facts.rules.push(rule("team", 1, Vec::new()));
+    assert!(matches!(
+        evaluate(&ruled).blocks.as_slice(),
+        [BlockReason::ApprovalsMissing { .. }]
+    ));
+    let mut minimum = i.clone();
+    minimum.minimum = 1;
+    assert!(matches!(
+        evaluate(&minimum).blocks.as_slice(),
+        [BlockReason::ApprovalsMissing { .. }]
+    ));
+}
+
+#[test]
+fn the_config_rule_needs_an_approval_when_the_author_is_not_the_sole_maintainer() {
+    let mut i = inputs(Vec::new(), Vec::new());
+    i.changed = ChangedPathsFact::Known(vec![".forge-ci.yml".to_owned()]);
+    i.committers = pushed_by(&[AUTHOR]);
+    for fact in [
+        // A second Maintainer could approve.
+        maintainers(&[AUTHOR, BOB]),
+        // The author is not a Maintainer; someone else is.
+        maintainers(&[BOB]),
+        // Nobody is (the author is a Developer).
+        maintainers(&[]),
+        // The list could not be read in full: fail closed.
+        MaintainersFact::Unknown,
+    ] {
+        i.facts.maintainers = fact.clone();
+        assert_eq!(
+            evaluate(&i).blocks,
+            vec![BlockReason::ConfigChangeNeedsMaintainerApproval],
+            "{fact:?}"
+        );
+    }
+}
+
+/// Security review: the change must be the sole Maintainer's own — a
+/// commit pushed by anyone else, or pushers that cannot be shown, need an
+/// approval as before.
+#[test]
+fn the_sole_maintainer_exemption_needs_every_push_to_be_the_authors() {
+    let mut i = inputs(Vec::new(), Vec::new());
+    i.changed = ChangedPathsFact::Known(vec![".forge/repo.yml".to_owned()]);
+    i.facts.maintainers = maintainers(&[AUTHOR]);
+    for committers in [
+        pushed_by(&[AUTHOR, BOB]),
+        pushed_by(&[BOB]),
+        pushed_by(&[]),
+        Committers::Unknown("timeout"),
+    ] {
+        i.committers = committers.clone();
+        assert_eq!(
+            evaluate(&i).blocks,
+            vec![BlockReason::ConfigChangeNeedsMaintainerApproval],
+            "{committers:?}"
+        );
+    }
 }
 
 #[test]

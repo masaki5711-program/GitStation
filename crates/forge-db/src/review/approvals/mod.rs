@@ -31,7 +31,10 @@ use crate::{query_error, read_query_error, Db};
 mod commands;
 mod delegations;
 mod eligible;
+mod maintainers;
 pub(crate) use delegations::active_on as delegation_active_on;
+#[cfg(test)]
+pub(crate) use maintainers::maintainers_on;
 mod rules;
 
 #[cfg(test)]
@@ -43,6 +46,7 @@ pub use delegations::{
     remove_delegation_decided, set_delegation_decided, DelegationOutcome, StoredDelegation,
 };
 pub use eligible::{group_members, people_facts, PersonFacts, MAX_PEOPLE};
+pub use maintainers::{MaintainersFact, MAX_CANDIDATES as MAX_MAINTAINER_CANDIDATES};
 pub use rules::{
     put_approval_rule_mr_decided, remove_approval_rule_mr_decided, NewApprovalRule, RuleOutcome,
     MAX_RULES, MAX_RULE_APPROVERS,
@@ -224,6 +228,9 @@ pub struct ApprovalFacts {
     /// M3 R6: the project's protection rules (the target's merge rule
     /// carries the minimum approvals, ADR-0024 §8.6).
     pub protection: forge_core::ProtectionRules,
+    /// ADR-0024 Amendment 2026-12-04: the project's Maintainers (and
+    /// above) now — whether the author is the only one.
+    pub maintainers: MaintainersFact,
 }
 
 /// The most live approvals one merge request holds (`FG-REVIEW-0015`,
@@ -543,11 +550,13 @@ pub(crate) async fn approval_facts_on(
     let rules = rules::rules_on(&mut *conn, project).await?;
     let settings = crate::review::settings::settings_on(&mut *conn, project).await?;
     let protection = crate::protected_refs::rules_on(&mut *conn, project).await?;
+    let maintainers = maintainers::maintainers_on(&mut *conn, project).await?;
     Ok(ApprovalFacts {
         approvals,
         rules,
         settings,
         protection,
+        maintainers,
     })
 }
 

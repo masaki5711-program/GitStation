@@ -511,71 +511,77 @@ async fn auto_merge_queues_a_carried_mr_with_a_required_pipeline_at_once() {
 /// ask on the current target, and once it is green the same request merges.
 #[tokio::test]
 async fn a_direct_merge_of_a_carried_mr_asks_for_its_merge_result_at_once() {
-    let c = carried_green(false).await;
-    let (w, a) = (&c.w, &c.a);
-    assert_carried_status(&c).await;
-    let asked_before = pipeline_jobs(w, a).await;
+    // Boxed: the test's whole state stays off the test thread's stack (it
+    // sat at the 2 MiB limit of a debug build; the approval facts' list of
+    // Maintainers, ADR-0024 Amendment 2026-12-04, tipped it over).
+    Box::pin(async {
+        let c = carried_green(false).await;
+        let (w, a) = (&c.w, &c.a);
+        assert_carried_status(&c).await;
+        let asked_before = pipeline_jobs(w, a).await;
 
-    let refused = ask(w, a, "req-merge-carried").await.expect_err("stale");
-    assert_eq!(refused.code(), ErrorCode::RequiredCheckStale);
-    assert_eq!(ErrorCode::RequiredCheckStale.id(), "FG-CI-0013");
-    assert!(refused
-        .context()
-        .iter()
-        .any(|(k, v)| *k == "reasons" && v == "required_check_stale"));
+        let refused = ask(w, a, "req-merge-carried").await.expect_err("stale");
+        assert_eq!(refused.code(), ErrorCode::RequiredCheckStale);
+        assert_eq!(ErrorCode::RequiredCheckStale.id(), "FG-CI-0013");
+        assert!(refused
+            .context()
+            .iter()
+            .any(|(k, v)| *k == "reasons" && v == "required_check_stale"));
 
-    // The refusal requested the computed check: no sweep, no landing.
-    let waiting = stored(w, a).await;
-    assert_eq!(waiting.status, MergeabilityStatus::Unchecked);
-    assert!(waiting.check_seq > c.seq, "a new check was requested");
-    assert_eq!(waiting.carried_from(), None);
-    assert_eq!(check_jobs(w, a, waiting.check_seq).await, 1);
-    assert_eq!(w.tip("main"), c.tip.as_str(), "nothing merged");
+        // The refusal requested the computed check: no sweep, no landing.
+        let waiting = stored(w, a).await;
+        assert_eq!(waiting.status, MergeabilityStatus::Unchecked);
+        assert!(waiting.check_seq > c.seq, "a new check was requested");
+        assert_eq!(waiting.carried_from(), None);
+        assert_eq!(check_jobs(w, a, waiting.check_seq).await, 1);
+        assert_eq!(w.tip("main"), c.tip.as_str(), "nothing merged");
 
-    // The worker runs that check: computed at the live tip, with its merge
-    // result. Plan 18 S5: the result of a target move (same head) gets no
-    // pipeline of its own; dave asks for it on the current target.
-    let report = run_requested_check(w, a).await;
-    assert_eq!(report.outcome, "checked");
-    let computed = stored(w, a).await;
-    assert_eq!(computed.status, MergeabilityStatus::CanBeMerged);
-    assert_eq!(computed.carried_from(), None);
-    assert_eq!(computed.computed_target_sha.as_ref(), Some(&c.tip));
-    let r2 = forge_db::review::merge_result_of(&w.t.db, a.id, &c.head, &c.tip)
+        // The worker runs that check: computed at the live tip, with its merge
+        // result. Plan 18 S5: the result of a target move (same head) gets no
+        // pipeline of its own; dave asks for it on the current target.
+        let report = run_requested_check(w, a).await;
+        assert_eq!(report.outcome, "checked");
+        let computed = stored(w, a).await;
+        assert_eq!(computed.status, MergeabilityStatus::CanBeMerged);
+        assert_eq!(computed.carried_from(), None);
+        assert_eq!(computed.computed_target_sha.as_ref(), Some(&c.tip));
+        let r2 = forge_db::review::merge_result_of(&w.t.db, a.id, &c.head, &c.tip)
+            .await
+            .expect("read")
+            .expect("the live tip's merge result");
+        assert_eq!(pipeline_jobs(w, a).await, asked_before);
+        // What a person's ask on the current target writes (its route:
+        // forge-web `tests/pipeline_routes.rs`).
+        let asked = forge_db::review::record_merge_result(
+            &w.t.db,
+            &RequestId::parse("req-ask-computed").expect("id"),
+            a.id,
+            (&c.head, &c.tip),
+            &r2,
+            forge_db::review::MergeRequestPipeline::Requested,
+        )
         .await
-        .expect("read")
-        .expect("the live tip's merge result");
-    assert_eq!(pipeline_jobs(w, a).await, asked_before);
-    // What a person's ask on the current target writes (its route:
-    // forge-web `tests/pipeline_routes.rs`).
-    let asked = forge_db::review::record_merge_result(
-        &w.t.db,
-        &RequestId::parse("req-ask-computed").expect("id"),
-        a.id,
-        (&c.head, &c.tip),
-        &r2,
-        forge_db::review::MergeRequestPipeline::Requested,
-    )
-    .await
-    .expect("record")
-    .expect("open");
-    assert!(asked.pipeline_enqueued && !asked.created);
-    let mut asked_after = pipeline_jobs(w, a).await;
-    assert_eq!(asked_after.len(), asked_before.len() + 1);
-    assert_eq!(asked_after.pop().as_deref(), Some(r2.as_str()));
-    let now = status(w, a).await;
-    assert_eq!(now.carried_from_target_sha, None);
-    assert_eq!(now.merge_result_sha.as_ref(), Some(&r2));
-    assert_eq!(reason_names(&now), ["required_check_stale"]);
+        .expect("record")
+        .expect("open");
+        assert!(asked.pipeline_enqueued && !asked.created);
+        let mut asked_after = pipeline_jobs(w, a).await;
+        assert_eq!(asked_after.len(), asked_before.len() + 1);
+        assert_eq!(asked_after.pop().as_deref(), Some(r2.as_str()));
+        let now = status(w, a).await;
+        assert_eq!(now.carried_from_target_sha, None);
+        assert_eq!(now.merge_result_sha.as_ref(), Some(&r2));
+        assert_eq!(reason_names(&now), ["required_check_stale"]);
 
-    // Its pipeline reports: mergeable, and the direct merge lands.
-    pipeline_green(w, &r2).await;
-    let green = status(w, a).await;
-    assert!(green.mergeable, "{:?}", green.reasons);
-    let attempt = ask(w, a, "req-merge-computed").await.expect("queued");
-    let merged = w.merger.execute(attempt.id).await.expect("merge");
-    assert_eq!(merged.outcome, "applied");
-    assert!(w.main_has("a.txt"));
+        // Its pipeline reports: mergeable, and the direct merge lands.
+        pipeline_green(w, &r2).await;
+        let green = status(w, a).await;
+        assert!(green.mergeable, "{:?}", green.reasons);
+        let attempt = ask(w, a, "req-merge-computed").await.expect("queued");
+        let merged = w.merger.execute(attempt.id).await.expect("merge");
+        assert_eq!(merged.outcome, "applied");
+        assert!(w.main_has("a.txt"));
+    })
+    .await;
 }
 
 /// Decision (c) in the merge job: an attempt requested while the result
