@@ -275,6 +275,9 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::PortalTokenInvalid
         | ErrorCode::PortalUserNotLinked
         | ErrorCode::DirectorySyncFailed
+        // Plan 24: connecting a PC (never a merge's).
+        | ErrorCode::DeviceCodeInvalid
+        | ErrorCode::DeviceTokenRotationRefused
         | ErrorCode::OrgClaimsInvalid
         | ErrorCode::OrgBindingInvalid
         | ErrorCode::OrgUnitNotInMaster

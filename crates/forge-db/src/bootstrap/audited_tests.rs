@@ -113,6 +113,9 @@ fn the_embedded_ledger_lists_audited_change_present_as_guarded() {
             "llm_advice_feedback_guard",
             "ai_bundle_releases_guard",
             "ai_bundle_withdrawals_guard",
+            "devices_guard",
+            "device_authorizations_guard",
+            "tokens_device_guard",
         ]
     );
 }

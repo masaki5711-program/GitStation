@@ -3986,6 +3986,33 @@ fix = "Usually nothing: a briefly unavailable identity-api catches up (the next 
 runbook = "oidc-login"
 test = "a_failed_fetch_writes_nothing_and_names_its_reason"
 
+# ── Plan 24: connecting a PC (ADR-0044) ───────────────────────────────────────
+[[error]]
+code = "FG-AUTH-0033"
+name = "DeviceCodeInvalid"
+http_status = 400
+severity = "info"
+user_message_ja = "この接続のコードは使えません（期限切れ・使用済み・入力の誤り）。PC でもう一度 `gstn setup` を実行してください。"
+user_message_en = "This connection code cannot be used (expired, already used or mistyped). Run `gstn setup` on the PC again."
+user_message_id = "Kode koneksi ini tidak dapat digunakan (kedaluwarsa, sudah dipakai, atau salah ketik). Jalankan `gstn setup` lagi di PC."
+cause = "A PC connection (ADR-0044 §1) could not go on. Browser loopback flow (primary): gstn presented a code that is malformed (`reason=malformed_code`), unknown (`unknown`), already exchanged (`consumed`) or past its 5 minutes (`expired`, it is marked expired), with a PKCE verifier that does not hash to the stored S256 challenge (`pkce_mismatch`) or another port than the redirect's (`redirect_mismatch`) — those two write nothing; or the connect page was opened with a challenge that is not S256 (`code_challenge`) or a privileged or missing port (`redirect_port`). Device code flow (fallback): the user code typed in the browser names no pending authorization (`reason=unknown_user_code`: mistyped, or the authorization was already answered or expired; `reason=malformed_user_code`: not 8 letters of BCDFGHJKLMNPQRSTVWXZ), the authorization expired before the approval (`reason=expired`, it is marked expired), or the PC polled with a device code that is malformed (`reason=malformed_device_code`), unknown (`reason=unknown`) or already used to receive its tokens (`reason=consumed`: the tokens are handed out once). Nothing was written apart from the expiry. A start with a bad PC name is `reason=client_name` (empty, over 100 characters, or a control or invisible format character)."
+diagnosis = "The log event carries `reason` and, when the row was found, `authorization` (forge.device_authorizations.id); never the device code or the user code. `SELECT state, expires_at, approved_by, consumed_at FROM forge.device_authorizations WHERE id = <authorization>`."
+fix = "Start again on the PC (`gstn setup`): a new code is valid for 10 minutes. A `consumed` from a PC that did not receive its tokens means the answer was lost: revoke that PC in the settings (「接続している PC」) and connect again."
+test = "loopback_code_is_single_use_and_bound_to_pkce_and_port"
+
+[[error]]
+code = "FG-AUTH-0034"
+name = "DeviceTokenRotationRefused"
+http_status = 409
+severity = "info"
+user_message_ja = "このトークンは更新できません。PC でもう一度 `gstn setup` を実行してください。"
+user_message_en = "This token cannot be renewed. Run `gstn setup` on the PC again."
+user_message_id = "Token ini tidak dapat diperbarui. Jalankan `gstn setup` lagi di PC."
+cause = "A token asked to be replaced by a new one (ADR-0044 §3, ADR-0019 Amendment 2026-12-04) and the rotation rules refused it: the token is not bound to a PC (`reason=not_device_bound`: an ordinary personal token is never renewed by itself), it was already replaced once (`reason=already_replaced`), more than 14 days are left (`reason=too_early`, with `expires_at`), the PC was disconnected (`reason=device_revoked`), or the token is revoked (`reason=revoked`). Nothing was written."
+diagnosis = "The log event carries `reason`, `token_id` and, for a device token, `device_id`. `SELECT device_id, replaces_token_id, expires_at, revoked_at, revoked_reason FROM forge.tokens WHERE id = <token_id>` and `SELECT * FROM forge.tokens WHERE replaces_token_id = <token_id>` (the replacement, and whether it was used)."
+fix = "`too_early`: nothing to do (gstn renews when fewer than 14 days are left). `already_replaced`: the PC lost the new token; the old one works for up to 24 hours after the rotation — run `gstn setup` again. `device_revoked` / `not_device_bound`: connect the PC again with `gstn setup`."
+test = "rotation_keeps_scopes_and_is_agent_and_device"
+
 [[error]]
 code = "FG-WEB-0011"
 name = "PortalWidgetSettingInvalid"

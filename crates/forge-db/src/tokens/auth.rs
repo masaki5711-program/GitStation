@@ -36,6 +36,9 @@ struct Row {
     username: String,
     display_name: String,
     kind: String,
+    /// Plan 24 P1 (ADR-0044 §3): this token replaced one that is still
+    /// live — its first use retires that one.
+    replaced_live: bool,
 }
 
 fn rejected(reason: &'static str) -> ForgeError {
@@ -73,7 +76,9 @@ pub async fn authenticate(
              u.is_admin, u.admin_source, \
              u.state = 'active' AS active, \
              (t.last_used_at IS NULL OR t.last_used_at < now() - interval '10 minutes') AS stale, \
-             u.username, u.display_name, u.kind \
+             u.username, u.display_name, u.kind, \
+             (t.replaces_token_id IS NOT NULL AND EXISTS (SELECT 1 FROM forge.tokens o \
+               WHERE o.id = t.replaces_token_id AND o.revoked_at IS NULL)) AS replaced_live \
              FROM forge.tokens t JOIN forge.users u ON u.id = t.user_id \
              WHERE t.public_id = $1",
         )
@@ -96,6 +101,7 @@ pub async fn authenticate(
             username,
             display_name,
             kind,
+            replaced_live,
         }) = row
         else {
             // Equal work for a miss; black_box keeps the comparison from
@@ -132,6 +138,25 @@ pub async fn authenticate(
         let is_admin = AdminSource::standing_admin(is_admin, source);
         if stale {
             touch(&mut conn, request_id, id).await;
+        }
+        drop(conn);
+        if replaced_live {
+            // The replacement's first use retires the token it replaced
+            // (ADR-0044 §3). Losing that only leaves it to the 24-hour
+            // sweep, so a failure is logged once here and the request
+            // proceeds; it is never silent.
+            if let Err(e) =
+                crate::devices::retire_replaced(db, request_id, id, UserId::new(user_id)).await
+            {
+                tracing::warn!(
+                    target: "forge_db",
+                    request_id = %request_id,
+                    error_code = e.code().id(),
+                    token_id = id,
+                    error = %e,
+                    "retiring the replaced token failed; the sweep retires it later"
+                );
+            }
         }
         Ok(TokenIdentity {
             token_id: id,
@@ -199,9 +224,12 @@ fn matches_hash(token_id: i64, stored: &[u8], secret: &TokenSecret) -> Result<bo
 /// is logged once here (the boundary of this side effect) and the request
 /// proceeds; it is never silent.
 async fn touch(conn: &mut PgConnection, request_id: &RequestId, token_id: i64) {
+    // Plan 24 P1: a device token also marks its PC as seen (unaudited).
     let result = sqlx::query(
-        "UPDATE forge.tokens SET last_used_at = now() WHERE id = $1 \
-         AND (last_used_at IS NULL OR last_used_at < now() - interval '10 minutes')",
+        "WITH t AS (UPDATE forge.tokens SET last_used_at = now() WHERE id = $1 \
+         AND (last_used_at IS NULL OR last_used_at < now() - interval '10 minutes') \
+         RETURNING device_id) \
+         UPDATE forge.devices d SET last_seen_at = now() FROM t WHERE d.id = t.device_id",
     )
     .bind(token_id)
     .execute(conn)
