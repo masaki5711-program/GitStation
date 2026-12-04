@@ -191,6 +191,8 @@ mod tests {
         assert!(t.contains("MaximumRedirection = 0"));
         assert!(t.contains("auth git-credential --install"));
         assert!(t.contains("auth status"));
+        // Plan 24 P4: the PC is connected last; a failure there only warns.
+        assert!(t.contains("& $exe setup"));
         assert!(t.contains("allow_http = true"));
         assert!(t.contains(".bak-"));
         assert!(t.contains("[System.IO.File]::Replace("));
@@ -232,6 +234,8 @@ mod tests {
         assert!(t.contains("/api/v1/clients"));
         assert!(t.contains("allow_http = true"));
         assert!(t.contains(".bak-"));
+        // Plan 24 P4: the PC is connected last; a failure there only warns.
+        assert!(t.contains("\"$exe\" setup ||"));
         for line in t.lines().filter(|l| l.contains("gstn_tok")) {
             let l = line.trim();
             assert!(!l.contains("-H ") && !l.contains("--header"), "{l}");

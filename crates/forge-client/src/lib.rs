@@ -69,6 +69,8 @@ pub mod ops;
 pub mod registry;
 pub mod review;
 pub mod search;
+/// Plan 24 P4: `gstn setup`, PC token renewal.
+pub mod setup;
 pub mod specs;
 // Plan 20 N1: a person's notes.
 pub mod note;

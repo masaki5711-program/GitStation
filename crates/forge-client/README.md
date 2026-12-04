@@ -36,6 +36,7 @@ curl -fsSL <base>/-/gstn/install.sh | sh
 3. `config.toml`（下の「設定」）に `host` を書きます。`http://` の試験サーバー（localhost 以外）なら `allow_http = true` も書き、
    警告を出します。別のサーバーを指す `config.toml` があれば、そう伝えて `config.toml.bak-<日時>` に残してから書き換えます。
 4. `gstn auth login --with-token`（トークンは標準入力へ）、`gstn auth git-credential --install`、`gstn auth status`。
+5. 最後に `gstn setup`（下の「PC の接続」）。失敗しても gstn は入っていて、あとで `gstn setup` を実行すればよい、と表示します。
 
 ブラウザーで直接ダウンロードした `gstn.exe` は、まだ署名がないため Microsoft Defender SmartScreen に止められることがあります
 （1 行インストーラーなら止められません）。また gstn はコマンドで使うツールなので、ダブルクリックしても何も表示されません。
@@ -63,6 +64,28 @@ API では `GET /api/v1/clients`（一覧）と `GET /api/v1/clients/gstn/{targe
 3. オプション `--host https://…`
 
 `http://` は、自分の PC（localhost）以外では使えません（トークンが平文で流れるため）。
+
+### PC の接続（計画 24、ADR-0044）
+
+```
+gstn setup                                    # ブラウザで「この PC を接続」が開く →「接続する」を 1 回押す
+gstn setup --server https://git.example.internal   # config.toml に host が無ければ書く
+gstn setup --device-code                      # ブラウザの無い PC（SSH 越し）: 表示されたコードを別の PC のブラウザで承認
+gstn device list                              # 接続している PC
+gstn device revoke 3 --yes                    # PC の接続を外す（その PC のトークンはすべて止まる）
+gstn auth rotate                              # 期限が近いトークンを今すぐ更新（ふだんは使うたびに自動）
+```
+
+`gstn setup` は `127.0.0.1` の空いたポートで待ち、PKCE（S256）と `state` を付けて `/-/connect` を開きます。戻ってきた
+`state` が違えば 400 で断って待ち続けます（RFC 8252 §8.9。5 分で FG-CLI-0010）。ブラウザを開けないときはコードの方式に切り替えます。
+受け取る 2 つのトークン（gstn / git 用と Claude Code 用、90 日）は OS の資格情報の保管庫に `<host>` と `<host>#agent`
+の名前で保存し、ファイルには書きません。`devices.toml`（設定と同じフォルダー）には期限と id だけを書きます（秘密は無し）。
+最後に git の資格情報ヘルパーを登録します（`auth git-credential --install` と同じ）。
+
+残りが 13 日を切ったトークンは、使うときに自動で新しいものに置き換えます（サーバーは 14 日から受け付けます。1 日は
+PC の時計のずれの分）。通信の失敗は次に使うときにやり直します。同時に動く gstn（git・IDE・Claude Code）のうち更新するのは 1 つだけです（設定フォルダーの `.renew.lock`）。`already_replaced`（新しいトークンを受け取り損ねた）や
+PC の取り消しのときは、やり直しをやめて警告（FG-CLI-0011）で `gstn setup` のやり直しを案内します。コマンド自体は今のトークンで続けます。
+`GSTN_TOKEN` のトークンや `auth login` で入れたトークンは更新しません。
 
 ### ログイン
 
@@ -244,6 +267,6 @@ gstn doc migration clear --project <id> --yes                    # 今すぐ終�
 
 ## Error codes
 
-`FG-CLI-0001`…`0009` (usage, not logged in, server unreachable, response invalid, config invalid,
-credential store failed, output failed, wait timed out, input failed). `gstn doc`: `FG-DOC-0001`…`0004`
+`FG-CLI-0001`…`0011` (usage, not logged in, server unreachable, response invalid, config invalid,
+credential store failed, output failed, wait timed out, input failed, setup failed, PC token renewal failed). `gstn doc`: `FG-DOC-0001`…`0004`
 (lint problem, bounded, type definition invalid, format would change). Server errors keep their own code and request id.

@@ -48,5 +48,5 @@
 | P2 | ルート・authz の表・エラー（FG-AUTH-0033〜0036）・監査・メトリクス |
 | P3 | 画面 `/-/connect` と「接続している PC」、i18n（ja / en / id） |
 | P4 | `gstn setup` と自動更新（FG-CLI-0010・0011）、インストーラーから呼ぶ |
-| P5 | MCP の user スコープ登録、`git remote` からのプロジェクトの推定（FG-CLI-0012〜0015）、ツールの project を省略可能に |
+| P5 | MCP の user スコープ登録、`git remote` からのプロジェクトの推定（FG-CLI-0012〜0015）、ツールの project を省略可能に。`gstn mcp` が Claude Code 用トークン（`<host>#agent`）を使い、使うときに自動更新する（P4 は保存と `gstn auth rotate` だけ。更新の仕組み `setup::renew_if_due(Slot::Agent)` は P4 にある） |
 | P6 | `gstn project kanflow`、エージェントモデル側の `kanflow.js` と connection-setup の切り替え（先にコミット）、runbook `pc-connection`、doctor |

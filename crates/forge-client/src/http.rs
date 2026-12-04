@@ -166,7 +166,9 @@ fn answer(res: reqwest::blocking::Response) -> Result<ApiResponse> {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .or(header_id);
-            Err(ClientError::from_server(status, code, msg, rid.as_deref()))
+            let reason = v.get("reason").and_then(Value::as_str);
+            Err(ClientError::from_server(status, code, msg, rid.as_deref())
+                .with_server_reason(reason))
         }
         _ => Err(invalid(status, "error_body_unrecognized")),
     }

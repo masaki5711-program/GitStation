@@ -32,6 +32,27 @@ pub enum Coverage {
 }
 
 pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
+    // Plan 24 (ADR-0044): connecting a PC.
+    ("POST", "/api/v1/device-connections", Coverage::Command("setup")),
+    ("POST", "/api/v1/device-connections/token", Coverage::Command("setup")),
+    (
+        "GET",
+        "/api/v1/user/device-connections/pending",
+        Coverage::BrowserOnly("sessions only: a person approves a PC in the browser (FG-AUTH-0002 session_required); gstn setup shows the page"),
+    ),
+    (
+        "POST",
+        "/api/v1/user/device-connections/decide",
+        Coverage::BrowserOnly("sessions only: a person approves a PC in the browser (FG-AUTH-0002 session_required); gstn setup shows the page"),
+    ),
+    (
+        "POST",
+        "/api/v1/user/device-connections/loopback",
+        Coverage::BrowserOnly("sessions only: the consent page's 接続する (FG-AUTH-0002 session_required); gstn setup opens the page"),
+    ),
+    ("POST", "/api/v1/user/device-token/rotate", Coverage::Command("auth rotate")),
+    ("GET", "/api/v1/user/devices", Coverage::Command("device list")),
+    ("DELETE", "/api/v1/user/devices/{id}", Coverage::Command("device revoke")),
     // Plan 16 A5 (ADR-0032 Amendment A5): the agent marketplace.
     ("GET", "/api/v1/agent-parts", Coverage::Command("part list")),
     ("GET", "/api/v1/agent-parts/{slug}", Coverage::Command("part view")),

@@ -21,7 +21,9 @@ GitStation の画面（設定 → アクセストークン →「CLI（gstn）�
 - 置き場所: Windows `%LOCALAPPDATA%\Programs\gstn\gstn.exe`（ユーザーの PATH に追加）、Linux `~/.local/bin/gstn`
   （PATH に無ければ `~/.profile` に 1 行追加）。設定は `%APPDATA%\gstn\config.toml` / `~/.config/gstn/config.toml`
   （`http://` でループバック以外なら `allow_http = true` と警告。別のホストを指す既存の設定は `config.toml.bak-<日時>` に残す）。
-  続けて `gstn auth login --with-token`（標準入力）、`gstn auth git-credential --install`、`gstn auth status`。
+  続けて `gstn auth login --with-token`（標準入力）、`gstn auth git-credential --install`、`gstn auth status`、
+  最後に `gstn setup`（計画 24 P4: PC の接続。失敗してもインストールは成功のまま、`gstn setup` のやり直しを警告で案内する。
+  FG-CLI-0010）。
 - もう一度実行すると更新になる（同じフォルダーで置き換える）。
 - ブラウザーで直接ダウンロードした `gstn.exe` は、署名がないため SmartScreen に止められることがある。
   `Invoke-WebRequest` で取ったファイルには Mark-of-the-Web が付かないので、1 行インストーラーなら止められない。

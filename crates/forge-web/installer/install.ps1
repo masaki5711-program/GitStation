@@ -14,7 +14,10 @@
 #      file pointing elsewhere is kept as a backup);
 #   5. signs in (the token goes to `gstn auth login --with-token` on stdin),
 #      sets up git (`gstn auth git-credential --install`) and shows
-#      `gstn auth status`.
+#      `gstn auth status`;
+#   6. connects this PC (`gstn setup`, plan 24: approve it in the browser;
+#      the PC's own tokens then renew themselves). A failure here leaves gstn
+#      installed and says to run `gstn setup` later.
 # The server wrote its public base URL below; this file holds no secret.
 
 & {
@@ -291,6 +294,12 @@
         Write-GstnStep '状態'
         & $exe auth status
         if ($LASTEXITCODE -ne 0) { Stop-Gstn "gstn auth status が失敗しました（終了コード $LASTEXITCODE）。" }
+
+        Write-GstnStep 'この PC を GitStation に接続しています（gstn setup）'
+        & $exe setup
+        if ($LASTEXITCODE -ne 0) {
+            Write-GstnWarn "この PC の接続（gstn setup）が終わりませんでした（終了コード $LASTEXITCODE）。gstn はインストールできています。あとで gstn setup を実行してください。"
+        }
         Write-Host ''
         Write-Host 'gstn のインストールが終わりました。新しいターミナルで gstn --help を試してください。' -ForegroundColor Green
     }

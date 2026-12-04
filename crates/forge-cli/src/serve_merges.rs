@@ -351,6 +351,8 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::CliOutputFailed
         | ErrorCode::CliWaitTimedOut
         | ErrorCode::CliInputFailed
+        | ErrorCode::CliSetupFailed
+        | ErrorCode::CliTokenRotationFailed
         | ErrorCode::DuplicateOpenMergeRequest
         | ErrorCode::PurgePreconditionFailed
         | ErrorCode::MergeabilityNotChecked

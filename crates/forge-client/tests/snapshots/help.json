@@ -4,6 +4,87 @@
     {
       "args": [
         {
+          "description": "The server's base URL (written to config.toml when none is set).",
+          "kind": "option",
+          "name": "--server",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Show a code to approve in a browser elsewhere (a PC without a browser, an SSH session).",
+          "kind": "flag",
+          "name": "--device-code",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The PC's name on the approval page (default: the computer's name).",
+          "kind": "option",
+          "name": "--name",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "examples": [
+        "gstn setup",
+        "gstn setup --server https://git.example.internal",
+        "gstn setup --device-code"
+      ],
+      "name": "setup",
+      "output": {
+        "properties": {
+          "agent_expires_at": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "integer"
+          },
+          "flow": {
+            "enum": [
+              "loopback",
+              "device_code"
+            ]
+          },
+          "git_config_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "type": "string"
+          },
+          "personal_expires_at": {
+            "type": "string"
+          },
+          "stored_in": {
+            "enum": [
+              "keyring",
+              "file"
+            ]
+          }
+        },
+        "required": [
+          "host",
+          "device_id",
+          "flow",
+          "stored_in",
+          "personal_expires_at",
+          "agent_expires_at",
+          "git_config_key"
+        ],
+        "type": "object"
+      },
+      "routes": [
+        "POST /api/v1/device-connections",
+        "POST /api/v1/device-connections/token"
+      ],
+      "scopes": [],
+      "summary": "Connect this PC once: approve it in the browser (or with a code), store the gstn/git and Claude Code tokens in the OS credential store, set up git. The tokens renew themselves."
+    },
+    {
+      "args": [
+        {
           "description": "Read the token from standard input (never prompts, never an argument).",
           "kind": "flag",
           "name": "--with-token",
@@ -144,6 +225,68 @@
       "summary": "Remove the stored token for the host (does not revoke it on the server)."
     },
     {
+      "args": [],
+      "examples": [
+        "gstn auth rotate --json"
+      ],
+      "name": "auth rotate",
+      "output": {
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "slots": {
+            "items": {
+              "properties": {
+                "expires_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "not_device",
+                    "not_due",
+                    "rotated",
+                    "rotated_elsewhere",
+                    "needs_setup",
+                    "retry_later",
+                    "missing"
+                  ]
+                },
+                "slot": {
+                  "enum": [
+                    "personal",
+                    "agent"
+                  ]
+                }
+              },
+              "required": [
+                "slot",
+                "outcome",
+                "expires_at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "host",
+          "slots"
+        ],
+        "type": "object"
+      },
+      "routes": [
+        "POST /api/v1/user/device-token/rotate"
+      ],
+      "scopes": [
+        "api"
+      ],
+      "summary": "Renew this PC's two tokens now when fewer than 13 days are left (every command already does it on use). FG-CLI-0011 when a token cannot be renewed."
+    },
+    {
       "args": [
         {
           "description": "get | store | erase (git passes it; reads key=value lines on stdin).",
@@ -191,6 +334,86 @@
         "write_repository"
       ],
       "summary": "git credential helper for the configured host only (get/store/erase), or --install it in the global git config."
+    },
+    {
+      "args": [],
+      "examples": [
+        "gstn device list --json"
+      ],
+      "name": "device list",
+      "output": {
+        "properties": {
+          "items": {
+            "items": {
+              "required": [
+                "id",
+                "name",
+                "created_at",
+                "last_seen_at",
+                "revoked_at",
+                "active_tokens"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "routes": [
+        "GET /api/v1/user/devices"
+      ],
+      "scopes": [
+        "read_api"
+      ],
+      "summary": "List the PCs connected to your account (gstn setup), with when each was last seen and how many tokens it holds."
+    },
+    {
+      "args": [
+        {
+          "description": "The PC id (device list).",
+          "kind": "positional",
+          "name": "id",
+          "repeatable": false,
+          "required": true
+        },
+        {
+          "description": "Confirm (gstn never prompts).",
+          "kind": "flag",
+          "name": "--yes",
+          "repeatable": false,
+          "required": true
+        }
+      ],
+      "examples": [
+        "gstn device revoke 3 --yes"
+      ],
+      "name": "device revoke",
+      "output": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "revoked": {
+            "const": true
+          }
+        },
+        "required": [
+          "id",
+          "revoked"
+        ],
+        "type": "object"
+      },
+      "routes": [
+        "DELETE /api/v1/user/devices/{id}"
+      ],
+      "scopes": [
+        "api"
+      ],
+      "summary": "Disconnect one of your PCs: all its tokens stop working at once. Needs --yes."
     },
     {
       "args": [

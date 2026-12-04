@@ -27,11 +27,19 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Log in, check, log out; git credential helper.
+    /// Connect this PC to GitStation once (browser approval, or a code).
+    Setup(SetupArgs),
+    /// Log in, check, log out, renew; git credential helper.
     #[command(disable_help_subcommand = true)]
     Auth {
         #[command(subcommand)]
         command: AuthCommand,
+    },
+    /// The PCs connected to your account: list, revoke.
+    #[command(disable_help_subcommand = true)]
+    Device {
+        #[command(subcommand)]
+        command: DeviceCommand,
     },
     /// Projects: list, view, create, edit, visibility, move, delete, restore.
     #[command(disable_help_subcommand = true)]
@@ -353,6 +361,8 @@ pub enum AuthCommand {
     Status,
     /// Remove the stored token.
     Logout,
+    /// Renew this PC's tokens now when they are due (gstn also does it on use).
+    Rotate,
     /// git credential helper for the configured host; --install registers it.
     #[command(name = "git-credential")]
     GitCredential {
@@ -361,6 +371,34 @@ pub enum AuthCommand {
         /// Register as `credential.<host>.helper` in the global git config.
         #[arg(long, conflicts_with = "operation")]
         install: bool,
+    },
+}
+
+/// `gstn setup` (plan 24 P4, ADR-0044).
+#[derive(Args, Debug)]
+pub struct SetupArgs {
+    /// The server's base URL (written to config.toml when none is set).
+    #[arg(long, value_name = "URL")]
+    pub server: Option<String>,
+    /// Use the code shown here and a browser elsewhere (no local browser).
+    #[arg(long)]
+    pub device_code: bool,
+    /// The PC's name on the approval page (default: the computer's name).
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DeviceCommand {
+    /// The PCs connected to your account.
+    List,
+    /// Disconnect a PC: all its tokens stop working. Needs --yes.
+    Revoke {
+        #[arg(value_parser = parse_id)]
+        id: i64,
+        /// Confirm (gstn never prompts).
+        #[arg(long)]
+        yes: bool,
     },
 }
 

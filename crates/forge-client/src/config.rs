@@ -188,6 +188,51 @@ pub fn host_key(url: &Url) -> String {
     url.as_str().trim_end_matches('/').to_string()
 }
 
+/// `gstn setup --server`: write `host` to `config.toml` when the file has
+/// none, so later commands find the server. A file that names another host
+/// is left as it is: the warning to show, if any.
+pub fn ensure_host(dir: &Path, host: &str) -> Result<Option<String>> {
+    let path = dir.join("config.toml");
+    let file = read_file(&path)?;
+    match file.host.as_deref().map(|h| h.trim().trim_end_matches('/')) {
+        Some(h) if h == host => return Ok(None),
+        Some(other) => {
+            return Ok(Some(format!(
+                "{} names another server ({other}); gstn commands go there unless you pass --host {host}",
+                path.display()
+            )))
+        }
+        None => {}
+    }
+    let old = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return Err(write_failed(&path)),
+    };
+    // `host` (DNS characters or a bracketed IPv6 literal, parse_host) goes
+    // first, before any table.
+    let text = format!("host = \"{host}\"\n{old}");
+    std::fs::create_dir_all(dir).map_err(|_| write_failed(&path))?;
+    let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|_| write_failed(&path))?;
+    std::fs::rename(&tmp, &path).map_err(|_| {
+        // Best effort: a temp file holds no secret.
+        drop(std::fs::remove_file(&tmp));
+        write_failed(&path)
+    })?;
+    Ok(None)
+}
+
+fn write_failed(path: &Path) -> ClientError {
+    ClientError::local(
+        ErrorCode::CliConfigInvalid,
+        format!(
+            "config_key=config_file reason=unwritable path={}",
+            path.display()
+        ),
+    )
+}
+
 fn secs(key: &str, env: Option<&str>, file: Option<u64>, default: u64) -> Result<Duration> {
     let bad = || {
         ClientError::local(

@@ -1,7 +1,7 @@
 //! `run`: parse, dispatch, render, map to an exit code. All I/O is injected so
 //! tests drive the whole program in-process and assert on stdout and stderr.
 
-use crate::cli::{AuthCommand, Cli, Command, GitOperation};
+use crate::cli::{AuthCommand, Cli, Command, DeviceCommand, GitOperation, SetupArgs};
 use crate::config::{Config, Overrides};
 use crate::credential;
 use crate::error::{ClientError, Exit, Result};
@@ -9,6 +9,7 @@ use crate::gitcfg;
 use crate::hosting;
 use crate::http::{ApiClient, Method};
 use crate::registry;
+use crate::setup::{self, Slot};
 use crate::store::{Token, TokenStore};
 use clap::Parser;
 use forge_errors::ErrorCode;
@@ -82,7 +83,7 @@ fn write_out(io: &mut Io<'_>, text: &str) -> Result<()> {
         })
 }
 
-fn warn(io: &mut Io<'_>, warnings: &[String]) -> Result<()> {
+pub(crate) fn warn(io: &mut Io<'_>, warnings: &[String]) -> Result<()> {
     for w in warnings {
         writeln!(io.stderr, "warning: {w}").map_err(|e| {
             ClientError::local(
@@ -192,7 +193,9 @@ fn dispatch(cli: &Cli, env: EnvFn<'_>, exe: &str, io: &mut Io<'_>) -> Result<()>
                 &format!("{}\n", serde_json::to_string(&v).unwrap_or_default()),
             )
         }
+        Command::Setup(a) => setup_cmd(cli, a, env, exe, io),
         Command::Auth { command } => auth(cli, command, env, exe, io),
+        Command::Device { command } => device(cli, command, env, io),
         Command::Project { command } => hosting::project(cli, command, env, io),
         Command::Group { command } => hosting::group(cli, command, env, io),
         Command::Member { command } => hosting::member(cli, command, env, io),
@@ -284,12 +287,205 @@ pub(crate) fn require_token(
     match store.load(&cfg.host_key(), env("GSTN_TOKEN").as_deref())? {
         Some(l) => {
             warn(io, &l.warnings)?;
-            Ok((l.token, l.source))
+            let token = renew_on_use(cfg, &store, &l, io)?;
+            Ok((token, l.source))
         }
         None => Err(ClientError::local(
             ErrorCode::CliNotLoggedIn,
             format!("host={}", cfg.host_key()),
         )),
+    }
+}
+
+/// Plan 24 P4: a stored PC token that is due is renewed before it is used;
+/// a renewal that fails is a warning (FG-CLI-0011) and the command goes on
+/// with the current token. A token from `GSTN_TOKEN` is never renewed.
+fn renew_on_use(
+    cfg: &Config,
+    store: &TokenStore,
+    l: &crate::store::Loaded,
+    io: &mut Io<'_>,
+) -> Result<Token> {
+    if l.source == crate::store::Source::Env {
+        return Ok(l.token.clone());
+    }
+    let r = setup::renew_if_due(
+        cfg,
+        store,
+        Slot::Personal,
+        l.token.clone(),
+        setup::now_unix(),
+    );
+    if let Some(p) = &r.problem {
+        warn(io, &[setup::warning_text(p)])?;
+    }
+    Ok(r.token)
+}
+
+/// `gstn setup` (plan 24 P4, ADR-0044).
+fn setup_cmd(cli: &Cli, a: &SetupArgs, env: EnvFn<'_>, exe: &str, io: &mut Io<'_>) -> Result<()> {
+    let cfg = Config::load(
+        env,
+        &Overrides {
+            host: a.server.clone().or_else(|| cli.host.clone()),
+            config_dir: None,
+        },
+    )?;
+    let opts = setup::Options {
+        device_code: a.device_code,
+        client_name: setup::client_name(env, a.name.as_deref())?,
+        callback_timeout: setup::CALLBACK_TIMEOUT,
+        poll_unit: std::time::Duration::from_secs(1),
+    };
+    let mut open = |u: &url::Url| setup::open_browser(u, env);
+    let (conn, flow) = {
+        let stderr = &mut *io.stderr;
+        let mut say = |m: &str| {
+            writeln!(stderr, "{m}").map_err(|e| {
+                ClientError::local(
+                    ErrorCode::CliOutputFailed,
+                    format!("stream=stderr kind={:?}", e.kind()),
+                )
+            })
+        };
+        setup::connect(&cfg, &opts, &mut open, &mut say)?
+    };
+    let store = token_store(&cfg, env)?;
+    let (stored_in, mut warnings) = setup::save_connection(&cfg, &store, &conn)?;
+    let host = cfg.host_key();
+    if a.server.is_some() {
+        if let Some(w) = crate::config::ensure_host(&cfg.dir, &host)? {
+            warnings.push(w);
+        }
+    }
+    // gstn already is git's credential helper (`auth git-credential`):
+    // register it for this host, as `auth git-credential --install` does.
+    let git_key = match gitcfg::install(&cfg, exe, env("GIT_CONFIG_GLOBAL").as_deref()) {
+        Ok(done) => Some(done.key),
+        Err(e) => {
+            warnings.push(format!(
+                "git was not set up to use gstn ({}): run gstn auth git-credential --install",
+                e.detail().unwrap_or_default()
+            ));
+            None
+        }
+    };
+    for var in ["GSTN_TOKEN", "GSTN_AGENT_TOKEN"] {
+        if env(var).is_some_and(|v| !v.trim().is_empty()) {
+            warnings.push(format!(
+                "{var} is set in the environment: remove it (the stored PC tokens renew themselves; an environment token does not)"
+            ));
+        }
+    }
+    warn(io, &warnings)?;
+    let out = json!({
+        "host": host,
+        "device_id": conn.device_id,
+        "flow": flow,
+        "stored_in": stored_in,
+        "personal_expires_at": conn.personal.expires_at,
+        "agent_expires_at": conn.agent.expires_at,
+        "git_config_key": git_key,
+    });
+    emit(
+        io,
+        cli,
+        out,
+        &format!(
+            "This PC is connected to {host} (device {}). The gstn/git token and the Claude Code token are stored in {stored_in}; gstn renews them before they expire.",
+            conn.device_id
+        ),
+    )
+}
+
+/// `gstn auth rotate`: renew both PC tokens now when they are due.
+fn rotate_cmd(cli: &Cli, env: EnvFn<'_>, io: &mut Io<'_>) -> Result<()> {
+    let cfg = config_for(cli, env)?;
+    let host = cfg.host_key();
+    let not_set_up = |why: &str| {
+        ClientError::local(
+            ErrorCode::CliTokenRotationFailed,
+            format!("reason={why} (run gstn setup)"),
+        )
+    };
+    let meta =
+        setup::read_meta(&cfg.dir).map_err(|e| not_set_up(&format!("meta_unreadable ({e})")))?;
+    if !meta.hosts.contains_key(&host) {
+        return Err(not_set_up("not_set_up"));
+    }
+    let store = token_store(&cfg, env)?;
+    let mut rows = Vec::new();
+    let mut first: Option<ClientError> = None;
+    for slot in Slot::ALL {
+        let Some(l) = store.load(&slot.key(&host), None)? else {
+            rows.push(json!({"slot": slot.name(), "outcome": "missing", "expires_at": null}));
+            first.get_or_insert_with(|| not_set_up(&format!("token_missing slot={}", slot.name())));
+            continue;
+        };
+        warn(io, &l.warnings)?;
+        let r = setup::renew_if_due(&cfg, &store, slot, l.token, setup::now_unix());
+        rows.push(
+            json!({"slot": slot.name(), "outcome": r.outcome.as_str(), "expires_at": r.expires_at}),
+        );
+        if let Some(p) = r.problem {
+            if first.is_some() {
+                warn(io, &[setup::warning_text(&p)])?;
+            } else {
+                first = Some(p);
+            }
+        }
+    }
+    let human = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{}: {} (expires {})",
+                r["slot"].as_str().unwrap_or_default(),
+                r["outcome"].as_str().unwrap_or_default(),
+                r["expires_at"].as_str().unwrap_or("-")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    emit(io, cli, json!({"host": host, "slots": rows}), &human)?;
+    first.map_or(Ok(()), Err)
+}
+
+const DEVICE_KEYS: [&str; 6] = [
+    "id",
+    "name",
+    "created_at",
+    "last_seen_at",
+    "revoked_at",
+    "active_tokens",
+];
+
+/// `gstn device list|revoke`.
+fn device(cli: &Cli, cmd: &DeviceCommand, env: EnvFn<'_>, io: &mut Io<'_>) -> Result<()> {
+    match cmd {
+        DeviceCommand::List => {
+            let c = hosting::client(cli, env, io)?;
+            let body = hosting::call(&c, Method::Get, "/api/v1/user/devices", &[], None)?;
+            let human = hosting::list_human(&body, "items", "-", "", &DEVICE_KEYS);
+            emit(io, cli, body, &human)
+        }
+        DeviceCommand::Revoke { id, yes } => {
+            hosting::confirm(*yes, "disconnecting a PC")?;
+            let c = hosting::client(cli, env, io)?;
+            hosting::call(
+                &c,
+                Method::Delete,
+                &format!("/api/v1/user/devices/{id}"),
+                &[],
+                None,
+            )?;
+            emit(
+                io,
+                cli,
+                json!({"id": id, "revoked": true}),
+                &format!("Disconnected PC {id}: its tokens no longer work"),
+            )
+        }
     }
 }
 
@@ -342,6 +538,7 @@ fn auth(cli: &Cli, cmd: &AuthCommand, env: EnvFn<'_>, exe: &str, io: &mut Io<'_>
                 ),
             )
         }
+        AuthCommand::Rotate => rotate_cmd(cli, env, io),
         AuthCommand::Status => {
             let cfg = config_for(cli, env)?;
             let (token, source) = require_token(&cfg, env, io)?;
@@ -439,10 +636,14 @@ fn git_credential(cli: &Cli, op: GitOperation, env: EnvFn<'_>, io: &mut Io<'_>) 
     match op {
         GitOperation::Get => {
             let loaded = store.load(&cfg.host_key(), env("GSTN_TOKEN").as_deref())?;
-            if let Some(l) = &loaded {
-                warn(io, &l.warnings)?;
-            }
-            let answer = credential::answer_get(&cfg, &req, loaded.as_ref().map(|l| &l.token));
+            let token = match &loaded {
+                Some(l) => {
+                    warn(io, &l.warnings)?;
+                    Some(renew_on_use(&cfg, &store, l, io)?)
+                }
+                None => None,
+            };
+            let answer = credential::answer_get(&cfg, &req, token.as_ref());
             write_out(io, &answer)
         }
         // Tokens are issued in the web UI and stored by `auth login`; what git

@@ -707,6 +707,22 @@ gstn = "ssh-key delete"
 reason = "SSH keys are a person's credentials (added in a web session only)."
 
 [[excluded]]
+gstn = "setup"
+reason = "Connects a PC with a person's browser approval (plan 24); token handling stays out of the agent's tools."
+
+[[excluded]]
+gstn = "auth rotate"
+reason = "Renews this PC's own tokens (plan 24); token handling stays out of the agent's tools."
+
+[[excluded]]
+gstn = "device list"
+reason = "A person's connected PCs, i.e. their credentials (plan 24)."
+
+[[excluded]]
+gstn = "device revoke"
+reason = "Disconnects a person's PC and its tokens (plan 24): a person decides."
+
+[[excluded]]
 gstn = "project create"
 reason = "Creates a repository in a namespace: administration, a person decides."
 

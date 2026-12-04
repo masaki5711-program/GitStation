@@ -14,7 +14,10 @@
 #   4. writes ~/.config/gstn/config.toml with this server's URL (an existing
 #      file pointing elsewhere is kept as a backup);
 #   5. signs in (`gstn auth login --with-token` on stdin), sets up git
-#      (`gstn auth git-credential --install`) and shows `gstn auth status`.
+#      (`gstn auth git-credential --install`) and shows `gstn auth status`;
+#   6. connects this PC (`gstn setup`, plan 24; without a display it shows a
+#      code to approve in a browser elsewhere). A failure here leaves gstn
+#      installed and says to run `gstn setup` later.
 # The server wrote its public base URL below; this file holds no secret.
 
 set -eu
@@ -235,6 +238,10 @@ main() {
 
     say '状態'
     "$exe" auth status || fail 'gstn auth status が失敗しました。'
+
+    say 'この PC を GitStation に接続しています（gstn setup）'
+    "$exe" setup ||
+        warn 'この PC の接続（gstn setup）が終わりませんでした。gstn はインストールできています。あとで gstn setup を実行してください。'
     echo
     echo 'gstn のインストールが終わりました。gstn --help を試してください。'
 }

@@ -865,10 +865,14 @@ fn help_json_lists_every_command_with_args_examples_and_scopes() {
     assert_eq!(
         names,
         [
+            "setup",
             "auth login",
             "auth status",
             "auth logout",
+            "auth rotate",
             "auth git-credential",
+            "device list",
+            "device revoke",
             "project list",
             "project view",
             "project create",
