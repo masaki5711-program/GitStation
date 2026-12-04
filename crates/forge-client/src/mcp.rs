@@ -71,19 +71,24 @@
 //! refuses it what is kept for people (approve, merge, resolve, …); a
 //! person's ordinary token is a person's. The header narrows the context
 //! answers anyway, but only an `is_agent` token keeps the other routes'
-//! answers (and the audit) an agent's.
+//! answers (and the audit) an agent's. So (plan 24 P5 review) this server
+//! takes the token `gstn setup` stored for Claude Code, else
+//! `GSTN_AGENT_TOKEN` (checked with `GET /api/v1/user` before the first
+//! tool call), and a person's token only with `GSTN_MCP_ALLOW_PERSONAL=1`;
+//! otherwise FG-CLI-0016.
 
 use std::io::{BufRead, BufReader, Write};
 
 use forge_errors::ErrorCode;
 use serde_json::{json, Map, Value};
 
-use crate::agent_tools::{manifest, Invalid, Manifest};
-use crate::app::{EnvFn, Io};
+use crate::agent_tools::{manifest, Invalid, Manifest, PROJECT_PARAM};
+use crate::app::{agent_token, config_for, require_agent, token_store, AgentToken, EnvFn, Io};
 use crate::cli::Cli;
 use crate::error::{sanitize, ClientError, Result};
-use crate::hosting::client;
 use crate::http::ApiClient;
+use crate::infer::Inferred;
+use crate::setup::{self, Slot};
 
 /// The protocol revisions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -107,8 +112,72 @@ fn error_text(e: &ClientError) -> String {
 }
 
 fn tools_list(tools: &Manifest) -> Value {
-    let list: Vec<Value> = tools.tools.iter().map(|t| t.list_entry()).collect();
+    let list: Vec<Value> = tools
+        .tools
+        .iter()
+        .map(|t| {
+            let mut entry = t.list_entry();
+            if t.defaults_project() {
+                // Plan 24 P5: optional here, filled from the git remote.
+                let schema = &mut entry["inputSchema"];
+                if let Some(req) = schema["required"].as_array_mut() {
+                    req.retain(|r| r != PROJECT_PARAM);
+                }
+                let d = &mut schema["properties"][PROJECT_PARAM]["description"];
+                let text = format!(
+                    "{} Optional: by default the project of the git remote origin of the folder this server runs in.",
+                    d.as_str().unwrap_or_default()
+                );
+                *d = json!(text);
+            }
+            entry
+        })
+        .collect();
     json!({ "tools": list })
+}
+
+/// Where a tool's missing `project_id` comes from (plan 24 P5).
+pub(crate) type ProjectSource<'a> = &'a mut dyn FnMut(&ApiClient) -> Result<Inferred>;
+
+/// What every tool call checks first (review P5: an environment token is
+/// an agent's).
+pub(crate) type Gate<'a> = &'a mut dyn FnMut(&ApiClient) -> Result<()>;
+
+/// A result that used the git remote says which project it was.
+fn mark_inferred(mut result: Value, found: Option<&Inferred>) -> Value {
+    let Some(found) = found else {
+        return result;
+    };
+    let mark = json!({"path": found.path, "id": found.id});
+    if let Some(s) = result["structuredContent"].as_object_mut() {
+        s.insert("inferred_project".to_owned(), mark);
+        let text = serde_json::to_string(&result["structuredContent"]).unwrap_or_default();
+        if result["isError"] == json!(false) {
+            result["content"] = json!([{"type": "text", "text": text}]);
+        } else {
+            let prior = result["content"][0]["text"].as_str().unwrap_or_default();
+            let line = format!(
+                "{prior} (project {} id {} from git remote origin)",
+                found.path, found.id
+            );
+            result["content"] = json!([{"type": "text", "text": line}]);
+        }
+    }
+    result
+}
+
+/// A failure as a tool result: the code, the message and the request id
+/// only — never `detail` (client-side text such as a path).
+fn tool_error(e: &ClientError) -> Value {
+    json!({
+        "content": [{"type": "text", "text": error_text(e)}],
+        "structuredContent": {
+            "error_code": e.code_id(),
+            "user_message": e.user_message(),
+            "request_id": e.request_id(),
+        },
+        "isError": true,
+    })
 }
 
 /// One answered `tools/call`: the result, or an invalid call.
@@ -116,6 +185,8 @@ fn call_tool(
     api: &ApiClient,
     tools: &Manifest,
     params: &Value,
+    project: ProjectSource<'_>,
+    gate: Gate<'_>,
     stderr: &mut dyn Write,
 ) -> std::result::Result<Value, Invalid> {
     let name = params
@@ -133,49 +204,62 @@ fn call_tool(
         Some(Value::Object(m)) => m,
         Some(_) => return Err(Invalid("`arguments` is an object".to_owned())),
     };
-    let req = tool.request(given)?;
-    Ok(
-        match api.request(req.method, &req.path, &req.query, req.body.as_ref()) {
-            Ok(res) => {
-                if !tool.read_only {
-                    // A change on the server: one line for the operator.
-                    let _logged = writeln!(
-                        stderr,
-                        "gstn mcp: {name} done (request id {})",
-                        res.request_id.as_deref().unwrap_or("-")
-                    );
+    if let Err(e) = gate(api) {
+        let _logged = writeln!(stderr, "gstn mcp: {name} failed: {}", error_text(&e));
+        return Ok(tool_error(&e));
+    }
+    let filled;
+    let mut found = None;
+    let given =
+        if tool.defaults_project() && !given.get(PROJECT_PARAM).is_some_and(|v| !v.is_null()) {
+            match project(api) {
+                Ok(f) => {
+                    let mut g = given.clone(); // clone: the call's own arguments
+                    g.insert(PROJECT_PARAM.to_owned(), json!(f.id));
+                    filled = g;
+                    found = Some(f);
+                    &filled
                 }
-                let text = serde_json::to_string(&res.body).unwrap_or_default();
-                // structuredContent is an object (MCP); every route answers
-                // one, anything else is wrapped.
-                let structured = if res.body.is_object() {
-                    res.body
-                } else {
-                    json!({ "result": res.body })
-                };
-                json!({
-                    "content": [{"type": "text", "text": text}],
-                    "structuredContent": structured,
-                    "isError": false,
-                })
+                Err(e) => {
+                    let _logged = writeln!(stderr, "gstn mcp: {name} failed: {}", error_text(&e));
+                    return Ok(tool_error(&e));
+                }
             }
-            Err(e) => {
-                // One line for the operator; the agent gets the same facts.
-                let _logged = writeln!(stderr, "gstn mcp: {name} failed: {}", error_text(&e));
-                json!({
-                    "content": [{"type": "text", "text": error_text(&e)}],
-                    // The agent gets the code, the message and the request id
-                    // only — never `detail` (client-side text such as a path).
-                    "structuredContent": {
-                        "error_code": e.code_id(),
-                        "user_message": e.user_message(),
-                        "request_id": e.request_id(),
-                    },
-                    "isError": true,
-                })
+        } else {
+            given
+        };
+    let req = tool.request(given)?;
+    let result = match api.request(req.method, &req.path, &req.query, req.body.as_ref()) {
+        Ok(res) => {
+            if !tool.read_only {
+                // A change on the server: one line for the operator.
+                let _logged = writeln!(
+                    stderr,
+                    "gstn mcp: {name} done (request id {})",
+                    res.request_id.as_deref().unwrap_or("-")
+                );
             }
-        },
-    )
+            let text = serde_json::to_string(&res.body).unwrap_or_default();
+            // structuredContent is an object (MCP); every route answers
+            // one, anything else is wrapped.
+            let structured = if res.body.is_object() {
+                res.body
+            } else {
+                json!({ "result": res.body })
+            };
+            json!({
+                "content": [{"type": "text", "text": text}],
+                "structuredContent": structured,
+                "isError": false,
+            })
+        }
+        Err(e) => {
+            // One line for the operator; the agent gets the same facts.
+            let _logged = writeln!(stderr, "gstn mcp: {name} failed: {}", error_text(&e));
+            tool_error(&e)
+        }
+    };
+    Ok(mark_inferred(result, found.as_ref()))
 }
 
 fn response(id: Value, result: Value) -> Value {
@@ -187,7 +271,14 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// The answer to one message (`None` for a notification).
-fn answer(api: &ApiClient, tools: &Manifest, line: &str, stderr: &mut dyn Write) -> Option<Value> {
+fn answer(
+    api: &ApiClient,
+    tools: &Manifest,
+    line: &str,
+    project: ProjectSource<'_>,
+    gate: Gate<'_>,
+    stderr: &mut dyn Write,
+) -> Option<Value> {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
         return Some(error(Value::Null, PARSE_ERROR, "not JSON"));
     };
@@ -239,13 +330,13 @@ fn answer(api: &ApiClient, tools: &Manifest, line: &str, stderr: &mut dyn Write)
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "gstn", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "GitStation with your token: read work items, requirements, the trace matrix, documents, merge requests (diff, status and blockers, discussions, conflicts), check runs and pipelines; open, update, comment on, close and reopen merge requests; run, cancel and retry pipelines. Approving, merging, resolving discussions and deploying are kept for people: ask one. Every context item carries its source (project, commit, path, line): cite it. What is marked confidential is never returned (`withheld` counts it; asking for it is FG-AUTH-0021). A failure carries error_code and request_id.",
+                    "instructions": "GitStation with your token: read work items, requirements, the trace matrix, documents, merge requests (diff, status and blockers, discussions, conflicts), check runs and pipelines; open, update, comment on, close and reopen merge requests; run, cancel and retry pipelines. Approving, merging, resolving discussions and deploying are kept for people: ask one. Every context item carries its source (project, commit, path, line): cite it. What is marked confidential is never returned (`withheld` counts it; asking for it is FG-AUTH-0021). A failure carries error_code and request_id. project_id may be left out: it is then the project of the git remote origin of the folder this server runs in (never guessed: FG-CLI-0012..0014 when it cannot be decided).",
                 }),
             )
         }
         "ping" => response(id, json!({})),
         "tools/list" => response(id, tools_list(tools)),
-        "tools/call" => match call_tool(api, tools, &params, stderr) {
+        "tools/call" => match call_tool(api, tools, &params, project, gate, stderr) {
             Ok(result) => response(id, result),
             Err(Invalid(why)) => error(id, INVALID_PARAMS, &why),
         },
@@ -340,7 +431,47 @@ pub fn serve(cli: &Cli, env: EnvFn<'_>, io: &mut Io<'_>) -> Result<()> {
             format!("config_key=agent_tools reason=invalid ({why})"),
         )
     })?;
-    let api = client(cli, env, io)?.with_header(AUDIENCE.0, AUDIENCE.1);
+    let cfg = config_for(cli, env)?;
+    // Plan 24 P5: Claude Code's own token (`gstn setup`), renewed on use.
+    let (mut token, source) = agent_token(&cfg, env, io)?;
+    let store = if source == AgentToken::Stored {
+        Some(token_store(&cfg, env)?)
+    } else {
+        None
+    };
+    let mut api = ApiClient::new(&cfg, Some(token.clone()))?.with_header(AUDIENCE.0, AUDIENCE.1);
+    let mut warned = false;
+    // Plan 24 P5: decided once from the folder Claude Code started this
+    // server in; a failure is answered per call and asked again next time.
+    let mut decided: Option<Inferred> = None;
+    let mut project = |api: &ApiClient| -> Result<Inferred> {
+        if let Some(found) = &decided {
+            return Ok(found.clone()); // clone: one per call
+        }
+        let found = crate::infer::infer(&cfg, api, env)?;
+        decided = Some(found.clone()); // clone: kept for later calls
+        Ok(found)
+    };
+    // Review P5: an environment token is asked about once; a refusal is
+    // kept (every call refused), a failure to ask is asked again.
+    let mut checked: Option<std::result::Result<(), ClientError>> =
+        (source != AgentToken::Environment).then_some(Ok(()));
+    let mut gate = |api: &ApiClient| -> Result<()> {
+        if let Some(r) = &checked {
+            return r.clone();
+        }
+        match require_agent(api) {
+            Ok(()) => {
+                checked = Some(Ok(()));
+                Ok(())
+            }
+            Err(e) if e.code_id() == ErrorCode::CliAgentTokenRequired.id() => {
+                checked = Some(Err(e.clone()));
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    };
     let mut reader = BufReader::new(&mut *io.stdin);
     let mut raw = Vec::new();
     while let Some(read) = next_message(&mut reader, &mut raw)? {
@@ -352,7 +483,28 @@ pub fn serve(cli: &Cli, env: EnvFn<'_>, io: &mut Io<'_>) -> Result<()> {
                 if line.is_empty() {
                     continue;
                 }
-                answer(&api, tools, line, io.stderr)
+                // A server that runs for days renews its token when due,
+                // like any other use (P4's lock keeps it to one renewal).
+                if let Some(store) = &store {
+                    let r = setup::renew_if_due(
+                        &cfg,
+                        store,
+                        Slot::Agent,
+                        token.clone(),
+                        setup::now_unix(),
+                    );
+                    if let (Some(p), false) = (&r.problem, warned) {
+                        // Once per session: the agent's calls go on.
+                        let _logged = writeln!(io.stderr, "warning: {}", setup::warning_text(p));
+                        warned = true;
+                    }
+                    if r.token != token {
+                        token = r.token;
+                        api = ApiClient::new(&cfg, Some(token.clone()))?
+                            .with_header(AUDIENCE.0, AUDIENCE.1);
+                    }
+                }
+                answer(&api, tools, line, &mut project, &mut gate, io.stderr)
             }
         };
         if let Some(reply) = reply {

@@ -1104,6 +1104,87 @@ fn rotate_now(
     )
 }
 
+// ── Claude Code (plan 24 P5) ───────────────────────────────────────────
+
+/// The MCP server's name in Claude Code.
+pub const MCP_NAME: &str = "gitstation";
+const CLAUDE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Runs `claude` with an argument vector: the exit code, `None` when it
+/// did not finish in time.
+pub type ClaudeRun<'a> = dyn FnMut(&[&str]) -> std::io::Result<Option<i32>> + 'a;
+
+/// What the registration did.
+#[derive(Debug)]
+pub enum McpRegistration {
+    Registered,
+    /// `claude` is not on PATH: not an error, setup shows the command.
+    ClaudeNotFound,
+    /// FG-CLI-0015 (a warning: the tokens are stored either way).
+    Failed(ClientError),
+}
+
+/// The command a person runs by hand (shown, never run through a shell).
+pub fn mcp_add_command(exe: &str) -> String {
+    let exe = if exe.contains(' ') {
+        format!("\"{exe}\"")
+    } else {
+        exe.to_string()
+    };
+    format!("claude mcp add --scope user {MCP_NAME} -- {exe} mcp")
+}
+
+/// Register `gstn mcp` with Claude Code at user scope, once: an existing
+/// entry (another gstn path, an older setup) is removed first, so running
+/// setup again leaves exactly one.
+pub fn register_mcp(exe: &str, run: &mut ClaudeRun<'_>) -> McpRegistration {
+    let failed = |detail: String| {
+        McpRegistration::Failed(ClientError::local(
+            ErrorCode::CliMcpRegistrationFailed,
+            detail,
+        ))
+    };
+    // A missing entry makes `remove` fail: expected, the add decides.
+    match run(&["mcp", "remove", "--scope", "user", MCP_NAME]) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return McpRegistration::ClaudeNotFound
+        }
+        Err(e) => return failed(format!("reason=claude_not_runnable kind={:?}", e.kind())),
+        Ok(_) => {}
+    }
+    match run(&["mcp", "add", "--scope", "user", MCP_NAME, "--", exe, "mcp"]) {
+        Ok(Some(0)) => McpRegistration::Registered,
+        Ok(Some(code)) => failed(format!("reason=add_failed exit={code}")),
+        Ok(None) => failed("reason=claude_timeout".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => McpRegistration::ClaudeNotFound,
+        Err(e) => failed(format!("reason=claude_not_runnable kind={:?}", e.kind())),
+    }
+}
+
+/// The real runner: `bin` with the arguments, no shell, 30 s.
+pub fn claude_runner(bin: &str) -> impl FnMut(&[&str]) -> std::io::Result<Option<i32>> + '_ {
+    move |args: &[&str]| {
+        let mut child = std::process::Command::new(bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let start = Instant::now();
+        loop {
+            if let Some(st) = child.try_wait()? {
+                return Ok(Some(st.code().unwrap_or(-1)));
+            }
+            if start.elapsed() > CLAUDE_TIMEOUT {
+                // Best effort: the outcome is the timeout either way.
+                drop(child.kill().and_then(|()| child.wait()));
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 // ── the browser ────────────────────────────────────────────────────────
 
 /// Open `url` in this PC's browser (an argument vector, never a shell
@@ -1207,6 +1288,68 @@ mod tests {
             let e = client_name(&env, Some(bad)).expect_err("bad name");
             assert_eq!(e.code_id(), "FG-CLI-0010");
         }
+    }
+
+    /// Plan 24 P5: `remove` (a missing entry is fine) then `add`, as an
+    /// argument vector; running it again gives the same calls.
+    #[test]
+    fn mcp_registration_replaces_the_entry_at_user_scope() {
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut run = |a: &[&str]| {
+            calls.push(a.iter().map(|s| (*s).to_string()).collect());
+            Ok(Some(if a[1] == "remove" { 1 } else { 0 }))
+        };
+        assert!(matches!(
+            register_mcp("C:/Tools/gstn.exe", &mut run),
+            McpRegistration::Registered
+        ));
+        assert_eq!(
+            calls,
+            [
+                vec!["mcp", "remove", "--scope", "user", "gitstation"],
+                vec![
+                    "mcp",
+                    "add",
+                    "--scope",
+                    "user",
+                    "gitstation",
+                    "--",
+                    "C:/Tools/gstn.exe",
+                    "mcp"
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_mcp_registration_is_a_warning() {
+        let mut run = |a: &[&str]| Ok(Some(if a[1] == "add" { 3 } else { 0 }));
+        match register_mcp("/usr/local/bin/gstn", &mut run) {
+            McpRegistration::Failed(e) => {
+                assert_eq!(e.code_id(), "FG-CLI-0015");
+                assert!(e
+                    .detail()
+                    .unwrap_or_default()
+                    .contains("reason=add_failed exit=3"));
+            }
+            other @ (McpRegistration::Registered | McpRegistration::ClaudeNotFound) => {
+                panic!("{other:?}")
+            }
+        }
+        let mut slow = |_: &[&str]| Ok(None);
+        assert!(matches!(
+            register_mcp("gstn", &mut slow),
+            McpRegistration::Failed(_)
+        ));
+        let mut absent = |_: &[&str]| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(matches!(
+            register_mcp("gstn", &mut absent),
+            McpRegistration::ClaudeNotFound
+        ));
+        assert_eq!(
+            mcp_add_command("C:/Program Files/gstn/gstn.exe"),
+            "claude mcp add --scope user gitstation -- \"C:/Program Files/gstn/gstn.exe\" mcp"
+        );
     }
 
     #[test]

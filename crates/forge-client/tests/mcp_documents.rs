@@ -20,7 +20,12 @@ const DOC_TOOLS: [&str; 4] = [
 fn mcp(srv: &Mock, messages: &[Value]) -> (Out, Vec<Value>) {
     let sb = Sandbox::new();
     let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
-    let o = sb.run_env(&srv.url, &["mcp"], &input, &[("GSTN_TOKEN", TOKEN)]);
+    let o = sb.run_env(
+        &srv.url,
+        &["mcp"],
+        &input,
+        &[("GSTN_TOKEN", TOKEN), ("GSTN_MCP_ALLOW_PERSONAL", "1")],
+    );
     assert_eq!(o.code, 0, "{}", o.stderr);
     let out = o
         .stdout
@@ -100,6 +105,13 @@ fn document_tools_are_listed_with_their_arguments() {
             .unwrap_or_else(|| panic!("{name} is not listed"));
         assert_eq!(t["annotations"]["readOnlyHint"], true, "{name}");
         assert_eq!(t["inputSchema"]["additionalProperties"], false, "{name}");
+        // Plan 24 P5: a path `project_id` is optional (filled from the
+        // git remote origin).
+        let required: Vec<&str> = required
+            .iter()
+            .copied()
+            .filter(|r| *r != "project_id")
+            .collect();
         assert_eq!(t["inputSchema"]["required"], json!(required), "{name}");
         let props: Vec<&str> = t["inputSchema"]["properties"]
             .as_object()

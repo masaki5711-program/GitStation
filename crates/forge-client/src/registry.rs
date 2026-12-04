@@ -92,7 +92,7 @@ pub const EXIT_CODES: &[(i32, &str)] = &[
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "setup",
-        summary: "Connect this PC once: approve it in the browser (or with a code), store the gstn/git and Claude Code tokens in the OS credential store, set up git. The tokens renew themselves.",
+        summary: "Connect this PC once: approve it in the browser (or with a code), store the gstn/git and Claude Code tokens in the OS credential store, set up git, register `gstn mcp` with Claude Code at user scope. The tokens renew themselves.",
         args: &[
             arg("--server", "option", false, "The server's base URL (written to config.toml when none is set)."),
             arg("--device-code", "flag", false, "Show a code to approve in a browser elsewhere (a PC without a browser, an SSH session)."),
@@ -101,7 +101,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         examples: &["gstn setup", "gstn setup --server https://git.example.internal", "gstn setup --device-code"],
         scopes: &[],
         routes: &["POST /api/v1/device-connections", "POST /api/v1/device-connections/token"],
-        output: r#"{"type":"object","required":["host","device_id","flow","stored_in","personal_expires_at","agent_expires_at","git_config_key"],"properties":{"host":{"type":"string"},"device_id":{"type":"integer"},"flow":{"enum":["loopback","device_code"]},"stored_in":{"enum":["keyring","file"]},"personal_expires_at":{"type":"string"},"agent_expires_at":{"type":"string"},"git_config_key":{"type":["string","null"]}}}"#,
+        output: r#"{"type":"object","required":["host","device_id","flow","stored_in","personal_expires_at","agent_expires_at","git_config_key","mcp"],"properties":{"host":{"type":"string"},"device_id":{"type":"integer"},"flow":{"enum":["loopback","device_code"]},"stored_in":{"enum":["keyring","file"]},"personal_expires_at":{"type":"string"},"agent_expires_at":{"type":"string"},"git_config_key":{"type":["string","null"]},"mcp":{"enum":["registered","claude_not_found","failed"]}}}"#,
     },
     CommandSpec {
         name: "auth login",

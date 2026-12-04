@@ -54,6 +54,8 @@ pub mod error;
 pub mod gitcfg;
 pub mod hosting;
 pub mod http;
+/// Plan 24 P5: the project of the current git repository.
+pub mod infer;
 pub mod integrations;
 pub mod mr_ai_review;
 pub mod mr_approvals;

@@ -14,7 +14,12 @@ use serde_json::{json, Value};
 fn mcp(srv: &Mock, messages: &[Value]) -> (Out, Vec<Value>) {
     let sb = Sandbox::new();
     let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
-    let o = sb.run_env(&srv.url, &["mcp"], &input, &[("GSTN_TOKEN", TOKEN)]);
+    let o = sb.run_env(
+        &srv.url,
+        &["mcp"],
+        &input,
+        &[("GSTN_TOKEN", TOKEN), ("GSTN_MCP_ALLOW_PERSONAL", "1")],
+    );
     assert_eq!(o.code, 0, "{}", o.stderr);
     let out = o
         .stdout
@@ -73,6 +78,13 @@ fn knowledge_tools_are_listed_read_only_with_their_arguments() {
             .unwrap_or_else(|| panic!("{name} is not listed"));
         assert_eq!(t["annotations"]["readOnlyHint"], true, "{name}");
         assert_eq!(t["inputSchema"]["additionalProperties"], false, "{name}");
+        // Plan 24 P5: a path `project_id` is optional (filled from the
+        // git remote origin).
+        let required: Vec<&str> = required
+            .iter()
+            .copied()
+            .filter(|r| *r != "project_id")
+            .collect();
         assert_eq!(t["inputSchema"]["required"], json!(required), "{name}");
         let props: Vec<&str> = t["inputSchema"]["properties"]
             .as_object()
@@ -274,11 +286,10 @@ fn bad_knowledge_arguments_are_invalid_params() {
             ),
             call(7, "search_knowledge", json!({"query":"a\nb"})),
             call(8, "search_knowledge", json!({"query":"ab","page":2})),
-            call(9, "get_project_wiki", json!({})),
             call(10, "get_project_wiki", json!({"project_id":"7"})),
         ],
     );
-    for id in 1..=10 {
+    for id in (1..=8).chain([10]) {
         assert_eq!(
             by_id(&out, id)["error"]["code"],
             -32602,
@@ -287,4 +298,11 @@ fn bad_knowledge_arguments_are_invalid_params() {
         );
     }
     assert!(srv.seen().is_empty(), "no invalid call reached the server");
+    // Plan 24 P5: without project_id the project comes from the git remote;
+    // outside a repository that is FG-CLI-0012, never a guess.
+    let (_, out) = mcp(&srv, &[call(9, "get_project_wiki", json!({}))]);
+    let r = &by_id(&out, 9)["result"];
+    assert_eq!(r["isError"], true, "{r}");
+    assert_eq!(r["structuredContent"]["error_code"], "FG-CLI-0012");
+    assert!(srv.seen().is_empty());
 }

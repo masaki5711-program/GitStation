@@ -2129,6 +2129,71 @@ diagnosis = "The warning or detail line carries `reason`, `slot` (`personal` for
 fix = "Run `gstn setup` again (within 24 hours for `already_replaced`, while the old token still works, though setup does not need it). For `reason=network` nothing is needed: the next command tries again. For `too_early` correct the PC's clock. Exit code 1 for `gstn auth rotate`."
 test = "already_replaced_stops_rotation_and_asks_for_setup"
 
+[[error]]
+code = "FG-CLI-0012"
+name = "CliProjectNotInferred"
+http_status = 400
+severity = "info"
+user_message_ja = "このフォルダーの git リポジトリから GitStation のプロジェクトを決められませんでした。--project でプロジェクトの番号を指定してください。"
+user_message_en = "The GitStation project could not be found from this folder's git repository. Give the project id with --project."
+user_message_id = "Proyek GitStation tidak dapat ditentukan dari repositori git di folder ini. Berikan id proyek dengan --project."
+cause = "A command that needs a project (`--project`, or an MCP tool's `project_id`) got none, so gstn tried to read the project from `git remote get-url origin` (plan 24 P5) in the current directory (or `GSTN_REPO_DIR`), and git gave no URL: `reason=not_a_git_repository` (git exit 128: the folder is not in a repository), `reason=no_origin` (exit 2: the repository has no remote named origin), `reason=git_not_runnable` (git is not installed or not on PATH), `reason=git_timeout` (no answer in 10 s), `reason=git_failed` (another exit status), or `reason=remote_unreadable` (the URL is not UTF-8). gstn never guesses another project."
+diagnosis = "The detail line carries `reason` and `dir`. Run `git remote get-url origin` in that folder yourself."
+fix = "Pass `--project <id>` (gstn project list), or run gstn in the clone of the project (or set GSTN_REPO_DIR to it), or add the remote: `git remote add origin <the clone URL>`. Exit code 2."
+test = "a_folder_without_a_repository_is_not_guessed"
+
+[[error]]
+code = "FG-CLI-0013"
+name = "CliRemoteOtherServer"
+http_status = 400
+severity = "info"
+user_message_ja = "このリポジトリの origin は、設定した GitStation のサーバーを指していません。--project でプロジェクトの番号を指定してください。"
+user_message_en = "This repository's origin does not point at the configured GitStation server. Give the project id with --project."
+user_message_id = "Origin repositori ini tidak mengarah ke server GitStation yang dikonfigurasi. Berikan id proyek dengan --project."
+cause = "The project was to be read from `git remote get-url origin` (plan 24 P5), but the URL is not a clone URL of the configured server: `reason=other_host` (with `remote_host`: another host than gstn's `host`; host and port of an HTTP URL are compared), `reason=ssh_remote` (an `ssh://` or `git@host:path` origin: gstn knows no SSH port of the server, so an SSH remote is never taken for one of its projects — pass `--project`), `reason=unrecognized_url` (not `http(s)://…`, `ssh://…` or `user@host:path`: a local path, for example), or `reason=path_invalid` (no project path after the host). The remote is never sent to the server."
+diagnosis = "The detail line carries `reason` and the remote's host (never the whole URL: it can hold a user name or a token). Compare `git remote get-url origin` with `gstn auth status` (the host)."
+fix = "Pass `--project <id>`, or run gstn with `--host` of the server that holds this repository. Exit code 2."
+test = "an_origin_on_another_server_is_not_guessed"
+
+[[error]]
+code = "FG-CLI-0014"
+name = "CliRemoteNotAProject"
+http_status = 400
+severity = "info"
+user_message_ja = "このリポジトリの origin に当たる GitStation のプロジェクトが見つかりません（無いか、見る権限がありません）。--project でプロジェクトの番号を指定してください。"
+user_message_en = "No GitStation project matches this repository's origin (it does not exist, or you cannot see it). Give the project id with --project."
+user_message_id = "Tidak ada proyek GitStation yang cocok dengan origin repositori ini (tidak ada, atau Anda tidak dapat melihatnya). Berikan id proyek dengan --project."
+cause = "The origin's path (plan 24 P5) was looked up with `GET /api/v1/namespaces/resolve?path=` and the server knows no project there for this caller: `reason=not_found` (404: no such namespace, or one the token may not see — the two are the same answer by design), or `reason=not_a_project` (the path is a group or a user, with `kind`). A moved project is followed (the server answers its new id)."
+diagnosis = "The detail line carries `reason` and `path`. `gstn namespace resolve <path>` shows the same answer; `gstn project list` the projects the token can see."
+fix = "Fix the remote (`git remote set-url origin <clone URL>`) or pass `--project <id>`. Exit code 2."
+test = "an_origin_that_is_no_project_is_not_guessed"
+
+[[error]]
+code = "FG-CLI-0015"
+name = "CliMcpRegistrationFailed"
+http_status = 500
+severity = "info"
+user_message_ja = "Claude Code に GitStation の MCP サーバーを登録できませんでした。表示されたコマンドを手で実行してください。"
+user_message_en = "The GitStation MCP server could not be registered with Claude Code. Run the command shown yourself."
+user_message_id = "Server MCP GitStation tidak dapat didaftarkan ke Claude Code. Jalankan sendiri perintah yang ditampilkan."
+cause = "`gstn setup` (plan 24 P5) registers `gstn mcp` with Claude Code once at user scope: `claude mcp remove --scope user gitstation` (a missing entry is fine) then `claude mcp add --scope user gitstation -- <gstn> mcp` (an argument vector, never a shell string; 30 s each). The add failed: `reason=add_failed` (with the exit status), `reason=claude_timeout`, or `reason=claude_not_runnable` (found but could not be started). When `claude` is not on PATH this is not an error: setup prints the command to run once Claude Code is installed. The PC's tokens are stored either way; this is a warning on stderr and setup still succeeds."
+diagnosis = "The warning carries `reason` and `exit`. Run `claude mcp list` to see what Claude Code has; `claude mcp get gitstation` shows the entry."
+fix = "Run the printed `claude mcp add --scope user gitstation -- <gstn> mcp` yourself, or `gstn setup` again after fixing Claude Code."
+test = "a_failed_mcp_registration_is_a_warning"
+
+[[error]]
+code = "FG-CLI-0016"
+name = "CliAgentTokenRequired"
+http_status = 401
+severity = "info"
+user_message_ja = "gstn mcp には Claude Code 用のトークンが要ります。gstn setup を実行してください。"
+user_message_en = "gstn mcp needs a Claude Code token. Run gstn setup."
+user_message_id = "gstn mcp memerlukan token Claude Code. Jalankan gstn setup."
+cause = "`gstn mcp` (plan 24 P5) acts for an AI agent, and the server applies an agent's stop rules (ADR-0017: no approve, merge, resolve or deploy) only to a token issued with `is_agent`. So it uses, in this order, the Claude Code token `gstn setup` stored (`<host>#agent`), then the environment variable `GSTN_AGENT_TOKEN` (the one connection-setup writes), and never a person's token unless `GSTN_MCP_ALLOW_PERSONAL=1` is set. `reason=no_agent_token`: neither is there (`GSTN_TOKEN` alone does not count); the server does not start. `reason=not_agent`: the server says the `GSTN_AGENT_TOKEN` token is not an agent's (`GET /api/v1/user` answered `is_agent` false); every tool call is refused with this code and nothing else is sent."
+diagnosis = "The detail line carries `reason` and `host` (or `source`). `gstn auth status` shows the host; with the token in question, `GSTN_TOKEN=<it> gstn auth status --json` shows `is_agent`."
+fix = "Run `gstn setup` on this PC (it stores the Claude Code token and registers `gstn mcp`), or put a token issued with `is_agent` in `GSTN_AGENT_TOKEN`. To let `gstn mcp` act as yourself on purpose (the server then treats the agent as you), set `GSTN_MCP_ALLOW_PERSONAL=1`. Exit code 3."
+test = "mcp_without_an_agent_token_is_refused"
+
 # ── M3 R1a: merge requests (area REVIEW, ADR-0024; numbers in registration order, plan 11 §11.4) ──
 [[error]]
 code = "FG-REVIEW-0001"
