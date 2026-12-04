@@ -258,6 +258,7 @@ fn dispatch(cli: &Cli, env: EnvFn<'_>, exe: &str, io: &mut Io<'_>) -> Result<()>
             )
         }
         Command::Setup(a) => setup_cmd(cli, a, env, exe, io),
+        Command::Doctor => crate::doctor::doctor(cli, env, exe, io),
         Command::Auth { command } => auth(cli, command, env, exe, io),
         Command::Device { command } => device(cli, command, env, io),
         Command::Project { command } => hosting::project(cli, command, env, io),

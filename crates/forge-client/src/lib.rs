@@ -50,6 +50,7 @@ pub mod credential;
 pub mod edge;
 // Plan 13 stage 2: `gstn doc fmt` / `gstn doc lint` (local only).
 pub mod doc;
+pub mod doctor;
 pub mod error;
 pub mod gitcfg;
 pub mod hosting;

@@ -866,6 +866,7 @@ fn help_json_lists_every_command_with_args_examples_and_scopes() {
         names,
         [
             "setup",
+            "doctor",
             "auth login",
             "auth status",
             "auth logout",
@@ -881,6 +882,7 @@ fn help_json_lists_every_command_with_args_examples_and_scopes() {
             "project move",
             "project delete",
             "project restore",
+            "project kanflow",
             "group list",
             "group view",
             "group create",

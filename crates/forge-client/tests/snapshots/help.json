@@ -91,6 +91,77 @@
       "summary": "Connect this PC once: approve it in the browser (or with a code), store the gstn/git and Claude Code tokens in the OS credential store, set up git, register `gstn mcp` with Claude Code at user scope. The tokens renew themselves."
     },
     {
+      "args": [],
+      "examples": [
+        "gstn doctor",
+        "gstn doctor --json"
+      ],
+      "name": "doctor",
+      "output": {
+        "properties": {
+          "checks": {
+            "items": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "fix": {
+                  "type": "string"
+                },
+                "name": {
+                  "enum": [
+                    "host",
+                    "personal_token",
+                    "agent_token",
+                    "environment",
+                    "server",
+                    "agent_server",
+                    "mcp",
+                    "origin"
+                  ]
+                },
+                "status": {
+                  "enum": [
+                    "ok",
+                    "warn",
+                    "fail",
+                    "skip"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "status",
+                "detail"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "host": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host",
+          "ok",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "routes": [
+        "GET /api/v1/user",
+        "GET /api/v1/namespaces/resolve"
+      ],
+      "scopes": [
+        "read_api"
+      ],
+      "summary": "Check this PC's connection (plan 24): config, the two stored tokens and their expiry, tokens left in the environment, the server's answer to each token (the Claude Code one must be an agent's), `gstn mcp` registered with Claude Code, and the project of this folder's git remote. Never renews or changes anything. FG-CLI-0018 (exit 1) when a check fails."
+    },
+    {
       "args": [
         {
           "description": "Read the token from standard input (never prompts, never an argument).",
@@ -1071,6 +1142,52 @@
         "api"
       ],
       "summary": "Restore a deleted project within its grace period."
+    },
+    {
+      "args": [
+        {
+          "description": "The project id (default: from `git remote get-url origin`).",
+          "kind": "option",
+          "name": "--project",
+          "repeatable": false,
+          "required": true
+        }
+      ],
+      "examples": [
+        "gstn project kanflow --json",
+        "gstn project kanflow --project 7"
+      ],
+      "name": "project kanflow",
+      "output": {
+        "properties": {
+          "integration_id": {
+            "type": "integer"
+          },
+          "kanflow_project_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "integer"
+          },
+          "resolves_work_items": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "project_id",
+          "kanflow_project_id",
+          "integration_id",
+          "resolves_work_items"
+        ],
+        "type": "object"
+      },
+      "routes": [
+        "GET /api/v1/projects/{id}/integration-bindings"
+      ],
+      "scopes": [
+        "read_api"
+      ],
+      "summary": "The Kanflow project of a project: its kanflow integration binding (the code repository's when there are several). Without --project, the project of this folder's git remote origin. FG-CLI-0017 (exit 4) when none is linked."
     },
     {
       "args": [

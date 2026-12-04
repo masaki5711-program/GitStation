@@ -711,6 +711,14 @@ gstn = "setup"
 reason = "Connects a PC with a person's browser approval (plan 24); token handling stays out of the agent's tools."
 
 [[excluded]]
+gstn = "doctor"
+reason = "Checks this PC's stored tokens and Claude Code registration (plan 24 P6): a person's diagnosis of their own PC, about the tokens the agent runs with."
+
+[[deferred]]
+gstn = "project kanflow"
+reason = "Plan 24 P6: the agent model's kanflow.js reads it through gstn; an MCP tool waits until an agent needs the Kanflow project id inside a session."
+
+[[excluded]]
 gstn = "auth rotate"
 reason = "Renews this PC's own tokens (plan 24); token handling stays out of the agent's tools."
 

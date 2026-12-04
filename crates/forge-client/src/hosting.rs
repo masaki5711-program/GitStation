@@ -40,6 +40,55 @@ pub(crate) fn confirm(yes: bool, what: &str) -> Result<()> {
     }
 }
 
+/// Plan 24 P6: the Kanflow project of `project` from its bindings — the
+/// only kanflow binding, else the one whose merge requests resolve work
+/// items (the code repository); otherwise FG-CLI-0017, never a guess.
+fn kanflow_project(project: i64, body: &Value) -> Result<Value> {
+    let kanflow: Vec<&Value> = body
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter(|b| b["kind"] == "kanflow").collect())
+        .unwrap_or_default();
+    let chosen = match kanflow.as_slice() {
+        [] => None,
+        [one] => Some(*one),
+        many => {
+            let code: Vec<&&Value> = many
+                .iter()
+                .filter(|b| b["resolves_work_items"] == json!(true))
+                .collect();
+            match code.as_slice() {
+                [one] => Some(**one),
+                _ => {
+                    return Err(ClientError::local(
+                        ErrorCode::CliKanflowNotLinked,
+                        format!("reason=ambiguous project={project} bindings={}", many.len()),
+                    ))
+                }
+            }
+        }
+    };
+    let b = chosen.ok_or_else(|| {
+        ClientError::local(
+            ErrorCode::CliKanflowNotLinked,
+            format!("reason=not_linked project={project}"),
+        )
+    })?;
+    let external = b["external_project_id"].as_str().unwrap_or_default();
+    if external.is_empty() {
+        return Err(ClientError::local(
+            ErrorCode::CliResponseInvalid,
+            "reason=binding_without_external_project_id",
+        ));
+    }
+    Ok(json!({
+        "project_id": project,
+        "kanflow_project_id": sanitize(external),
+        "integration_id": b["integration_id"],
+        "resolves_work_items": b["resolves_work_items"] == json!(true),
+    }))
+}
+
 pub(crate) fn call(
     c: &ApiClient,
     method: Method,
@@ -343,6 +392,23 @@ pub fn project(cli: &Cli, cmd: &ProjectCommand, env: EnvFn<'_>, io: &mut Io<'_>)
                 text(&body, "purge_after")
             );
             emit(io, cli, body, &human)
+        }
+        ProjectCommand::Kanflow { project } => {
+            let c = client(cli, env, io)?;
+            let body = call(
+                &c,
+                Method::Get,
+                &format!("/api/v1/projects/{project}/integration-bindings"),
+                &[],
+                None,
+            )?;
+            let out = kanflow_project(*project, &body)?;
+            let human = format!(
+                "Kanflow project {} (GitStation project {project}, integration {})",
+                text(&out, "kanflow_project_id"),
+                text(&out, "integration_id")
+            );
+            emit(io, cli, out, &human)
         }
         ProjectCommand::Restore(a) => {
             let c = client(cli, env, io)?;
