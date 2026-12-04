@@ -3,12 +3,15 @@
 //! and the device token's rotation.
 //!
 //! - `POST /api/v1/device-connections` (`DeviceConnectStart`, public): a
-//!   PC starts a device-code connection. Counted per source address
-//!   (`FG-WEB-0010`, ADR-0044 §9).
+//!   PC starts a device-code connection. Counted per client address
+//!   ([`START_LIMIT`] a minute, `FG-WEB-0010`, ADR-0044 §9), before the
+//!   body is read.
 //! - `POST /api/v1/device-connections/token` (`DeviceConnectToken`,
 //!   public): the device-code poll (`grant_type = device_code`) or the
 //!   loopback exchange (`grant_type = loopback`, with the PKCE verifier and
-//!   the host and port gstn listened on). Counted per source address. The
+//!   the host and port gstn listened on). Counted per client address apart
+//!   ([`TOKEN_LIMIT`] a minute: ten PCs polling every 5 seconds behind one
+//!   address; each code's own pace is `slow_down`). The
 //!   poll's answers that are not the tokens (`authorization_pending`,
 //!   `slow_down`, `access_denied`, `expired_token`) are a `200` with that
 //!   `status` — not errors: they are the poll's normal answers, and gstn is
@@ -19,17 +22,24 @@
 //!   the session's CSRF checks (`crate::csrf`). The loopback consent sends
 //!   back the PC name and the port the page showed: they are bound into the
 //!   code. A device-code approval from another address than the PC's needs
-//!   `confirm_other_address: true` (`FG-AUTH-0036`).
+//!   `confirm_other_address: true` (`FG-AUTH-0036`), and so does one where
+//!   either address is unknown. Failed `user_code` lookups are limited per
+//!   person ([`CODE_FAILURE_LIMIT`] per [`CODE_FAILURE_WINDOW`]).
 //! - `GET /api/v1/user/devices` (`DeviceList`), `DELETE
 //!   /api/v1/user/devices/{id}` (`DeviceRevoke`): one's own PCs.
 //! - `POST /api/v1/user/device-token/rotate` (`DeviceTokenRotate`): the
 //!   presented device token's replacement (a token only).
 //!
+//! The client address is the socket peer, or — only from a peer in
+//! `server.trusted_proxies` — the rightmost untrusted `X-Forwarded-For`
+//! entry (`crate::server::client_addr`). Behind nginx without that setting
+//! every PC is the proxy: one shared bucket, every approval confirmed.
+//!
 //! Each outcome is one structured event (`forge.device.*`, with
 //! `request_id`), the source of the connection counters; failures are
 //! logged once by the error path with their `error_code`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::http::header::RETRY_AFTER;
 use axum::http::request::Parts;
@@ -49,8 +59,10 @@ use serde_json::Value;
 use crate::app::AppState;
 use crate::body::{param_invalid, request_invalid};
 use crate::registry::{BodyLoader, Dispatched, LoadFuture, Loader, Lookup};
-use crate::routes::auth::{LOGIN_LIMIT, LOGIN_WINDOW};
+use crate::routes::auth::{LoginLimiter, LOGIN_WINDOW};
+use crate::routes::namespaces::CallerLimiter;
 use crate::routes::write::{absent, absent_because, bounded, hosting, json, no_store, own};
+use crate::server::ClientAddr;
 
 /// `POST`: a PC starts a device-code connection.
 pub const START: &str = "/api/v1/device-connections";
@@ -73,6 +85,19 @@ pub const ROTATE: &str = "/api/v1/user/device-token/rotate";
 pub const VERIFICATION_PATH: &str = "/-/connect/device";
 /// The largest body of these routes.
 pub const MAX_BODY: usize = 2048;
+/// Device-code starts per client address and minute.
+pub const START_LIMIT: u32 = crate::routes::auth::LOGIN_LIMIT;
+/// Token requests (polls, exchanges) per client address and minute: a PC
+/// polls every 5 seconds (12 a minute), so ten PCs behind one address.
+pub const TOKEN_LIMIT: u32 = 120;
+/// Failed `user_code` lookups (pending / decide) per person and window.
+pub const CODE_FAILURE_LIMIT: u32 = 10;
+pub const CODE_FAILURE_WINDOW: Duration = Duration::from_secs(600);
+
+/// The limiter of failed `user_code` lookups (one per server).
+pub fn code_failure_limiter() -> CallerLimiter {
+    CallerLimiter::new("device_user_code", CODE_FAILURE_LIMIT, CODE_FAILURE_WINDOW)
+}
 
 /// Why a caller without a user (a runner, a job) has no PCs.
 const WITHOUT_USER: &str = "device_route_without_user";
@@ -303,29 +328,33 @@ fn write_req(ctx: &crate::Ctx, credential_id: Option<i64>) -> WriteRequest {
     }
 }
 
-/// Count one anonymous request of `peer` (ADR-0044 §9): `FG-WEB-0010`
-/// with `Retry-After` over the limit; a request without a peer (only
-/// outside the server) is `FG-SYS-0001 reason=peer_missing`.
-fn admit_peer(
-    limiter: &crate::routes::auth::LoginLimiter,
-    peer: Option<std::net::IpAddr>,
+/// Count one anonymous request of `client` (ADR-0044 §9), before its body
+/// is read: `FG-WEB-0010` with `Retry-After` over the limit; a request
+/// without a peer (only outside the server) is `FG-SYS-0001
+/// reason=peer_missing`. An unknown client counts on its proxy.
+fn admit_client(
+    limiter: &LoginLimiter,
+    client: Option<ClientAddr>,
     route: &'static str,
-) -> Result<(), (ForgeError, Option<u64>)> {
-    let Some(peer) = peer else {
+) -> Result<ClientAddr, (ForgeError, Option<u64>)> {
+    let Some(client) = client else {
         return Err((
             ForgeError::new(ErrorCode::Internal).with_context("reason", "peer_missing"),
             None,
         ));
     };
-    limiter.check(peer, Instant::now()).map_err(|retry| {
-        (
-            ForgeError::new(ErrorCode::RateLimited)
-                .with_context("route", route)
-                .with_context("limit", LOGIN_LIMIT)
-                .with_context("window_s", LOGIN_WINDOW.as_secs()),
-            Some(retry),
-        )
-    })
+    limiter
+        .check(client.limit_key(), Instant::now())
+        .map(|()| client)
+        .map_err(|retry| {
+            (
+                ForgeError::new(ErrorCode::RateLimited)
+                    .with_context("route", route)
+                    .with_context("limit", limiter.limit())
+                    .with_context("window_s", LOGIN_WINDOW.as_secs()),
+                Some(retry),
+            )
+        })
 }
 
 fn refused(ctx: &crate::Ctx, (err, retry): (ForgeError, Option<u64>)) -> Response {
@@ -351,17 +380,19 @@ fn found<R>(ctx: R) -> Lookup<R> {
 
 /// `POST /api/v1/device-connections` → `200` with the codes.
 pub async fn start(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
+    let client = request.client(&state.trusted_proxies);
+    let source = match admit_client(&state.device_start_limiter, client, "device_start") {
+        Ok(c) => c.known(),
+        Err(e) => return refused(request.ctx(), e),
+    };
     let p = request.into_public_json::<StartBody>(MAX_BODY).await;
-    if let Err(e) = admit_peer(&state.device_start_limiter, p.peer, "device_start") {
-        return refused(&p.ctx, e);
-    }
     let built = async {
         let body = p.input?;
         let started = hosting(&state)?
             .start_device_authorization(
                 &p.proof,
                 &write_req(&p.ctx, None),
-                p.peer,
+                source,
                 &body.client_name,
             )
             .await?;
@@ -406,10 +437,12 @@ fn waiting(status: &str, interval: u64) -> TokenAnswer {
 
 /// `POST /api/v1/device-connections/token` → `200` (see the module docs).
 pub async fn token(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
+    let client = request.client(&state.trusted_proxies);
+    let source = match admit_client(&state.device_token_limiter, client, "device_token") {
+        Ok(c) => c.known(),
+        Err(e) => return refused(request.ctx(), e),
+    };
     let p = request.into_public_json::<TokenBody>(MAX_BODY).await;
-    if let Err(e) = admit_peer(&state.device_token_limiter, p.peer, "device_token") {
-        return refused(&p.ctx, e);
-    }
     let built = async {
         let hosting = hosting(&state)?;
         let req = write_req(&p.ctx, None);
@@ -417,7 +450,7 @@ pub async fn token(state: AppState, request: Dispatched<InstanceCtx>) -> Respons
         let (answer, flow) = match p.input? {
             TokenBody::DeviceCode { device_code } => {
                 let poll = hosting
-                    .poll_device_authorization(&p.proof, &req, p.peer, &device_code)
+                    .poll_device_authorization(&p.proof, &req, source, &device_code)
                     .await?;
                 let answer = match poll {
                     Poll::Connected(c) => connected(&c),
@@ -440,7 +473,7 @@ pub async fn token(state: AppState, request: Dispatched<InstanceCtx>) -> Respons
                     .exchange_loopback_code(
                         &p.proof,
                         &req,
-                        p.peer,
+                        source,
                         &code,
                         &code_verifier,
                         host,
@@ -511,6 +544,8 @@ fn user_code_param(query: Option<&str>) -> Result<String, ForgeError> {
         .ok_or_else(|| param_invalid("user_code", "missing"))
 }
 
+/// The PC's and the browser's addresses are not known to be the same: they
+/// differ, or either is unknown (the page asks the second confirmation).
 fn differs(a: Option<&str>, b: Option<std::net::IpAddr>) -> bool {
     let canonical = |ip: std::net::IpAddr| match ip {
         std::net::IpAddr::V6(v6) => v6
@@ -520,16 +555,22 @@ fn differs(a: Option<&str>, b: Option<std::net::IpAddr>) -> bool {
     };
     match (a.and_then(|s| s.parse::<std::net::IpAddr>().ok()), b) {
         (Some(a), Some(b)) => canonical(a) != canonical(b),
-        _ => false,
+        _ => true,
     }
 }
 
 /// `GET …/pending?user_code=` → `200`, or `FG-AUTH-0033
 /// reason=unknown_user_code` when none is pending.
 pub async fn pending(state: AppState, request: Dispatched<TokenOwnerCtx>) -> Response {
-    let peer = request.peer();
+    let peer = request
+        .client(&state.trusted_proxies)
+        .and_then(ClientAddr::known);
     let code = user_code_param(request.raw_query());
     let w = request.into_write();
+    let person = *w.proof.id();
+    if let Some(retry) = state.device_code_failures.blocked(person, Instant::now()) {
+        return refused(&w.ctx, code_refusal(&state, retry));
+    }
     let built = async {
         let code = code?;
         let found = bounded(
@@ -537,11 +578,15 @@ pub async fn pending(state: AppState, request: Dispatched<TokenOwnerCtx>) -> Res
             "device_pending",
             hosting(&state)?.pending_device_authorization(&w.proof, &code),
         )
-        .await?
-        .ok_or_else(|| {
-            ForgeError::new(ErrorCode::DeviceCodeInvalid)
-                .with_context("reason", "unknown_user_code")
-        })?;
+        .await?;
+        let Some(found) = found else {
+            return Err(code_failed(
+                &state,
+                person,
+                ForgeError::new(ErrorCode::DeviceCodeInvalid)
+                    .with_context("reason", "unknown_user_code"),
+            ));
+        };
         json(PendingBody {
             address_differs: differs(found.requested_ip.as_deref(), peer),
             client_name: found.client_name,
@@ -555,8 +600,14 @@ pub async fn pending(state: AppState, request: Dispatched<TokenOwnerCtx>) -> Res
 
 /// `POST …/decide` → `200`.
 pub async fn decide(state: AppState, request: Dispatched<TokenOwnerCtx, DecideBody>) -> Response {
-    let peer = request.peer();
+    let peer = request
+        .client(&state.trusted_proxies)
+        .and_then(ClientAddr::known);
     let w = request.into_write();
+    let person = *w.proof.id();
+    if let Some(retry) = state.device_code_failures.blocked(person, Instant::now()) {
+        return refused(&w.ctx, code_refusal(&state, retry));
+    }
     let built = async {
         let decision = match (w.input.decision.as_str(), w.input.confirm_other_address) {
             ("approve", Some(true)) => DeviceDecision::ApproveOtherAddress,
@@ -572,7 +623,14 @@ pub async fn decide(state: AppState, request: Dispatched<TokenOwnerCtx, DecideBo
                 &w.input.user_code,
                 decision,
             )
-            .await?;
+            .await
+            .map_err(|e| {
+                if e.code() == ErrorCode::DeviceCodeInvalid {
+                    code_failed(&state, person, e)
+                } else {
+                    e
+                }
+            })?;
         let state_name = match decision {
             DeviceDecision::Approve | DeviceDecision::ApproveOtherAddress => "approved",
             DeviceDecision::Deny => "denied",
@@ -594,13 +652,33 @@ pub async fn decide(state: AppState, request: Dispatched<TokenOwnerCtx, DecideBo
     respond(&w.ctx, StatusCode::OK, built)
 }
 
+fn code_refusal(state: &AppState, retry: u64) -> (ForgeError, Option<u64>) {
+    (
+        state
+            .device_code_failures
+            .refused(retry)
+            .with_context("reason", "user_code_failures"),
+        Some(retry),
+    )
+}
+
+/// Count a failed `user_code` lookup of `person`; the error stays the
+/// lookup's own (the next request is the one refused).
+fn code_failed(state: &AppState, person: UserId, err: ForgeError) -> ForgeError {
+    // ignore: over the limit the next request is refused by `blocked`.
+    let _ = state.device_code_failures.check(person, Instant::now());
+    err
+}
+
 /// `POST …/loopback` → `200` with the redirect URL (the page navigates
 /// there; never another host than the loopback).
 pub async fn loopback(
     state: AppState,
     request: Dispatched<TokenOwnerCtx, LoopbackBody>,
 ) -> Response {
-    let peer = request.peer();
+    let peer = request
+        .client(&state.trusted_proxies)
+        .and_then(ClientAddr::known);
     let w = request.into_write();
     let built = async {
         let host = match w.input.redirect_host.as_deref() {
@@ -711,7 +789,9 @@ pub async fn revoke(state: AppState, request: Dispatched<DeviceCtx>) -> Response
 }
 
 /// `POST /api/v1/user/device-token/rotate`: the presented token and its
-/// owner (a session presents no token: not found).
+/// owner. A session presents no token: its ctx names token `0` (never a
+/// row) so that `authorize()` refuses it (`Forbidden
+/// reason=token_required`, the matrix row) before anything is read.
 pub struct PresentedToken;
 
 impl Loader<AppState> for PresentedToken {
@@ -730,7 +810,7 @@ impl Loader<AppState> for PresentedToken {
             Ok(match (viewer, token) {
                 (Some(me), Some(token)) => found(TokenCtx::new(token, me)),
                 (None, _) => absent_because(WITHOUT_USER),
-                (Some(_), None) => absent_because("rotation_without_token"),
+                (Some(me), None) => found(TokenCtx::new(0, me)),
             })
         })
     }
@@ -786,11 +866,11 @@ mod tests {
     }
 
     #[test]
-    fn an_address_differs_only_when_both_are_known() {
+    fn an_address_is_the_same_only_when_both_are_known_and_equal() {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().ok();
         assert!(differs(Some("192.0.2.3"), ip("192.0.2.4")));
         assert!(!differs(Some("192.0.2.3"), ip("::ffff:192.0.2.3")));
-        assert!(!differs(None, ip("192.0.2.4")));
-        assert!(!differs(Some("192.0.2.3"), None));
+        assert!(differs(None, ip("192.0.2.4")));
+        assert!(differs(Some("192.0.2.3"), None));
     }
 }

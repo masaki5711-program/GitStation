@@ -16,11 +16,11 @@
 
 ## 原因 (cause)
 
-A device-code approval (ADR-0044 §2, §9) came from another address than the one the PC started from (`reason=address_mismatch`, with `authorization`), without the explicit second confirmation (`confirm_other_address: true`). A phished code is approved from the victim's browser while the attacker's PC started it, so a different address needs the person to say so. Nothing was written: the authorization stays pending.
+A device-code approval (ADR-0044 §2, §9) came from another address than the one the PC started from (`reason=address_mismatch`, with `authorization`), or either address is unknown (`reason=address_unknown`: a request through a reverse proxy in `server.trusted_proxies` that forwarded no usable `X-Forwarded-For`), without the explicit second confirmation (`confirm_other_address: true`). A phished code is approved from the victim's browser while the attacker's PC started it, so a different address needs the person to say so. Nothing was written: the authorization stays pending.
 
 ## 調べ方 (diagnosis)
 
-The log event carries `reason` and `authorization`. `SELECT host(requested_ip), state, expires_at FROM forge.device_authorizations WHERE id = <authorization>` and the approver's `source_ip` in the request log. NAT, VPN and proxies make one PC's addresses differ too.
+The log event carries `reason` and `authorization`. `SELECT host(requested_ip), state, expires_at FROM forge.device_authorizations WHERE id = <authorization>` and the approver's `source_ip` in the request log. NAT, VPN and proxies make one PC's addresses differ too. Frequent `address_unknown` behind nginx means the proxy does not set `X-Forwarded-For` (runbook connections, `server.trusted_proxies`).
 
 ## 対処 (fix)
 

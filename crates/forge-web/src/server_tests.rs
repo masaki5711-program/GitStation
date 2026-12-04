@@ -573,3 +573,85 @@ fn a_stale_wait_does_not_fire_but_a_real_stall_does() {
         Wait::Left(idle)
     );
 }
+
+mod client_address {
+    use std::net::IpAddr;
+
+    use axum::http::{HeaderMap, HeaderValue};
+    use forge_core::deploy::IpNet;
+
+    use crate::server::{client_addr, ClientAddr};
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().expect("ip")
+    }
+
+    fn xff(values: &[&str]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for v in values {
+            h.append("x-forwarded-for", HeaderValue::from_str(v).expect("value"));
+        }
+        h
+    }
+
+    fn proxies() -> Vec<IpNet> {
+        ["127.0.0.1", "::1", "192.0.2.0/28"]
+            .iter()
+            .map(|n| IpNet::parse(n).expect("net"))
+            .collect()
+    }
+
+    #[test]
+    fn x_forwarded_for_from_an_untrusted_peer_is_ignored() {
+        let peer = ip("198.51.100.7");
+        assert_eq!(
+            client_addr(peer, &xff(&["203.0.113.9"]), &proxies()),
+            ClientAddr::Known(peer)
+        );
+        // No proxies configured (the default): the header never counts.
+        assert_eq!(
+            client_addr(ip("127.0.0.1"), &xff(&["203.0.113.9"]), &[]),
+            ClientAddr::Known(ip("127.0.0.1"))
+        );
+    }
+
+    #[test]
+    fn a_trusted_proxy_names_the_rightmost_untrusted_address() {
+        let peer = ip("127.0.0.1");
+        // The client's own (forgeable) entries stay left of what the
+        // proxies appended.
+        assert_eq!(
+            client_addr(
+                peer,
+                &xff(&["198.51.100.1, 203.0.113.9", "192.0.2.5"]),
+                &proxies()
+            ),
+            ClientAddr::Known(ip("203.0.113.9"))
+        );
+        assert_eq!(
+            client_addr(peer, &xff(&["::ffff:203.0.113.9"]), &proxies()),
+            ClientAddr::Known(ip("203.0.113.9"))
+        );
+    }
+
+    #[test]
+    fn a_trusted_proxy_without_a_usable_address_is_unknown() {
+        let peer = ip("127.0.0.1");
+        let unknown = ClientAddr::Unknown { via: peer };
+        for headers in [
+            xff(&[]),
+            xff(&["192.0.2.5, 127.0.0.1"]),
+            xff(&["not-an-ip"]),
+        ] {
+            let got = client_addr(peer, &headers, &proxies());
+            assert_eq!(got, unknown);
+            assert_eq!(got.known(), None);
+            assert_eq!(got.limit_key(), peer);
+        }
+        // An unparsable entry left of the client does not matter.
+        assert_eq!(
+            client_addr(peer, &xff(&["garbage, 203.0.113.9"]), &proxies()),
+            ClientAddr::Known(ip("203.0.113.9"))
+        );
+    }
+}

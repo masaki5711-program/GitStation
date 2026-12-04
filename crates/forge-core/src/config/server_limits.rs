@@ -14,8 +14,8 @@ pub struct ServerLimitsConfig {
     /// `server.max_connections_per_peer`: open connections from one socket
     /// peer address (default 64, at most `max_connections`). Behind a
     /// reverse proxy the peer is the proxy: the cap then applies to all its
-    /// clients together, so size it for the proxy (there is no trusted
-    /// `X-Forwarded-For` handling).
+    /// clients together, so size it for the proxy (`server.trusted_proxies`
+    /// does not change it: connections are the socket's).
     pub max_connections_per_peer: u32,
     /// `server.header_read_timeout_ms`: time to send the request headers,
     /// also the idle time allowed between keep-alive requests (default 30 s).

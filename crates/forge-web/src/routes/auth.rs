@@ -64,15 +64,37 @@ const MAX_PEERS: usize = 10_000;
 const CLEAR_STATE_COOKIE: &str =
     "__Host-gstn_oidc=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax";
 
-/// The fixed-window counter of login starts (or callbacks) per peer.
-#[derive(Debug, Default)]
+/// The fixed-window counter of login starts (or callbacks) per peer:
+/// `limit` per [`LOGIN_WINDOW`] ([`LOGIN_LIMIT`] by default).
+#[derive(Debug)]
 pub struct LoginLimiter {
+    limit: u32,
     peers: Mutex<HashMap<IpAddr, (Instant, u32)>>,
     /// The poisoned table was logged (once per process).
     poison_logged: AtomicBool,
 }
 
+impl Default for LoginLimiter {
+    fn default() -> Self {
+        Self::new(LOGIN_LIMIT)
+    }
+}
+
 impl LoginLimiter {
+    /// `limit` requests per peer per [`LOGIN_WINDOW`].
+    pub fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            peers: Mutex::new(HashMap::new()),
+            poison_logged: AtomicBool::new(false),
+        }
+    }
+
+    /// The requests allowed per peer per [`LOGIN_WINDOW`].
+    pub fn limit(&self) -> u32 {
+        self.limit
+    }
+
     /// Count one start of `peer`; `Err(retry_after_secs)` over the limit.
     pub fn check(&self, peer: IpAddr, now: Instant) -> Result<(), u64> {
         let key = crate::server::peer_key(peer);
@@ -105,7 +127,7 @@ impl LoginLimiter {
         if now.duration_since(entry.0) >= LOGIN_WINDOW {
             *entry = (now, 0);
         }
-        if entry.1 >= LOGIN_LIMIT {
+        if entry.1 >= self.limit {
             let left = LOGIN_WINDOW.saturating_sub(now.duration_since(entry.0));
             return Err(left.as_secs().max(1));
         }

@@ -44,6 +44,8 @@ const fn boolean(key: &'static str, env: &'static str) -> Key {
 /// Every configuration key. `env` equals `env_name(key)` (tested).
 pub const KEYS: &[Key] = &[
     text("server.bind", "FORGE_SERVER_BIND"),
+    // Plan 24 P2 review: the reverse proxies whose X-Forwarded-For is believed.
+    text("server.trusted_proxies", "FORGE_SERVER_TRUSTED_PROXIES"),
     // M1 phase 9 MR0: connection fairness.
     number("server.max_connections", "FORGE_SERVER_MAX_CONNECTIONS"),
     number(

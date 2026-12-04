@@ -141,11 +141,18 @@ pub struct AppState {
     pub login_limiter: Arc<routes::auth::LoginLimiter>,
     /// The callback's rate limit per peer (`FG-WEB-0010`, counted apart).
     pub callback_limiter: Arc<routes::auth::LoginLimiter>,
-    /// The device-code start's limit per source address (plan 24 P2,
+    /// The device-code start's limit per client address (plan 24 P2,
     /// ADR-0044 §9; `FG-WEB-0010`).
     pub device_start_limiter: Arc<routes::auth::LoginLimiter>,
-    /// The PC token requests' limit per source address (counted apart).
+    /// The PC token requests' limit per client address (counted apart,
+    /// sized for several PCs polling every 5 seconds behind one address).
     pub device_token_limiter: Arc<routes::auth::LoginLimiter>,
+    /// Failed `user_code` lookups (pending / decide) per signed-in person
+    /// (`FG-WEB-0010`): a session cannot walk the code space.
+    pub device_code_failures: Arc<routes::namespaces::CallerLimiter>,
+    /// `server.trusted_proxies`: the peers whose `X-Forwarded-For` names
+    /// the client (`crate::server::client_addr`). Empty: none.
+    pub trusted_proxies: Arc<[forge_core::deploy::IpNet]>,
     /// `resolve?prefix=true`'s rate limit per caller (M2 MR6, `FG-WEB-0010`).
     pub resolve_limiter: Arc<routes::namespaces::PrefixLimiter>,
     /// The user search's rate limit per caller (M2 MR6, `FG-WEB-0010`).
@@ -245,7 +252,11 @@ impl AppState {
             login_limiter: Arc::default(),
             callback_limiter: Arc::default(),
             device_start_limiter: Arc::default(),
-            device_token_limiter: Arc::default(),
+            device_token_limiter: Arc::new(routes::auth::LoginLimiter::new(
+                routes::devices::TOKEN_LIMIT,
+            )),
+            device_code_failures: Arc::new(routes::devices::code_failure_limiter()),
+            trusted_proxies: Arc::from(Vec::new()),
             resolve_limiter: Arc::default(),
             search_limiter: Arc::new(routes::directory::search_limiter()),
             act_as: None,
@@ -337,6 +348,13 @@ impl AppState {
     #[must_use]
     pub fn with_web_origin(mut self, origin: &str) -> Self {
         self.web_origin = Some(Arc::from(origin));
+        self
+    }
+
+    /// `server.trusted_proxies` (see [`AppState::trusted_proxies`]).
+    #[must_use]
+    pub fn with_trusted_proxies(mut self, proxies: &[forge_core::deploy::IpNet]) -> Self {
+        self.trusted_proxies = Arc::from(proxies.to_vec());
         self
     }
 

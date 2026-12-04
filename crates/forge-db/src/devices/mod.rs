@@ -288,8 +288,9 @@ pub async fn pending(db: &Db, code: &UserCode) -> Result<Option<PendingAuthoriza
 /// The person's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Approve; refused when the browser's address is not the PC's
-    /// (`FG-AUTH-0036`): the person must confirm (ADR-0044 §9).
+    /// Approve; refused when the browser's address is not the PC's or
+    /// either is unknown (`FG-AUTH-0036`): the person must confirm
+    /// (ADR-0044 §9).
     Approve,
     /// Approve, the person having confirmed that the PC is elsewhere (the
     /// second confirmation after `FG-AUTH-0036`).
@@ -307,8 +308,9 @@ impl Decision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decided {
     pub authorization_id: i64,
-    /// The approver's address differs from the PC's (shown as a warning,
-    /// never a refusal: NAT, VPN and proxies differ for one PC too).
+    /// The approver's address differs from the PC's, or either is unknown
+    /// (approved only with the explicit second confirmation; never a
+    /// refusal: NAT, VPN and proxies differ for one PC too).
     pub ip_mismatch: bool,
 }
 
@@ -322,7 +324,8 @@ pub struct Decided {
 /// first, this is the backstop); `FG-AUTH-0033 reason=unknown_user_code`
 /// (no pending authorization has the code) or `reason=expired` (it is
 /// marked expired); `FG-AUTH-0036 reason=address_mismatch` for
-/// [`Decision::Approve`] from another address than the PC's (nothing
+/// [`Decision::Approve`] from another address than the PC's, or
+/// `reason=address_unknown` when either address is unknown (nothing
 /// written); `FG-AUTH-0008 reason=owner_not_human` /
 /// `owner_disabled` for an approval by an account that may not hold device
 /// tokens.
@@ -385,14 +388,19 @@ pub async fn decide(
         }
     }
     let approver_ip = ctx.source_ip.map(|ip| ip.to_string());
-    let ip_mismatch = match (&requested_ip, &approver_ip) {
-        (Some(a), Some(b)) => !same_ip(a, b),
-        _ => false,
+    // Only two known, equal addresses count as "the same place": an
+    // unknown one (behind a proxy that forwarded nothing usable) needs the
+    // second confirmation like a different one.
+    let mismatch = match (&requested_ip, &approver_ip) {
+        (Some(a), Some(b)) if same_ip(a, b) => None,
+        (Some(_), Some(_)) => Some("address_mismatch"),
+        _ => Some("address_unknown"),
     };
-    if ip_mismatch && decision == Decision::Approve {
+    let ip_mismatch = mismatch.is_some();
+    if let (Some(reason), Decision::Approve) = (mismatch, decision) {
         tx.rollback("device_authorization.approved").await;
         return Err(ForgeError::new(ErrorCode::DeviceApprovalNeedsConfirmation)
-            .with_context("reason", "address_mismatch")
+            .with_context("reason", reason)
             .with_context("authorization", id));
     }
     let (state, approved_by, action) = match decision {

@@ -32,6 +32,15 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 fn router(db: &Db) -> axum::Router {
+    router_behind(db, &[])
+}
+
+/// The router with `server.trusted_proxies` set to `proxies`.
+fn router_behind(db: &Db, proxies: &[&str]) -> axum::Router {
+    let proxies: Vec<_> = proxies
+        .iter()
+        .map(|p| forge_core::deploy::IpNet::parse(p).expect("proxy"))
+        .collect();
     let state = AppState::new(
         "test",
         Vec::new(),
@@ -41,7 +50,8 @@ fn router(db: &Db) -> axum::Router {
             projects: Arc::new(db.clone()),
         },
     )
-    .with_hosting(Hosting::new(db.clone()));
+    .with_hosting(Hosting::new(db.clone()))
+    .with_trusted_proxies(&proxies);
     forge_web::app(state, AppConfig::default()).expect("router")
 }
 
@@ -76,7 +86,9 @@ struct Call<'a> {
     bearer: Option<&'a str>,
     peer: Option<IpAddr>,
     origin: Option<&'a str>,
+    xff: Option<&'a str>,
     body: Option<Value>,
+    raw_body: Option<&'a str>,
 }
 
 struct Answer {
@@ -99,11 +111,17 @@ async fn call(router: &axum::Router, method: &str, uri: &str, c: Call<'_>) -> An
     if let Some(origin) = c.origin {
         builder = builder.header("origin", origin);
     }
-    let mut req = match c.body {
-        Some(b) => builder
+    if let Some(xff) = c.xff {
+        builder = builder.header("x-forwarded-for", xff);
+    }
+    let mut req = match (c.body, c.raw_body) {
+        (Some(b), _) => builder
             .header("content-type", "application/json")
             .body(Body::from(b.to_string())),
-        None => builder.body(Body::empty()),
+        (None, Some(raw)) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(raw.to_owned())),
+        (None, None) => builder.body(Body::empty()),
     }
     .expect("request");
     if let Some(who) = c.who {
@@ -445,7 +463,8 @@ async fn only_the_presented_device_token_is_rotated() {
     .await;
     assert_eq!(early.status, StatusCode::CONFLICT, "{}", early.json);
     assert_eq!(early.code(), "FG-AUTH-0034");
-    // A session presents no token: nothing to rotate.
+    // A session presents no token: authorize() refuses it (the matrix
+    // row DeviceTokenRotate × session: Forbidden token_required).
     let by_session = call(
         &r,
         "POST",
@@ -456,6 +475,213 @@ async fn only_the_presented_device_token_is_rotated() {
         },
     )
     .await;
-    assert_eq!(by_session.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        by_session.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        by_session.json
+    );
+    t.drop_now().await;
+}
+
+const PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+const START: &str = "/api/v1/device-connections";
+const TOKEN: &str = "/api/v1/device-connections/token";
+
+fn start_from<'a>(peer: IpAddr, xff: Option<&'a str>) -> Call<'a> {
+    Call {
+        peer: Some(peer),
+        xff,
+        body: Some(json!({ "client_name": "pc" })),
+        ..Call::default()
+    }
+}
+
+#[tokio::test]
+async fn clients_behind_a_trusted_proxy_are_counted_apart() {
+    let t = FreshDb::migrated().await;
+    let r = router_behind(&t.db, &["127.0.0.1"]);
+    for i in 0..20 {
+        let ok = call(&r, "POST", START, start_from(PROXY, Some("192.0.2.3"))).await;
+        assert_eq!(ok.status, StatusCode::OK, "start {i}: {}", ok.json);
+    }
+    let over = call(&r, "POST", START, start_from(PROXY, Some("192.0.2.3"))).await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another PC behind the same proxy has its own bucket.
+    let other = call(&r, "POST", START, start_from(PROXY, Some("192.0.2.4"))).await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.json);
+    // The address the PC started from is the forwarded one.
+    let started = call(&r, "POST", START, start_from(PROXY, Some("192.0.2.5"))).await;
+    let alice = user(&t, "alice").await;
+    let pending = call(
+        &r,
+        "GET",
+        &format!(
+            "/api/v1/user/device-connections/pending?user_code={}",
+            started.json["user_code"].as_str().expect("code")
+        ),
+        Call {
+            who: Some(session(alice)),
+            peer: Some(PROXY),
+            xff: Some("192.0.2.5"),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        pending.json["requested_ip"], "192.0.2.5",
+        "{}",
+        pending.json
+    );
+    assert_eq!(pending.json["address_differs"], false);
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn x_forwarded_for_from_an_untrusted_peer_is_ignored() {
+    let t = FreshDb::migrated().await;
+    // The peer is not a trusted proxy: a forged header changes nothing.
+    let r = router_behind(&t.db, &["127.0.0.1"]);
+    for i in 0..20 {
+        let forged = format!("198.51.100.{i}");
+        let ok = call(&r, "POST", START, start_from(PC, Some(&forged))).await;
+        assert_eq!(ok.status, StatusCode::OK, "start {i}: {}", ok.json);
+    }
+    let over = call(&r, "POST", START, start_from(PC, Some("198.51.100.99"))).await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn an_unknown_client_behind_the_proxy_always_needs_the_second_confirmation() {
+    let t = FreshDb::migrated().await;
+    let r = router_behind(&t.db, &["127.0.0.1"]);
+    let alice = user(&t, "alice").await;
+    // The proxy forwarded nothing: PC and browser both "are" the proxy.
+    let started = call(&r, "POST", START, start_from(PROXY, None)).await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.json);
+    let user_code = started.json["user_code"].as_str().expect("code");
+    let pending = call(
+        &r,
+        "GET",
+        &format!("/api/v1/user/device-connections/pending?user_code={user_code}"),
+        Call {
+            who: Some(session(alice)),
+            peer: Some(PROXY),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(pending.status, StatusCode::OK, "{}", pending.json);
+    assert_eq!(pending.json["requested_ip"], Value::Null);
+    assert_eq!(pending.json["address_differs"], true);
+    let plain = call(
+        &r,
+        "POST",
+        "/api/v1/user/device-connections/decide",
+        Call {
+            who: Some(session(alice)),
+            peer: Some(PROXY),
+            body: Some(json!({ "user_code": user_code, "decision": "approve" })),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(plain.status, StatusCode::CONFLICT, "{}", plain.json);
+    assert_eq!(plain.code(), "FG-AUTH-0036");
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn token_polls_allow_several_pcs_polling_every_five_seconds() {
+    let t = FreshDb::migrated().await;
+    let r = router(&t.db);
+    let poll = || Call {
+        peer: Some(PC),
+        body: Some(json!({ "grant_type": "device_code", "device_code": "fgd_unknown" })),
+        ..Call::default()
+    };
+    // Five PCs behind one address for one minute: 5 × 12 polls.
+    for i in 0..60 {
+        let got = call(&r, "POST", TOKEN, poll()).await;
+        assert_ne!(got.status, StatusCode::TOO_MANY_REQUESTS, "poll {i}");
+    }
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn an_over_limit_client_is_refused_before_its_body_is_read() {
+    let t = FreshDb::migrated().await;
+    let r = router(&t.db);
+    for _ in 0..20 {
+        call(&r, "POST", START, start_from(PC, None)).await;
+    }
+    let malformed = call(
+        &r,
+        "POST",
+        START,
+        Call {
+            peer: Some(PC),
+            raw_body: Some("{not json"),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(malformed.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(malformed.code(), "FG-WEB-0010");
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn failed_user_code_lookups_are_limited_per_person() {
+    let t = FreshDb::migrated().await;
+    let r = router(&t.db);
+    let alice = user(&t, "alice").await;
+    let bob = user(&t, "bob").await;
+    let started = call(&r, "POST", START, start_from(PC, None)).await;
+    let real = started.json["user_code"].as_str().expect("code").to_owned();
+    let lookup = |who: UserId, code: &str| {
+        (
+            format!("/api/v1/user/device-connections/pending?user_code={code}"),
+            Call {
+                who: Some(session(who)),
+                peer: Some(PC),
+                ..Call::default()
+            },
+        )
+    };
+    for i in 0..10 {
+        let (uri, c) = lookup(alice, "BBBB-BBBB");
+        let miss = call(&r, "GET", &uri, c).await;
+        assert_eq!(miss.code(), "FG-AUTH-0033", "miss {i}: {}", miss.json);
+    }
+    // Over the limit even the right code is refused (no oracle) …
+    let (uri, c) = lookup(alice, &real);
+    let refused = call(&r, "GET", &uri, c).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        refused.json
+    );
+    assert!(refused.retry_after);
+    // … and decide counts against the same budget.
+    let decided = call(
+        &r,
+        "POST",
+        "/api/v1/user/device-connections/decide",
+        Call {
+            who: Some(session(alice)),
+            peer: Some(PC),
+            body: Some(json!({ "user_code": real, "decision": "deny" })),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(decided.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another person is not affected.
+    let (uri, c) = lookup(bob, &real);
+    let other = call(&r, "GET", &uri, c).await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.json);
     t.drop_now().await;
 }
