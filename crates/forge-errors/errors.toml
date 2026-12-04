@@ -4028,6 +4028,19 @@ runbook = "device-token-reuse"
 test = "reusing_a_replaced_token_revokes_the_whole_device"
 
 [[error]]
+code = "FG-AUTH-0036"
+name = "DeviceApprovalNeedsConfirmation"
+http_status = 409
+severity = "info"
+user_message_ja = "この PC は、いま使っているブラウザとは別の場所から接続を求めています。自分の PC で間違いなければ、確認の印を付けてもう一度承認してください。"
+user_message_en = "This PC asked to connect from a different place than this browser. If it is your PC, tick the confirmation and approve again."
+user_message_id = "PC ini meminta koneksi dari lokasi yang berbeda dengan browser ini. Jika ini PC Anda, centang konfirmasi dan setujui lagi."
+cause = "A device-code approval (ADR-0044 §2, §9) came from another address than the one the PC started from (`reason=address_mismatch`, with `authorization`), without the explicit second confirmation (`confirm_other_address: true`). A phished code is approved from the victim's browser while the attacker's PC started it, so a different address needs the person to say so. Nothing was written: the authorization stays pending."
+diagnosis = "The log event carries `reason` and `authorization`. `SELECT host(requested_ip), state, expires_at FROM forge.device_authorizations WHERE id = <authorization>` and the approver's `source_ip` in the request log. NAT, VPN and proxies make one PC's addresses differ too."
+fix = "If the PC is the person's own (behind a VPN or a proxy), approve again with the confirmation. If not, deny it: someone else started the connection."
+test = "approval_from_another_address_needs_an_explicit_confirmation"
+
+[[error]]
 code = "FG-WEB-0011"
 name = "PortalWidgetSettingInvalid"
 http_status = 422

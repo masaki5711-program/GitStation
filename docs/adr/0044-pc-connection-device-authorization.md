@@ -87,15 +87,28 @@ gstn と Claude Code を GitStation につなぐには、今は画面でトー�
 8. **監査とエラー**（Keycloak の SSO が身元、承認はそのセッション）: 監査の resource は承認の行が `device_authorization`（id）、PC とトークンは所有者（`user`, user_id。ADR-0019 §5）。
    新しいエラーは FG-AUTH-0033 `DeviceCodeInvalid`（知らない・期限切れ・使用済みのコード、承認できない状態）と FG-AUTH-0034
    `DeviceTokenRotationRefused`。ポーリングの `authorization_pending`・`slow_down`・`access_denied`・`expired_token` は
-   エラーではなく問い合わせの答え（P2 で RFC 8628 の 400 の形に描く）。FG-AUTH-0035 `DeviceTokenReuseDetected` は上の再利用の検出。
-   ルート・残りの権限の表・メトリクスは P2。
-9. **P2（ルート）で必ず満たすこと**（P1 のレビューで決めた要件。コードは P2）:
+   エラーではなく問い合わせの答えで、**`200` の `status`** で返す（RFC 8628 の 400 の形にはしない: エラーの形
+   `error_code`・`request_id` は失敗だけに使い、クライアントは gstn だけなので RFC の形に合わせる利点が無い。P2 で決定）。
+   FG-AUTH-0035 `DeviceTokenReuseDetected` は上の再利用の検出、FG-AUTH-0036 `DeviceApprovalNeedsConfirmation` は §9 の 2 度目の確認。
+   - 操作（P2）: `DeviceConnectStart`・`DeviceConnectToken`（公開）、`DeviceConnectApprove`（セッションだけ、人だけ）、
+     `DeviceList`（`read_api`）・`DeviceRevoke`（`api`、自分の PC だけ）、`DeviceTokenRotate`（トークンだけ）。どれも権限の表に許可と拒否の行がある。
+   - ルート（P2）: `POST /api/v1/device-connections`（開始）、`POST /api/v1/device-connections/token`（`grant_type` =
+     `device_code` | `loopback`）、`GET /api/v1/user/device-connections/pending?user_code=`、`POST …/decide`、`POST …/loopback`、
+     `GET /api/v1/user/devices`、`DELETE /api/v1/user/devices/{id}`、`POST /api/v1/user/device-token/rotate`。
+   - 数え方: 結果ごとに構造化ログの出来事 `forge.device.connect_started` / `.connected`（`flow`）/ `.decided` /
+     `.loopback_approved` / `.revoked` / `.rotated`（`request_id` 付き）。`/metrics` の口は未実装（`Metrics` は PLANNED）なので、
+     数はログから数える。
+9. **P2（ルート）で必ず満たすこと**（P1 のレビューで決めた要件。P2 で実装済み）:
    - 匿名の開始（デバイスコードの開始、ループバックの交換）には **送信元アドレスごとの回数の制限** を付ける（429、登録済みのコード）。
    - 承認の画面（`/-/connect` とデバイスコードの入力）は **POST だけ**で決め、**CSRF の対策**（セッションに結びつくトークンと
      Origin の確認）を付ける。GET は同意の画面を出すだけで何も書かない。
    - 同意の画面には **PC 名と戻し先のポート**（ループバック）、PC 名・要求元 IP・コード（デバイスコード）を出す。
    - デバイスコードで要求元のアドレスと承認する人のアドレスが違うときは、警告だけでなく **明示の 2 度目の確認**（「別の場所の PC を
      承認します」のチェック）を求めてから承認する。
+   - 実装（P2）: 開始とトークンの要求はアドレスごとに 1 分 20 回（それぞれ別に数える。超えると FG-WEB-0010、`Retry-After`）。
+     承認は POST だけで、セッションの CSRF の確認（`X-GitStation-CSRF` と Origin、`crate::csrf`）を通る。ループバックの同意の POST は
+     画面に出した PC 名とポートを送り返し、コードはそれに結びつく。2 度目の確認は `confirm_other_address: true`
+     （無ければ FG-AUTH-0036、何も書かない）。同意とコード入力の画面そのもの（SPA）は P3。
 
 ## Alternatives Considered
 

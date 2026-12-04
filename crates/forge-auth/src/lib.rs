@@ -152,9 +152,9 @@ pub use model::{
 };
 pub use portal::{portal_admin_menu, portal_may, portal_reader, PortalWidgetCtx};
 pub use prove::{
-    prove, AccountFacts, Authorized, CheckNamespaceGrantCtx, CheckRunCtx, GroupCtx, GroupMemberCtx,
-    GroupTransferCtx, InstanceCtx, JobSelfCtx, LoadedGroup, LoadedMembership, LoadedNamespace,
-    LoadedParent, LoadedProject, LoadedProtection, LoadedTarget, LoadedTombstone,
+    prove, AccountFacts, Authorized, CheckNamespaceGrantCtx, CheckRunCtx, DeviceCtx, GroupCtx,
+    GroupMemberCtx, GroupTransferCtx, InstanceCtx, JobSelfCtx, LoadedGroup, LoadedMembership,
+    LoadedNamespace, LoadedParent, LoadedProject, LoadedProtection, LoadedTarget, LoadedTombstone,
     LoadedTransferTarget, LoadedUserNamespace, NotificationPreferencesCtx, ParentCtx,
     PinnedCopyCtx, ProjectCtx, ProjectEventsCtx, ProjectMemberCtx, RefProtectionCtx, ResolvedCtx,
     ResourceCtx, RunnerJobCtx, ServiceAccountCtx, ServiceAccountTokenCtx,

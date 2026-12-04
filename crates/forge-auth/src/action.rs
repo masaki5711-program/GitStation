@@ -262,6 +262,24 @@ actions! {
     /// (a session never rotates one), `api` scope. Not a token minting a
     /// token: same device, scopes and is_agent; forge-db refuses any other.
     DeviceTokenRotate,
+    /// A PC starts a device-code connection (`POST
+    /// /api/v1/device-connections`, ADR-0044 §2): public — the PC has no
+    /// credential yet; counted per source address (§9).
+    DeviceConnectStart,
+    /// A PC receives its device and two tokens (`POST
+    /// /api/v1/device-connections/token`): the device-code poll or the
+    /// loopback code exchange with its PKCE verifier (ADR-0044 §1–§2).
+    /// Public — the code is the proof; counted per source address (§9).
+    DeviceConnectToken,
+    /// The signed-in person approves or denies a PC connection (the
+    /// loopback consent, the device-code entry): **sessions only**, never a
+    /// token (ADR-0044 §3).
+    DeviceConnectApprove,
+    /// One's own connected PCs (`read_api`).
+    DeviceList,
+    /// Disconnect one of one's own PCs: the device and all its tokens
+    /// (`api`, ADR-0044 §6).
+    DeviceRevoke,
     // --- REST API: delegation of approvals (ADR-0038 §3.5) ---
     /// `GET /api/v1/user/approval-delegation`: one's own delegation and
     /// the delegations naming oneself (`read_api`); nobody else's,
@@ -869,6 +887,8 @@ impl Action {
                 | Action::WebShell
                 | Action::ClientInstallerRead
                 | Action::WebLogin
+                | Action::DeviceConnectStart
+                | Action::DeviceConnectToken
                 | Action::OidcBackchannelLogout
         )
     }
@@ -891,6 +911,7 @@ impl Action {
                 | Action::SessionLogout
                 | Action::TokenCreate
                 | Action::SshKeyAdd
+                | Action::DeviceConnectApprove
                 | Action::ApprovalDelegationManage
                 | Action::SessionList
                 | Action::SessionRevoke
@@ -942,6 +963,8 @@ impl Action {
                 // Plan 20 W1: a wiki is linked by a person.
                 | Action::ProjectWikiLink
                 | Action::PersonalNotesCreate
+                // Plan 24 P2: a person connects their own PC.
+                | Action::DeviceConnectApprove
                 | Action::MemberManage
                 | Action::UserDisable
                 // ADR-0021 amendment 2026-11-20: another person's positions
@@ -1045,6 +1068,9 @@ impl Action {
             | Action::SessionRead
             | Action::TokenCreate
             | Action::SshKeyAdd
+            | Action::DeviceConnectApprove
+            | Action::DeviceConnectStart
+            | Action::DeviceConnectToken
             | Action::ApprovalDelegationManage
             | Action::SessionList
             | Action::SessionRevoke
@@ -1103,6 +1129,7 @@ impl Action {
             | Action::GroupRead
             | Action::GroupList
             | Action::TokenList
+            | Action::DeviceList
             | Action::SshKeyList
             | Action::ApprovalDelegationRead
             | Action::NotificationPreferencesRead
@@ -1165,6 +1192,7 @@ impl Action {
             | Action::TokenRevoke
             | Action::SshKeyDelete
             | Action::DeviceTokenRotate
+            | Action::DeviceRevoke
             | Action::NotificationPreferencesWrite
             | Action::NotificationInboxUpdate
             | Action::AdminSessionRevoke
@@ -1317,6 +1345,9 @@ impl Action {
             | Action::SshKeyAdd
             | Action::SshKeyDelete
             | Action::DeviceTokenRotate
+            | Action::DeviceRevoke
+            | Action::DeviceList
+            | Action::DeviceConnectApprove
             | Action::ApprovalDelegationRead
             | Action::ApprovalDelegationManage
             | Action::UserCreate
@@ -1417,6 +1448,8 @@ impl Action {
             | Action::AdminSessionList
             | Action::AdminSessionRevoke
             | Action::WebLogin
+            | Action::DeviceConnectStart
+            | Action::DeviceConnectToken
             | Action::SessionCreate
             | Action::SessionContinue
             | Action::SessionLogout
@@ -1520,6 +1553,9 @@ impl Action {
             | Action::SshKeyAdd
             | Action::SshKeyDelete
             | Action::DeviceTokenRotate
+            | Action::DeviceRevoke
+            | Action::DeviceList
+            | Action::DeviceConnectApprove
             | Action::ApprovalDelegationRead
             | Action::ApprovalDelegationManage
             | Action::UserCreate
@@ -1611,6 +1647,8 @@ impl Action {
             | Action::AdminSessionList
             | Action::AdminSessionRevoke
             | Action::WebLogin
+            | Action::DeviceConnectStart
+            | Action::DeviceConnectToken
             | Action::SessionCreate
             | Action::SessionContinue
             | Action::SessionLogout

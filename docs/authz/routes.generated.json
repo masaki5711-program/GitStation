@@ -828,6 +828,24 @@
     "word": "fixed"
   },
   {
+    "action": "DeviceConnectStart",
+    "method": "POST",
+    "path": "/api/v1/device-connections",
+    "people_only": false,
+    "public": true,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "DeviceConnectToken",
+    "method": "POST",
+    "path": "/api/v1/device-connections/token",
+    "people_only": false,
+    "public": true,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "GroupList",
     "method": "GET",
     "path": "/api/v1/groups",
@@ -2745,6 +2763,60 @@
     "word": "fixed"
   },
   {
+    "action": "DeviceConnectApprove",
+    "method": "POST",
+    "path": "/api/v1/user/device-connections/decide",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "DeviceConnectApprove",
+    "method": "POST",
+    "path": "/api/v1/user/device-connections/loopback",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "DeviceConnectApprove",
+    "method": "GET",
+    "path": "/api/v1/user/device-connections/pending",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "DeviceTokenRotate",
+    "method": "POST",
+    "path": "/api/v1/user/device-token/rotate",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "DeviceList",
+    "method": "GET",
+    "path": "/api/v1/user/devices",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "DeviceRevoke",
+    "method": "DELETE",
+    "path": "/api/v1/user/devices/{id}",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "UserMergeRequestList",
     "method": "GET",
     "path": "/api/v1/user/merge-requests",
@@ -3485,10 +3557,6 @@
   },
   {
     "action": "RuleInjectLesson",
-    "planned": true
-  },
-  {
-    "action": "DeviceTokenRotate",
     "planned": true
   },
   {

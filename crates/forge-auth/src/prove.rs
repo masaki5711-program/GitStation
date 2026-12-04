@@ -98,8 +98,8 @@ use crate::model::{
 };
 
 pub use crate::contexts::{
-    CheckNamespaceGrantCtx, CheckRunCtx, GroupCtx, GroupMemberCtx, GroupTransferCtx, JobSelfCtx,
-    LoadedGroup, LoadedMembership, LoadedParent, LoadedProtection, LoadedTombstone,
+    CheckNamespaceGrantCtx, CheckRunCtx, DeviceCtx, GroupCtx, GroupMemberCtx, GroupTransferCtx,
+    JobSelfCtx, LoadedGroup, LoadedMembership, LoadedParent, LoadedProtection, LoadedTombstone,
     LoadedTransferTarget, LoadedUserNamespace, NotificationPreferencesCtx, ParentCtx,
     PinnedCopyCtx, ProjectEventsCtx, ProjectMemberCtx, RefProtectionCtx, RunnerJobCtx,
     ServiceAccountCtx, ServiceAccountTokenCtx, ServiceAccountTokenRequestCtx, SessionCtx, TokenCtx,

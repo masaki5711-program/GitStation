@@ -141,6 +141,11 @@ pub struct AppState {
     pub login_limiter: Arc<routes::auth::LoginLimiter>,
     /// The callback's rate limit per peer (`FG-WEB-0010`, counted apart).
     pub callback_limiter: Arc<routes::auth::LoginLimiter>,
+    /// The device-code start's limit per source address (plan 24 P2,
+    /// ADR-0044 §9; `FG-WEB-0010`).
+    pub device_start_limiter: Arc<routes::auth::LoginLimiter>,
+    /// The PC token requests' limit per source address (counted apart).
+    pub device_token_limiter: Arc<routes::auth::LoginLimiter>,
     /// `resolve?prefix=true`'s rate limit per caller (M2 MR6, `FG-WEB-0010`).
     pub resolve_limiter: Arc<routes::namespaces::PrefixLimiter>,
     /// The user search's rate limit per caller (M2 MR6, `FG-WEB-0010`).
@@ -239,6 +244,8 @@ impl AppState {
             oidc: None,
             login_limiter: Arc::default(),
             callback_limiter: Arc::default(),
+            device_start_limiter: Arc::default(),
+            device_token_limiter: Arc::default(),
             resolve_limiter: Arc::default(),
             search_limiter: Arc::new(routes::directory::search_limiter()),
             act_as: None,
@@ -514,8 +521,6 @@ pub const PLANNED: &[Action] = &[
     // Plan 16 §4 (A4): the lesson injection lands with A10 (the
     // builder's routes with A7, the marketplace's with A5).
     Action::RuleInjectLesson,
-    // Plan 24 P2 (ADR-0044): the device token's rotation route.
-    Action::DeviceTokenRotate,
 ];
 
 /// Actions decided inside another route's handler, never a route's own
@@ -2055,6 +2060,79 @@ fn account_routes(registry: Registry<AppState>) -> Registry<AppState> {
             t::revoke,
         )
         .responds_no_content(Verb::Delete, t::ONE)
+        // Plan 24 P2 (ADR-0044): connecting a PC.
+        .route(
+            Verb::Post,
+            routes::devices::START,
+            Action::DeviceConnectStart,
+            "A PC starts a device-code connection (public; per-address limit; the device code once)",
+            routes::devices::start,
+        )
+        .responds::<routes::devices::StartAnswer>(Verb::Post, routes::devices::START)
+        .route(
+            Verb::Post,
+            routes::devices::TOKEN,
+            Action::DeviceConnectToken,
+            "A PC polls with its device code or exchanges its loopback code and PKCE verifier (public; per-address limit; the two tokens once)",
+            routes::devices::token,
+        )
+        .responds::<routes::devices::TokenAnswer>(Verb::Post, routes::devices::TOKEN)
+        .route_with(
+            Verb::Get,
+            routes::devices::PENDING,
+            Action::DeviceConnectApprove,
+            "The pending device-code connection a user code names, for the approval page (sessions only)",
+            routes::devices::Own,
+            routes::devices::pending,
+        )
+        .responds::<routes::devices::PendingBody>(Verb::Get, routes::devices::PENDING)
+        .route_with_body(
+            Verb::Post,
+            routes::devices::DECIDE,
+            Action::DeviceConnectApprove,
+            "Approve or deny a device-code connection (sessions only; another address needs confirm_other_address)",
+            routes::devices::MAX_BODY,
+            routes::devices::OwnWith,
+            routes::devices::decide,
+        )
+        .responds::<routes::devices::DecidedBody>(Verb::Post, routes::devices::DECIDE)
+        .route_with_body(
+            Verb::Post,
+            routes::devices::LOOPBACK,
+            Action::DeviceConnectApprove,
+            "Consent to a loopback PC connection: the redirect to 127.0.0.1 / [::1] with a one-time code (sessions only)",
+            routes::devices::MAX_BODY,
+            routes::devices::OwnWith,
+            routes::devices::loopback,
+        )
+        .responds::<routes::devices::RedirectBody>(Verb::Post, routes::devices::LOOPBACK)
+        .route_with(
+            Verb::Get,
+            routes::devices::COLLECTION,
+            Action::DeviceList,
+            "The caller's connected PCs",
+            routes::devices::Own,
+            routes::devices::list,
+        )
+        .responds::<routes::devices::DeviceList>(Verb::Get, routes::devices::COLLECTION)
+        .route_with(
+            Verb::Delete,
+            routes::devices::ONE,
+            Action::DeviceRevoke,
+            "Disconnect one of the caller's PCs: the PC and all its tokens are revoked",
+            routes::devices::DeviceToRevoke,
+            routes::devices::revoke,
+        )
+        .responds_no_content(Verb::Delete, routes::devices::ONE)
+        .route_with(
+            Verb::Post,
+            routes::devices::ROTATE,
+            Action::DeviceTokenRotate,
+            "Replace the presented device token with a new one (a device token only; the secret once)",
+            routes::devices::PresentedToken,
+            routes::devices::rotate,
+        )
+        .responds_created::<routes::devices::DeviceTokenBody>(Verb::Post, routes::devices::ROTATE)
         .route_with(
             Verb::Get,
             s::OWN,

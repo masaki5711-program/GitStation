@@ -1,25 +1,19 @@
-//! Connecting a PC (plan 24 P1, ADR-0044): the domain commands over
-//! `forge_db::devices`. The routes, their own actions and permission-matrix
-//! rows come with P2; until then each command takes the proof of the
-//! decision it already is:
+//! Connecting a PC (plan 24, ADR-0044): the domain commands over
+//! `forge_db::devices`, each on the proof of its own action (P2):
 //!
-//! - approving a PC in the browser — the loopback flow's 「接続する」
-//!   (primary) or the device code's approve / deny (fallback) — and reading the pending authorization for
-//!   the approval page) is creating device tokens for oneself:
-//!   `TokenCreate` on the owner with exactly [`DEVICE_SCOPES`] — a session's
-//!   only, one's own, never `admin` (`authorize()`);
-//! - the owner's PCs are a view of their tokens: `TokenList`;
-//! - disconnecting a PC is revoking its tokens: `TokenRevoke` on one of the
-//!   PC's tokens (the loader picks it), and the command revokes that
-//!   token's PC;
-//! - starting and polling are the PC's, anonymous (P2 makes them public
-//!   actions); a rotation is decided by its own action `DeviceTokenRotate`
-//!   (a token only, one's own; the command rotates exactly the request's
-//!   token).
+//! - `DeviceConnectStart` / `DeviceConnectToken` (public, on
+//!   `InstanceCtx`): the PC starts a device-code connection, polls with its
+//!   device code, or exchanges its loopback code and PKCE verifier;
+//! - `DeviceConnectApprove` (a person's session, on their own
+//!   `TokenOwnerCtx`): the loopback consent, and the device code's pending
+//!   view and approve / deny;
+//! - `DeviceList` (`TokenOwnerCtx`) and `DeviceRevoke` (`DeviceCtx`): one's
+//!   own PCs;
+//! - `DeviceTokenRotate` (`TokenCtx` of the presented token).
 
 use std::net::IpAddr;
 
-use forge_auth::{Action, Authorized, Credential, TokenCtx, TokenOwnerCtx, TokenRequestCtx};
+use forge_auth::{Action, Authorized, Credential, DeviceCtx, InstanceCtx, TokenCtx, TokenOwnerCtx};
 use forge_core::device_code;
 use forge_core::UserId;
 use forge_db::change::{Actor, ChangeContext};
@@ -37,20 +31,6 @@ pub use forge_db::devices::{
 };
 pub use forge_db::tokens::Issued as IssuedDeviceToken;
 
-/// The proof's scopes are the device tokens' (any other set was decided
-/// for another request: a programming error, never a pass).
-fn require_device_scopes(proof: &Authorized<TokenRequestCtx>) -> Result<(), ForgeError> {
-    let scopes = proof.ctx().scopes();
-    let same =
-        scopes.len() == DEVICE_SCOPES.len() && DEVICE_SCOPES.iter().all(|s| scopes.contains(s));
-    if same {
-        return Ok(());
-    }
-    Err(ForgeError::new(ErrorCode::Internal)
-        .with_context("reason", "proof_scope_mismatch")
-        .with_context("action", proof.action().name()))
-}
-
 fn user_code(raw: &str) -> Result<device_code::UserCode, ForgeError> {
     device_code::parse_user_code(raw).map_err(|_| {
         ForgeError::new(ErrorCode::DeviceCodeInvalid).with_context("reason", "malformed_user_code")
@@ -65,25 +45,29 @@ fn anonymous(request: &WriteRequest, source_ip: Option<IpAddr>) -> ChangeContext
 }
 
 impl Hosting {
-    /// A PC starts an authorization (anonymous; `source_ip` is the PC's
-    /// address, shown on the approval page).
+    /// A PC starts a device-code connection (`DeviceConnectStart`;
+    /// `source_ip` is the PC's address, shown on the approval page).
     pub async fn start_device_authorization(
         &self,
+        proof: &Authorized<InstanceCtx>,
         request: &WriteRequest,
         source_ip: Option<IpAddr>,
         client_name: &str,
     ) -> Result<Started, ForgeError> {
+        require(proof.action(), Action::DeviceConnectStart)?;
         devices::start(&self.db, &anonymous(request, source_ip), client_name).await
     }
 
-    /// The PC polls with its device code (anonymous). A malformed code is
-    /// `FG-AUTH-0033 reason=malformed_device_code`.
+    /// The PC polls with its device code (`DeviceConnectToken`). A
+    /// malformed code is `FG-AUTH-0033 reason=malformed_device_code`.
     pub async fn poll_device_authorization(
         &self,
+        proof: &Authorized<InstanceCtx>,
         request: &WriteRequest,
         source_ip: Option<IpAddr>,
         device_code: &str,
     ) -> Result<Poll, ForgeError> {
+        require(proof.action(), Action::DeviceConnectToken)?;
         let code = device_code::parse_device_code(device_code).map_err(|_| {
             ForgeError::new(ErrorCode::DeviceCodeInvalid)
                 .with_context("reason", "malformed_device_code")
@@ -91,30 +75,30 @@ impl Hosting {
         devices::poll(&self.db, &anonymous(request, source_ip), &code).await
     }
 
-    /// The loopback flow (primary): the person pressed 「接続する」 on
-    /// `/-/connect` (`TokenCreate` with the device scopes: a session's,
-    /// one's own). The answer's code goes only into
+    /// The loopback consent (`DeviceConnectApprove`, the person's session):
+    /// the answer's code goes only into
     /// `forge_core::device_code::loopback_redirect`.
     pub async fn approve_loopback(
         &self,
-        proof: &Authorized<TokenRequestCtx>,
+        proof: &Authorized<TokenOwnerCtx>,
         request: &WriteRequest,
         source_ip: Option<IpAddr>,
         loopback: &LoopbackRequest,
     ) -> Result<LoopbackApproved, ForgeError> {
-        require(proof.action(), Action::TokenCreate)?;
-        require_device_scopes(proof)?;
+        require(proof.action(), Action::DeviceConnectApprove)?;
         let user = caller(proof)?;
         let mut ctx = change_context(request, proof.principal(), user);
         ctx.source_ip = source_ip;
         devices::approve_loopback(&self.db, &ctx, *proof.id(), loopback).await
     }
 
-    /// gstn exchanges the redirected code, its PKCE verifier and the port
-    /// it listened on (anonymous). A malformed code is `FG-AUTH-0033
-    /// reason=malformed_code`.
+    /// gstn exchanges the redirected code, its PKCE verifier and the host
+    /// and port it listened on (`DeviceConnectToken`). A malformed code is
+    /// `FG-AUTH-0033 reason=malformed_code`.
+    #[allow(clippy::too_many_arguments)] // the exchange's own inputs
     pub async fn exchange_loopback_code(
         &self,
+        proof: &Authorized<InstanceCtx>,
         request: &WriteRequest,
         source_ip: Option<IpAddr>,
         code: &str,
@@ -122,6 +106,7 @@ impl Hosting {
         redirect_host: LoopbackHost,
         redirect_port: u16,
     ) -> Result<Connected, ForgeError> {
+        require(proof.action(), Action::DeviceConnectToken)?;
         let code = device_code::parse_auth_code(code).map_err(|_| {
             ForgeError::new(ErrorCode::DeviceCodeInvalid).with_context("reason", "malformed_code")
         })?;
@@ -137,30 +122,29 @@ impl Hosting {
     }
 
     /// The pending authorization the typed `code` names, for the approval
-    /// page (`TokenCreate` with the device scopes; `None`: none pending).
+    /// page (`DeviceConnectApprove`; `None`: none pending).
     pub async fn pending_device_authorization(
         &self,
-        proof: &Authorized<TokenRequestCtx>,
+        proof: &Authorized<TokenOwnerCtx>,
         code: &str,
     ) -> Result<Option<PendingAuthorization>, ForgeError> {
-        require(proof.action(), Action::TokenCreate)?;
-        require_device_scopes(proof)?;
+        require(proof.action(), Action::DeviceConnectApprove)?;
         devices::pending(&self.db, &user_code(code)?).await
     }
 
     /// Approve or deny the PC the typed `code` names, as the proof's owner
-    /// (`TokenCreate` with the device scopes: a session's, one's own).
-    /// `source_ip` is the browser's address (the IP mismatch warning).
+    /// (`DeviceConnectApprove`). `source_ip` is the browser's address: an
+    /// approval from another address than the PC's needs
+    /// [`DeviceDecision::ApproveOtherAddress`] (`FG-AUTH-0036`).
     pub async fn decide_device_authorization(
         &self,
-        proof: &Authorized<TokenRequestCtx>,
+        proof: &Authorized<TokenOwnerCtx>,
         request: &WriteRequest,
         source_ip: Option<IpAddr>,
         code: &str,
         decision: DeviceDecision,
     ) -> Result<Decided, ForgeError> {
-        require(proof.action(), Action::TokenCreate)?;
-        require_device_scopes(proof)?;
+        require(proof.action(), Action::DeviceConnectApprove)?;
         let user = caller(proof)?;
         let code = user_code(code)?;
         let mut ctx = change_context(request, proof.principal(), user);
@@ -168,50 +152,34 @@ impl Hosting {
         devices::decide(&self.db, &ctx, *proof.id(), &code, decision).await
     }
 
-    /// The proof's owner's PCs (`TokenList`), newest first.
+    /// The proof's owner's PCs (`DeviceList`), newest first.
     pub async fn devices(
         &self,
         proof: &Authorized<TokenOwnerCtx>,
     ) -> Result<Vec<DeviceInfo>, ForgeError> {
-        require(proof.action(), Action::TokenList)?;
+        require(proof.action(), Action::DeviceList)?;
         devices::list(&self.db, *proof.id()).await
     }
 
-    /// The device of token `token_id` and its owner, for the disconnect
-    /// route's loader (`None`: absent or not a device token).
-    pub async fn device_of_token(
-        &self,
-        token_id: i64,
-    ) -> Result<Option<(i64, UserId)>, ForgeError> {
-        devices::device_of_token(&self.db, token_id).await
+    /// The owner of device `device_id`, for the disconnect route's loader
+    /// (`None`: absent).
+    pub async fn device_owner(&self, device_id: i64) -> Result<Option<UserId>, ForgeError> {
+        devices::owner(&self.db, device_id).await
     }
 
-    /// Disconnect the PC of the proof's token (`TokenRevoke`): the PC and
-    /// all its tokens are revoked. A token bound to no PC is not found
-    /// (`resource=device`).
+    /// Disconnect the proof's PC (`DeviceRevoke`): the PC and all its
+    /// tokens are revoked.
     pub async fn revoke_device(
         &self,
-        proof: &Authorized<TokenCtx>,
+        proof: &Authorized<DeviceCtx>,
         request: &WriteRequest,
     ) -> Result<DeviceRevokeOutcome, ForgeError> {
-        require(proof.action(), Action::TokenRevoke)?;
+        require(proof.action(), Action::DeviceRevoke)?;
         let user = caller(proof)?;
-        let Some((device_id, owner)) = devices::device_of_token(&self.db, *proof.id()).await?
-        else {
-            return Err(ForgeError::new(ErrorCode::NotFound)
-                .with_context("resource", "device")
-                .with_context("reason", "absent"));
-        };
-        // A token's owner never changes, so the proof's owner is the PC's.
-        if owner != proof.ctx().owner() {
-            return Err(ForgeError::new(ErrorCode::Internal)
-                .with_context("reason", "device_owner_mismatch")
-                .with_context("device_id", device_id));
-        }
         devices::revoke(
             &self.db,
             &change_context(request, proof.principal(), user),
-            device_id,
+            *proof.id(),
         )
         .await
     }

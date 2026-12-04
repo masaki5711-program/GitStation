@@ -279,6 +279,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::DeviceCodeInvalid
         | ErrorCode::DeviceTokenRotationRefused
         | ErrorCode::DeviceTokenReuseDetected
+        | ErrorCode::DeviceApprovalNeedsConfirmation
         | ErrorCode::OrgClaimsInvalid
         | ErrorCode::OrgBindingInvalid
         | ErrorCode::OrgUnitNotInMaster

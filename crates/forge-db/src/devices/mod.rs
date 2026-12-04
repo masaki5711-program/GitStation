@@ -288,8 +288,19 @@ pub async fn pending(db: &Db, code: &UserCode) -> Result<Option<PendingAuthoriza
 /// The person's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
+    /// Approve; refused when the browser's address is not the PC's
+    /// (`FG-AUTH-0036`): the person must confirm (ADR-0044 §9).
     Approve,
+    /// Approve, the person having confirmed that the PC is elsewhere (the
+    /// second confirmation after `FG-AUTH-0036`).
+    ApproveOtherAddress,
     Deny,
+}
+
+impl Decision {
+    fn approves(self) -> bool {
+        matches!(self, Decision::Approve | Decision::ApproveOtherAddress)
+    }
 }
 
 /// What [`decide`] wrote.
@@ -310,7 +321,9 @@ pub struct Decided {
 /// token (approval is a session's, ADR-0044 §1; `authorize()` decides it
 /// first, this is the backstop); `FG-AUTH-0033 reason=unknown_user_code`
 /// (no pending authorization has the code) or `reason=expired` (it is
-/// marked expired); `FG-AUTH-0008 reason=owner_not_human` /
+/// marked expired); `FG-AUTH-0036 reason=address_mismatch` for
+/// [`Decision::Approve`] from another address than the PC's (nothing
+/// written); `FG-AUTH-0008 reason=owner_not_human` /
 /// `owner_disabled` for an approval by an account that may not hold device
 /// tokens.
 pub async fn decide(
@@ -351,7 +364,7 @@ pub async fn decide(
             .require_recorded("device_authorization.expired")?;
         return Err(invalid("expired").with_context("authorization", id));
     }
-    if decision == Decision::Approve {
+    if decision.approves() {
         let owner: Option<(String, String)> = tx
             .step(|c| async move {
                 sqlx::query_as("SELECT kind, state FROM forge.users WHERE id = $1 FOR SHARE")
@@ -376,8 +389,14 @@ pub async fn decide(
         (Some(a), Some(b)) => !same_ip(a, b),
         _ => false,
     };
+    if ip_mismatch && decision == Decision::Approve {
+        tx.rollback("device_authorization.approved").await;
+        return Err(ForgeError::new(ErrorCode::DeviceApprovalNeedsConfirmation)
+            .with_context("reason", "address_mismatch")
+            .with_context("authorization", id));
+    }
     let (state, approved_by, action) = match decision {
-        Decision::Approve => (
+        Decision::Approve | Decision::ApproveOtherAddress => (
             "approved",
             Some(approver.get()),
             "device_authorization.approved",
@@ -385,7 +404,7 @@ pub async fn decide(
         Decision::Deny => ("denied", None, "device_authorization.denied"),
     };
     let ip = match decision {
-        Decision::Approve => approver_ip.as_deref(),
+        Decision::Approve | Decision::ApproveOtherAddress => approver_ip.as_deref(),
         Decision::Deny => None,
     };
     let request = ctx.request_id.as_str();
@@ -412,6 +431,7 @@ pub async fn decide(
             "authorization_id": id,
             "user_id": approver.get(),
             "ip_mismatch": ip_mismatch,
+            "other_address_confirmed": decision == Decision::ApproveOtherAddress,
         }),
     )))
     .await?

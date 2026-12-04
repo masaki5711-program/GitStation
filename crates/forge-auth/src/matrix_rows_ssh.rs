@@ -105,4 +105,35 @@ pub(crate) const SSH_ROWS: &[Row] = &[
     row(A::DeviceTokenRotate, W::AdminTokenApi, F::ForeignToken, deny(E::NotFound)),
     row(A::DeviceTokenRotate, W::Anonymous, F::OwnToken, deny(E::Unauthenticated)),
     row(A::DeviceTokenRotate, W::SshKeyDeveloper, F::OwnToken, deny(E::InsufficientScope)),
+    // --- plan 24 P2 (ADR-0044): connecting, listing and disconnecting PCs ---
+    // Start and token: public (the PC has no credential; the code is the
+    // proof), whoever calls.
+    row(A::DeviceConnectStart, W::Anonymous, F::Instance, Allow),
+    row(A::DeviceConnectStart, W::Disabled, F::Instance, Allow),
+    row(A::DeviceConnectStart, W::DevTokenReadRepository, F::Instance, Allow),
+    row(A::DeviceConnectToken, W::Anonymous, F::Instance, Allow),
+    row(A::DeviceConnectToken, W::Disabled, F::Instance, Allow),
+    row(A::DeviceConnectToken, W::DevTokenApi, F::Instance, Allow),
+    // Approve: a person's own session only; a token never connects a PC.
+    row(A::DeviceConnectApprove, W::Reporter, F::OwnToken, Allow),
+    row(A::DeviceConnectApprove, W::Admin, F::OwnToken, Allow),
+    row(A::DeviceConnectApprove, W::DevTokenApi, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceConnectApprove, W::AdminTokenAdmin, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceConnectApprove, W::SshKeyDeveloper, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceConnectApprove, W::Admin, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceConnectApprove, W::Anonymous, F::OwnToken, deny(E::Unauthenticated)),
+    row(A::DeviceConnectApprove, W::Disabled, F::OwnToken, deny(E::AccountDisabled)),
+    // One's own PCs, for nobody else (administrators included).
+    row(A::DeviceList, W::Reporter, F::OwnToken, Allow),
+    row(A::DeviceList, W::OwnerTokenReadApi, F::OwnToken, Allow),
+    row(A::DeviceList, W::DevTokenReadRepository, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceList, W::Reporter, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceList, W::Admin, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceList, W::Anonymous, F::OwnToken, deny(E::Unauthenticated)),
+    row(A::DeviceRevoke, W::Reporter, F::OwnToken, Allow),
+    row(A::DeviceRevoke, W::DevTokenApi, F::OwnToken, Allow),
+    row(A::DeviceRevoke, W::DevTokenReadRepository, F::OwnToken, deny(E::InsufficientScope)),
+    row(A::DeviceRevoke, W::Reporter, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceRevoke, W::AdminTokenApi, F::ForeignToken, deny(E::NotFound)),
+    row(A::DeviceRevoke, W::Disabled, F::OwnToken, deny(E::AccountDisabled)),
 ];

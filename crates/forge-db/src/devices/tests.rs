@@ -1320,3 +1320,48 @@ async fn sweep_expires_stale_authorizations() {
     assert_eq!(again.done, 0);
     t.drop_now().await;
 }
+
+#[tokio::test]
+async fn approval_from_another_address_needs_an_explicit_confirmation() {
+    let t = FreshDb::migrated().await;
+    let alice = human(&t, "alice").await;
+    let mut su = t.superuser().await;
+    let s = started(&t, "req-conf-1").await;
+    // The browser is elsewhere: a plain approval is refused, nothing written.
+    let err = decide(
+        &t.db,
+        &person(alice, "req-conf-2", BROWSER_IP),
+        alice,
+        &s.user_code,
+        Decision::Approve,
+    )
+    .await
+    .expect_err("needs the second confirmation");
+    assert_reason(
+        &err,
+        ErrorCode::DeviceApprovalNeedsConfirmation,
+        "address_mismatch",
+    );
+    assert_eq!(state_of(&mut su, s.authorization_id).await, "pending");
+    assert!(audit_actions(&mut su, "req-conf-2").await.is_empty());
+    // Confirmed: approved, the mismatch recorded.
+    let decided = decide(
+        &t.db,
+        &person(alice, "req-conf-3", BROWSER_IP),
+        alice,
+        &s.user_code,
+        Decision::ApproveOtherAddress,
+    )
+    .await
+    .expect("confirmed");
+    assert!(decided.ip_mismatch);
+    assert_eq!(state_of(&mut su, s.authorization_id).await, "approved");
+    let confirmed: Option<bool> = sqlx::query_scalar(
+        "SELECT (details->>'other_address_confirmed')::boolean FROM forge.audit_log WHERE request_id = 'req-conf-3'",
+    )
+    .fetch_one(&mut su)
+    .await
+    .expect("audit");
+    assert_eq!(confirmed, Some(true));
+    t.drop_now().await;
+}

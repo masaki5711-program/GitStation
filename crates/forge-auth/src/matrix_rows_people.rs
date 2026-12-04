@@ -55,7 +55,7 @@ const SA_TOKEN: F = F::ServiceAccountTokenRequest {
 };
 
 #[rustfmt::skip]
-const GROUPS: [[Row; 2]; 63] = [
+const GROUPS: [[Row; 2]; 64] = [
     both!(A::ProjectVisibilityChange, OWNER.0, OWNER.1, F::MakeInternal),
     both!(A::ProtectedRefManage, MAINTAINER.0, MAINTAINER.1, F::ProtectionChange { from: None, to: Some(R::Maintainer) }),
     both!(A::ProjectTransfer, OWNER.0, OWNER.1, F::Transfer { target: Some(R::Owner) }),
@@ -149,6 +149,8 @@ const GROUPS: [[Row; 2]; 63] = [
     // ADR-0038 §3.4–§3.6: approvers (an Owner's) and one's delegation.
     both!(A::DeployApproversManage, OWNER.0, OWNER.1, F::PrivateProject),
     both!(A::ApprovalDelegationManage, ADMIN_SESSION.0, ADMIN_SESSION.1, F::OwnToken),
+    // Plan 24 P2 (ADR-0044 §3): a PC is connected by a person, in a session.
+    both!(A::DeviceConnectApprove, ADMIN_SESSION.0, ADMIN_SESSION.1, F::OwnToken),
     // M4 C12: a pipeline schedule runs with its owner's (a person's) rights.
     both!(A::PipelineScheduleManage, MAINTAINER.0, MAINTAINER.1, F::PrivateProject),
     // M4 C12 review: a protected pipeline's manual job is a Maintainer's.

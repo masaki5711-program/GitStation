@@ -229,6 +229,40 @@ const ROUTES: &[(&str, &str, &str, Option<&str>)] = &[
         "/api/v1/user/tokens/1",
         None,
     ),
+    // Plan 24 P2: connected PCs.
+    (
+        "GET",
+        "/api/v1/user/device-connections/pending",
+        "/api/v1/user/device-connections/pending?user_code=BCDF-GHJK",
+        None,
+    ),
+    (
+        "POST",
+        "/api/v1/user/device-connections/decide",
+        "/api/v1/user/device-connections/decide",
+        Some(r#"{"user_code":"BCDF-GHJK","decision":"approve"}"#),
+    ),
+    (
+        "POST",
+        "/api/v1/user/device-connections/loopback",
+        "/api/v1/user/device-connections/loopback",
+        Some(
+            r#"{"client_name":"pc","code_challenge":"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM","redirect_port":53700,"state":"s"}"#,
+        ),
+    ),
+    ("GET", "/api/v1/user/devices", "/api/v1/user/devices", None),
+    (
+        "DELETE",
+        "/api/v1/user/devices/{id}",
+        "/api/v1/user/devices/1",
+        None,
+    ),
+    (
+        "POST",
+        "/api/v1/user/device-token/rotate",
+        "/api/v1/user/device-token/rotate",
+        None,
+    ),
     // M4 C13: the SSH keys.
     (
         "GET",

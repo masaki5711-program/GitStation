@@ -525,6 +525,29 @@ impl<R: ResourceCtx, B> Dispatched<R, B> {
             .get::<crate::auth::SessionCredential>()
     }
 
+    /// A public route's JSON body (plan 24 P2: the PC's anonymous start
+    /// and token requests): read and parsed exactly like a body route's
+    /// ([`crate::body::read_json`]: `Content-Type`, size, idle, strict
+    /// JSON), with the proof, the request context and the peer kept for the
+    /// handler. A public action cannot be a [`Registry::route_with_body`]
+    /// route (those must authenticate), so the handler reads it here.
+    pub(crate) async fn into_public_json<T: serde::de::DeserializeOwned>(
+        self,
+        cap: usize,
+    ) -> PublicJson<R, T> {
+        let peer = self.peer();
+        let Admitted {
+            ctx, parts, body, ..
+        } = self.request;
+        let input = crate::body::read_json::<T>(&parts, body, cap).await;
+        PublicJson {
+            proof: self.proof,
+            ctx,
+            peer,
+            input,
+        }
+    }
+
     /// What a write handler keeps across its awaits (the request's body
     /// stream is not `Sync`, so a handler must not hold the `Dispatched`
     /// itself): the proof, the parsed input, the request context and the
@@ -544,6 +567,15 @@ impl<R: ResourceCtx, B> Dispatched<R, B> {
     pub fn into_proof_and_body(self) -> (Authorized<R>, Principal, Body) {
         (self.proof, self.request.principal, self.request.body)
     }
+}
+
+/// A public route's parts with its parsed body
+/// ([`Dispatched::into_public_json`]).
+pub(crate) struct PublicJson<R: ResourceCtx, T> {
+    pub proof: Authorized<R>,
+    pub ctx: Ctx,
+    pub peer: Option<std::net::IpAddr>,
+    pub input: Result<T, ForgeError>,
 }
 
 /// A write handler's part of a [`Dispatched`] ([`Dispatched::into_write`]):
