@@ -16,7 +16,8 @@
 //!   checks run before git writes anything; `FG-AGENT-0020` when the
 //!   repository cannot be prepared, `FG-AGENT-0021` when the record or the
 //!   publication failed after git (the same request again finishes it).
-//!   10 an hour per caller.
+//!   10 an hour per caller, charged once the draft rendered. The push's
+//!   content checks (blob size, secret rules) run on the rendered files.
 
 use axum::http::request::Parts;
 use axum::http::StatusCode;
@@ -271,12 +272,6 @@ pub async fn author(state: AppState, request: Dispatched<ParentCtx, AuthorReques
     let built = async {
         let (_, name) = author_path(&path)?;
         let user = caller(w.proof.principal().user())?;
-        if let Err(retry) = state
-            .part_author_limiter
-            .check(user, std::time::Instant::now())
-        {
-            return Err(state.part_author_limiter.refused(retry));
-        }
         let market = marketplace(&state)?;
         let smart = state.smart_http.as_deref().ok_or_else(|| {
             ForgeError::new(ErrorCode::Internal).with_context("reason", "smart_http_unconfigured")
@@ -289,7 +284,15 @@ pub async fn author(state: AppState, request: Dispatched<ParentCtx, AuthorReques
             smart.git.clone(),
             smart.storage.clone(),
             std::sync::Arc::clone(&push.recorder),
-        );
+        )
+        .with_max_blob_bytes(smart.limits.push_max_blob_bytes);
+        // Charged once the draft rendered (review of 091ddffc).
+        let limiter = &state.part_author_limiter;
+        let charge = || {
+            limiter
+                .check(user, std::time::Instant::now())
+                .map_err(|retry| limiter.refused(retry))
+        };
         let input = &w.input;
         let draft = Draft {
             kind: &input.kind,
@@ -298,7 +301,7 @@ pub async fn author(state: AppState, request: Dispatched<ParentCtx, AuthorReques
             version: &input.version,
         };
         let authored = author
-            .author(&request_of(&w), &w.proof, name, &draft)
+            .author(&request_of(&w), &w.proof, name, &draft, charge)
             .await?;
         json(AuthoredBody {
             version: detail_body(authored.detail),

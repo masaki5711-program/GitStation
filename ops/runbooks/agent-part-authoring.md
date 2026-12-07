@@ -1,4 +1,4 @@
-# Runbook: agent-part-authoring（ブラウザで作った部品が公開できない。関連: FG-AGENT-0020、FG-AGENT-0021）
+# Runbook: agent-part-authoring（ブラウザで作った部品が公開できない。関連: FG-AGENT-0020、FG-AGENT-0021、FG-AGENT-0024）
 
 計画 16 §11.2 P1（ADR-0032 Amendment 2026-12-07 P1）。マーケットプレイスの「部品を作る」は、`POST /api/v1/community-parts/{user}/{name}/author`
 で部品（`part.toml` と Markdown 1 つ）を本人の private プロジェクト `<user>/agent-parts` に書き、コミットと注釈つきタグ `<name>/v<版>`
@@ -10,7 +10,13 @@
 - `FG-AGENT-0020 PartAuthoringRepoUnavailable`（503、alert）: `<user>/agent-parts` を用意できない。git には何も書いていない。
   `reason`: `own_namespace_missing`・`name_taken`・`not_ready`（`state`）・`provision_failed`（`cause_code`）・`purging`。
 - `FG-AGENT-0021 PartAuthoringPublishIncomplete`（503、alert）: コミットとタグは書いたが、記録（`record_failed`）か公開
-  （`publish_failed`）で失敗した。タグは消していない。`cause_code` が元の失敗。
+  （`publish_failed`）で失敗した。タグは消していない。`cause_code` が元の失敗。`main_old`・`main_new` はこの要求が動かした
+  `main`（やり直しの記録に入る。`main_old` が空なら作成）。
+- `FG-AGENT-0024 PartAuthoringLimitReached`（409、info）: ひとりのコミュニティの版（取り消しも数える）が上限
+  （`MAX_VERSIONS_PER_USER`、500）。`count`・`limit`。git には何も書いていない。
+- 書く前の push と同じ検査（サーバー自身の `update-ref` には pre-receive フックが走らないため）: 秘密の規則
+  `FG-GIT-0022`（`first_rule`・`first_path`）、blob の大きさ `FG-GIT-0021`。`main` で `<name>` がファイルなら
+  `FG-GIT-0028 rule=part_dir_is_file`。どれも何も書いていない。
 
 ## Diagnose（読み取りのみ）
 

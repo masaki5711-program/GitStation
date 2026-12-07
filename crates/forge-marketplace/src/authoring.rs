@@ -41,13 +41,25 @@
 //!
 //!   A failure in 5 or 6 is `FG-AGENT-0021` (the tag is kept). The same
 //!   request again finds the tag: when it names the same part digest, was
-//!   tagged by the caller and nobody else pushed it, only the record (when
-//!   missing) and the publication run.
+//!   tagged by the caller (name and e-mail of their account) and nobody
+//!   else pushed it, only the record (when missing, with the `main` update
+//!   the commit made: its parent to it) and the publication run. A second
+//!   request of the same draft that loses the ref transaction to the first
+//!   takes the same path; an `update-ref` that failed after writing (a
+//!   timeout) is read back: the tag at the object just made is success.
+//!
+//! Review of 091ddffc: `Git::update_refs` runs without the push's
+//! pre-receive hook, so step 1 also runs the push's content checks on every
+//! rendered file ([`forge_git::push_scan::check_new_blob`]: the blob size
+//! limit `FG-GIT-0021`, the secret rules `FG-GIT-0022`), and a person has
+//! at most [`MAX_VERSIONS_PER_USER`] community versions (`FG-AGENT-0024`).
+//! The ref updates are decided before the repository is provisioned; the
+//! caller's rate limit is charged once the draft rendered.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use forge_agent::{parse_part, Part, Problem, TreeEntry};
+use forge_agent::{parse_part, plain_text_char, Part, Problem, TreeEntry};
 use forge_auth::{
     authorize_ref_updates, prove, AccountFacts, Action, Authorized, LoadedParent, LoadedProject,
     LoadedUserNamespace, ParentCtx, Principal, ProjectCtx, RefUpdate, RefUpdateCtx, Role,
@@ -63,7 +75,8 @@ use forge_db::repositories::{self, MarkReady};
 use forge_errors::{ErrorCode, ForgeError};
 use forge_git::browse::RepoPath;
 use forge_git::commit::CommitIdentity;
-use forge_git::file_commit::{FilePath, ObjectsChange};
+use forge_git::file_commit::{FilePath, ObjectsChange, MAX_FILE_BYTES};
+use forge_git::push_scan::check_new_blob;
 use forge_git::tag::NewTag;
 use forge_git::{Git, RefChange, StorageRoot};
 
@@ -91,6 +104,10 @@ const MARK_READY_TIMEOUT: Duration = Duration::from_secs(10);
 const ATTEMPTS: u32 = 3;
 /// Attempts to record the push.
 const RECORD_ATTEMPTS: u32 = 2;
+/// A person's community versions (every state) the browser may add to
+/// (each at most [`MAX_BODY_BYTES`] of Markdown: the bound of the parts
+/// repository).
+pub const MAX_VERSIONS_PER_USER: u32 = 500;
 
 /// The kinds a person writes in the browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +227,9 @@ pub fn render(login: &str, name: &str, draft: &Draft<'_>) -> Result<Rendered, Fo
     if description.chars().count() > MAX_DESCRIPTION_CHARS {
         return Err(invalid("description", "too_long"));
     }
-    if description.chars().any(char::is_control) {
+    // Printable text only (review of 091ddffc: no U+2028 / U+2029 / NEL or
+    // invisible format character), the front matter value's own rule.
+    if !description.chars().all(plain_text_char) {
         return Err(invalid("description", "control"));
     }
     let body = draft.body.replace("\r\n", "\n");
@@ -259,10 +278,29 @@ fn entries(rendered: &Rendered) -> Vec<TreeEntry> {
 /// The publication's verdict on `draft` (module docs): writes nothing.
 pub fn check_draft(login: &str, name: &str, draft: &Draft<'_>) -> Result<Verdict, ForgeError> {
     let rendered = render(login, name, draft)?;
-    let (problems, digest) = match parse_part(&entries(&rendered)) {
+    let (mut problems, digest) = match parse_part(&entries(&rendered)) {
         Err(problems) => (problems, None),
         Ok(part) => (community_problems(&part), Some(part.digest.to_string())),
     };
+    // The push's content checks (the same function the author route runs).
+    for (path, content) in &rendered.files {
+        if let Err(e) = check_new_blob(path, content.as_bytes(), MAX_FILE_BYTES as u64) {
+            let rule = e
+                .context()
+                .iter()
+                .find(|(k, _)| *k == "first_rule")
+                .map(|(_, v)| v.clone());
+            problems.push(Problem {
+                code: e.code(),
+                reason: if e.code() == ErrorCode::PushSecretDetected {
+                    "secret_detected"
+                } else {
+                    "blob_too_large"
+                },
+                subject: Some(format!("{} {path}", rule.unwrap_or_default())),
+            });
+        }
+    }
     Ok(Verdict {
         rendered,
         problems,
@@ -279,6 +317,48 @@ fn judged(rendered: &Rendered) -> Result<Part, ForgeError> {
         return Err(problems_error(&problems));
     }
     Ok(part)
+}
+
+/// The push's content checks on every file the server will write
+/// (module docs): the first refusal, waivers logged like the hook's.
+fn pushed_checks(
+    request: &MarketplaceRequest,
+    rendered: &Rendered,
+    max_blob_bytes: u64,
+) -> Result<(), ForgeError> {
+    for (path, content) in &rendered.files {
+        let full = format!("{}/{path}", rendered.name);
+        if let Some(rule) = check_new_blob(&full, content.as_bytes(), max_blob_bytes)? {
+            tracing::info!(
+                target: "forge_marketplace",
+                event = "forge.git.push_check_waived",
+                request_id = %request.request_id,
+                rule,
+                path = %full,
+                "a reviewed false positive (forge:allow-secret) in a browser-authored part"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What a failed `update-ref` left (module docs): the tag at the object
+/// this request made — it was applied after all (a timeout after git
+/// wrote); at another object — another request took the version; none —
+/// nothing changed, build again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterFailure {
+    Applied,
+    TagTaken,
+    Retry,
+}
+
+fn after_failed_update(tag_now: Option<&ObjectId>, made: &ObjectId) -> AfterFailure {
+    match tag_now {
+        Some(t) if t == made => AfterFailure::Applied,
+        Some(_) => AfterFailure::TagTaken,
+        None => AfterFailure::Retry,
+    }
 }
 
 fn repo_unavailable(reason: &'static str) -> ForgeError {
@@ -387,6 +467,15 @@ pub struct PartAuthor {
     git: Git,
     storage: StorageRoot,
     recorder: Arc<dyn PushRecorder>,
+    max_blob_bytes: u64,
+    version_cap: u32,
+}
+
+/// What steps 3 and 4 found.
+enum WriteOutcome {
+    Written(Written),
+    /// Another request created the tag first (maybe the same draft).
+    TagTaken(ObjectId),
 }
 
 impl std::fmt::Debug for PartAuthor {
@@ -408,16 +497,36 @@ impl PartAuthor {
             git,
             storage,
             recorder,
+            max_blob_bytes: MAX_FILE_BYTES as u64,
+            version_cap: MAX_VERSIONS_PER_USER,
         }
     }
 
+    /// The push's blob limit (`git.http.push_max_blob_bytes`; default
+    /// [`MAX_FILE_BYTES`], the lower one applies).
+    #[must_use]
+    pub fn with_max_blob_bytes(mut self, max: u64) -> Self {
+        self.max_blob_bytes = max.min(MAX_FILE_BYTES as u64);
+        self
+    }
+
+    /// Another per-person cap than [`MAX_VERSIONS_PER_USER`] (tests).
+    #[must_use]
+    pub fn with_version_cap(mut self, cap: u32) -> Self {
+        self.version_cap = cap;
+        self
+    }
+
     /// Write `draft` as `@<owner>/<name>` and publish it (module docs).
+    /// `charge` is the caller's rate limit, called once the draft rendered
+    /// and before anything else (its error is returned as it is).
     pub async fn author(
         &self,
         request: &MarketplaceRequest,
         proof: &Authorized<ParentCtx>,
         name: &str,
         draft: &Draft<'_>,
+        charge: impl FnOnce() -> Result<(), ForgeError>,
     ) -> Result<Authored, ForgeError> {
         require(proof.action(), Action::AgentPartAuthorPublish)?;
         let user = caller(proof.principal(), Action::AgentPartAuthorPublish)?;
@@ -432,7 +541,9 @@ impl PartAuthor {
         };
         // Step 1: everything the publication would refuse, before git.
         let rendered = render(&login, name, draft)?;
+        charge()?;
         let part = judged(&rendered)?;
+        pushed_checks(request, &rendered, self.max_blob_bytes)?;
         if self.market.config.signing_keys_file.is_none() {
             return Err(key_file("not_configured"));
         }
@@ -453,34 +564,60 @@ impl PartAuthor {
                 );
             }
         }
+        let count = db::community_versions_of(db, user).await?;
+        if count >= i64::from(self.version_cap) {
+            return Err(ForgeError::new(ErrorCode::PartAuthoringLimitReached)
+                .with_context("reason", "versions")
+                .with_context("count", count)
+                .with_context("limit", self.version_cap)
+                .with_context("user_id", user.get()));
+        }
         let identity = identity(db, user).await?;
         // Step 2.
-        let repo = self.ensure_repo(request, proof, user, &login).await?;
-        let project_path = format!("{login}/{AGENT_PARTS_SEGMENT}");
         let tag = format!("{name}/v{}", rendered.version);
         let tag_name = tag_ref(&tag)?;
+        let repo = self
+            .ensure_repo(request, proof, user, &login, &tag_name)
+            .await?;
+        let project_path = format!("{login}/{AGENT_PARTS_SEGMENT}");
         // Steps 3 and 4, or what an earlier request wrote.
         let existing = self
             .git
             .read_ref(&self.storage, repo.repo, &tag_name, GIT_TIMEOUT)
             .await?;
-        let resumed = existing.is_some();
-        let written = match existing {
-            Some(tag_object) => {
-                self.resume(&repo, &tag_name, tag_object, &part, user, &identity)
-                    .await?
-            }
+        let found = match existing {
+            Some(tag_object) => WriteOutcome::TagTaken(tag_object),
             None => {
                 self.write(proof.principal(), &repo, &rendered, &tag_name, &identity)
                     .await?
             }
         };
+        let resumed = matches!(found, WriteOutcome::TagTaken(_));
+        let written = match found {
+            WriteOutcome::Written(written) => written,
+            WriteOutcome::TagTaken(tag_object) => {
+                self.resume(&repo, &tag_name, tag_object, &part, user, &identity)
+                    .await?
+            }
+        };
         let fail = |e: ForgeError| {
-            e.with_context("slug", rendered.slug.clone()) // clone: each error owns its context
+            let e = e
+                .with_context("slug", rendered.slug.clone()) // clone: each error owns its context
                 .with_context("tag", tag.clone()) // clone: as above
                 .with_context("project_id", repo.project.get())
                 .with_context("commit", written.commit.as_str().to_owned())
-                .with_context("tag_object", written.tag_object.as_str().to_owned())
+                .with_context("tag_object", written.tag_object.as_str().to_owned());
+            // The `main` update to record on a retry (review of 091ddffc).
+            match &written.main {
+                Some((old, new)) => e
+                    .with_context(
+                        "main_old",
+                        old.as_ref()
+                            .map_or_else(String::new, |o| o.as_str().to_owned()),
+                    )
+                    .with_context("main_new", new.as_str().to_owned()),
+                None => e,
+            }
         };
         // Step 5.
         if !written.recorded {
@@ -531,6 +668,7 @@ impl PartAuthor {
         proof: &Authorized<ParentCtx>,
         user: UserId,
         login: &str,
+        tag_name: &RefName,
     ) -> Result<PartsRepo, ForgeError> {
         let db = &self.market.db;
         let found = projects_in(db, login).await?;
@@ -557,15 +695,32 @@ impl PartAuthor {
             return Err(repo_unavailable("name_taken").with_context("project_id", project.get()));
         }
         let repo = record.repository.id;
+        let loaded = LoadedProject {
+            id: record.id,
+            visibility: record.access.visibility,
+            role: record.access.role,
+            pending_deletion: record.access.pending_deletion,
+        };
         match record.repository.state {
             RepositoryState::Ready => {}
-            RepositoryState::Provisioning => self.provision(request, repo).await.map_err(|e| {
-                repo_unavailable("provision_failed")
-                    .with_context("project_id", project.get())
-                    .with_context("repo_id", repo.get())
-                    .with_context("cause_code", e.code().id())
-                    .with_source(e)
-            })?,
+            RepositoryState::Provisioning => {
+                // Review of 091ddffc: the ref updates of an empty repository
+                // (both creates) are decided before git initializes it.
+                decide(
+                    proof.principal(),
+                    loaded,
+                    &forge_db::protected_refs::rules_for(db, project).await?,
+                    None,
+                    tag_name,
+                )?;
+                self.provision(request, repo).await.map_err(|e| {
+                    repo_unavailable("provision_failed")
+                        .with_context("project_id", project.get())
+                        .with_context("repo_id", repo.get())
+                        .with_context("cause_code", e.code().id())
+                        .with_source(e)
+                })?;
+            }
             other => {
                 return Err(repo_unavailable("not_ready")
                     .with_context("project_id", project.get())
@@ -575,12 +730,7 @@ impl PartAuthor {
         Ok(PartsRepo {
             project,
             repo,
-            loaded: LoadedProject {
-                id: record.id,
-                visibility: record.access.visibility,
-                role: record.access.role,
-                pending_deletion: record.access.pending_deletion,
-            },
+            loaded,
             created,
         })
     }
@@ -671,7 +821,7 @@ impl PartAuthor {
         rendered: &Rendered,
         tag_name: &RefName,
         identity: &CommitIdentity,
-    ) -> Result<Written, ForgeError> {
+    ) -> Result<WriteOutcome, ForgeError> {
         let main = RefName::parse(AGENT_PARTS_BRANCH)?;
         let writes: Vec<(FilePath, &[u8])> = rendered
             .files
@@ -680,7 +830,6 @@ impl PartAuthor {
                 FilePath::parse(&format!("{}/{p}", rendered.name)).map(|p| (p, c.as_bytes()))
             })
             .collect::<Result<_, _>>()?;
-        let push = prove(principal, Action::RepoPush, ProjectCtx::new(repo.loaded))?;
         let message = format!(
             "feat(agent): {} {}\n\nWritten in the browser (GitStation part authoring).\n",
             rendered.slug, rendered.version
@@ -695,21 +844,7 @@ impl PartAuthor {
                 .await?;
             // Step 3: decided like a push, before git writes.
             let rules = forge_db::protected_refs::rules_for(&self.market.db, repo.project).await?;
-            let main_update = if head.is_some() {
-                RefUpdate::FastForward
-            } else {
-                RefUpdate::Create
-            };
-            let decided = authorize_ref_updates(
-                &push,
-                &[
-                    RefUpdateCtx::new(main.clone(), main_update, &rules), // clone: the context owns its name
-                    RefUpdateCtx::new(tag_name.clone(), RefUpdate::Create, &rules), // clone: as above
-                ],
-            )?;
-            for d in decided {
-                d?;
-            }
+            decide(principal, repo.loaded, &rules, head.as_ref(), tag_name)?;
             let removes = self
                 .stale_files(repo.repo, head.as_ref(), rendered, &writes)
                 .await?;
@@ -773,23 +908,39 @@ impl PartAuthor {
                 .await;
             // Whatever the outcome, the refs may have changed.
             self.market.browse.invalidate(repo.repo);
+            let written = |commit: ObjectId, tag_object: ObjectId| {
+                WriteOutcome::Written(Written {
+                    commit: commit.clone(), // clone: `main` keeps it too
+                    tag_object,
+                    main: Some((head.clone(), commit)), // clone: the loop may read it again
+                    recorded: false,
+                })
+            };
             match applied {
-                Ok(_) => {
-                    return Ok(Written {
-                        commit: commit.clone(), // clone: `main` keeps it too
-                        tag_object,
-                        main: Some((head, commit)),
-                        recorded: false,
-                    });
-                }
+                Ok(_) => return Ok(written(commit, tag_object)),
                 Err(e) => {
-                    // Nothing of the transaction stayed: who won?
+                    // The transaction is all or nothing: read back who won.
                     let tag_now = self
                         .git
                         .read_ref(&self.storage, repo.repo, tag_name, GIT_TIMEOUT)
                         .await?;
-                    if tag_now.is_some() {
-                        return Err(version_exists("tag_exists").with_source(e));
+                    match after_failed_update(tag_now.as_ref(), &tag_object) {
+                        AfterFailure::Applied => {
+                            tracing::warn!(
+                                target: "forge_marketplace",
+                                event = "forge.agent.part_author_update_read_back",
+                                repo_id = repo.repo.get(),
+                                error_code = e.code().id(),
+                                "update-ref failed after writing the refs; read back as applied"
+                            );
+                            return Ok(written(commit, tag_object));
+                        }
+                        AfterFailure::TagTaken => {
+                            return Ok(WriteOutcome::TagTaken(
+                                tag_now.ok_or_else(|| internal("tag_taken_without_tag"))?,
+                            ));
+                        }
+                        AfterFailure::Retry => {}
                     }
                     if attempts >= ATTEMPTS {
                         return Err(ForgeError::new(ErrorCode::FileCommitConflict)
@@ -821,6 +972,26 @@ impl PartAuthor {
         let Some(head) = head else {
             return Ok(Vec::new());
         };
+        // `<name>` must be a directory (or nothing) at `head`.
+        let manifest = FilePath::parse(&format!("{}/part.toml", rendered.name))?;
+        if let Err(e) = self
+            .git
+            .file_entry(&self.storage, repo, head, &manifest, GIT_TIMEOUT)
+            .await
+        {
+            let parent_is_file = e.code() == ErrorCode::FileCommitPathInvalid
+                && e.context()
+                    .iter()
+                    .any(|(k, v)| *k == "rule" && v == "parent_is_file");
+            return Err(if parent_is_file {
+                ForgeError::new(ErrorCode::FileCommitPathInvalid)
+                    .with_context("rule", "part_dir_is_file")
+                    .with_context("path", rendered.name.clone()) // clone: the error owns it
+                    .with_context("repo_id", repo.get())
+            } else {
+                e
+            });
+        }
         let dir = RepoPath::parse(&rendered.name).map_err(|_| internal("part_dir_invalid"))?;
         let listing = self
             .market
@@ -875,10 +1046,13 @@ impl PartAuthor {
         let ids = browse
             .tag_identities(repo.repo, &entry.target, &commit)
             .await?;
+        // The account's whole identity (review of 091ddffc: not the e-mail
+        // alone).
         let tagger_is_caller = ids
             .tagger_email
             .as_deref()
-            .is_some_and(|e| e.eq_ignore_ascii_case(identity.email()));
+            .is_some_and(|e| e.eq_ignore_ascii_case(identity.email()))
+            && ids.tagger_name.as_deref() == Some(identity.name());
         if !tagger_is_caller {
             return Err(version_exists("tag_exists").with_context("detail", "other_tagger"));
         }
@@ -894,10 +1068,22 @@ impl PartAuthor {
             None if others.is_empty() => false,
             _ => return Err(version_exists("tag_exists").with_context("detail", "other_pusher")),
         };
+        let commit = ObjectId::parse(&commit)?;
+        // Not recorded yet: the record names the `main` update the commit
+        // made (its first parent to it), as the first request would have.
+        let main = if recorded {
+            None
+        } else {
+            let parents = self
+                .git
+                .commit_parents(&self.storage, repo.repo, &commit, GIT_TIMEOUT)
+                .await?;
+            Some((parents.into_iter().next(), commit.clone())) // clone: the record names it
+        };
         Ok(Written {
-            commit: ObjectId::parse(&commit)?,
+            commit,
             tag_object,
-            main: None,
+            main,
             recorded,
         })
     }
@@ -1001,6 +1187,34 @@ impl PartAuthor {
             Err(e) => Err(incomplete("publish_failed", e)),
         }
     }
+}
+
+/// Step 3: the `main` fast-forward (create without `head`) and the tag
+/// create, decided like a push (`RepoPush`, the protection rules).
+fn decide(
+    principal: &Principal,
+    loaded: LoadedProject,
+    rules: &forge_core::ProtectionRules,
+    head: Option<&ObjectId>,
+    tag_name: &RefName,
+) -> Result<(), ForgeError> {
+    let push = prove(principal, Action::RepoPush, ProjectCtx::new(loaded))?;
+    let main_update = if head.is_some() {
+        RefUpdate::FastForward
+    } else {
+        RefUpdate::Create
+    };
+    let decided = authorize_ref_updates(
+        &push,
+        &[
+            RefUpdateCtx::new(RefName::parse(AGENT_PARTS_BRANCH)?, main_update, rules),
+            RefUpdateCtx::new(tag_name.clone(), RefUpdate::Create, rules), // clone: the context owns its name
+        ],
+    )?;
+    for d in decided {
+        d?;
+    }
+    Ok(())
 }
 
 /// The project at `<login>/agent-parts` (`None`: no project there).
@@ -1108,6 +1322,41 @@ mod tests {
                 .code(),
             ErrorCode::PartManifestInvalid
         );
+    }
+
+    #[test]
+    fn descriptions_are_printable_text_only() {
+        for bad in [
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\u{85}b",
+            "a\u{202e}b",
+            "a\u{200b}b",
+        ] {
+            let err = render("alice", "notes", &draft("skill", bad, "x\n")).expect_err(bad);
+            assert_eq!(err.code(), ErrorCode::RequestInvalid, "{bad:?}");
+        }
+        render(
+            "alice",
+            "notes",
+            &draft("skill", "メモを短く — notes", "x\n"),
+        )
+        .expect("plain");
+    }
+
+    #[test]
+    fn a_failed_update_is_read_back() {
+        let made = ObjectId::parse(&"a".repeat(40)).expect("id");
+        let other = ObjectId::parse(&"b".repeat(40)).expect("id");
+        assert_eq!(
+            after_failed_update(Some(&made), &made),
+            AfterFailure::Applied
+        );
+        assert_eq!(
+            after_failed_update(Some(&other), &made),
+            AfterFailure::TagTaken
+        );
+        assert_eq!(after_failed_update(None, &made), AfterFailure::Retry);
     }
 
     #[test]

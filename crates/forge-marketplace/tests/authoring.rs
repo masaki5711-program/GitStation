@@ -191,7 +191,7 @@ impl World {
     ) -> Result<forge_marketplace::Authored, ForgeError> {
         let proof = self.proof().await;
         self.author
-            .author(&request(req), &proof, "notes", draft)
+            .author(&request(req), &proof, "notes", draft, || Ok(()))
             .await
     }
 
@@ -426,6 +426,17 @@ async fn authoring_record_failure_is_publish_incomplete_and_retry_publishes() {
     let done = w.author("req-i2", &draft).await.expect("retried");
     assert!(done.resumed);
     assert_eq!(done.detail.version.version, "1.0.0");
+    // Review of 091ddffc (MEDIUM): the resumed record has the `main` update
+    // the first request made (its parent: none, a create).
+    let refs: Vec<String> = sqlx::query_scalar(
+        "SELECT r->>'ref' FROM forge.audit_log, jsonb_array_elements(details->'refs') AS r \
+         WHERE action = 'repository.pushed' AND project_id = $1 ORDER BY 1",
+    )
+    .bind(done.project.get())
+    .fetch_all(w.t.db.pool().executor())
+    .await
+    .expect("audit");
+    assert_eq!(refs, ["refs/heads/main", "refs/tags/notes/v1.0.0"]);
     assert_eq!(
         git_out(&repo, &["rev-list", "--count", "refs/heads/main"]).as_deref(),
         Some("1"),
@@ -463,4 +474,218 @@ async fn authoring_check_matches_publish_verdict() {
             (p, r) => panic!("{body}: check {p:?} but publish {:?}", r.map(|_| ())),
         }
     }
+}
+
+fn aws_key() -> String {
+    // Assembled at run time: this file never trips the push checks.
+    ["Use key AKIA", "Q7ZR2LMX7VB4NT1K for the bucket.\n"].concat()
+}
+
+/// Review of 091ddffc (HIGH): no pre-receive hook runs for the server's
+/// own ref update, so the push's checks run on the rendered files before
+/// anything is written.
+#[tokio::test]
+async fn authoring_secret_in_draft_is_refused_before_any_write() {
+    let w = world().await;
+    let body = aws_key();
+    let verdict = check_draft("alice", "notes", &skill(&body, "1.0.0")).expect("checked");
+    assert!(
+        verdict
+            .problems
+            .iter()
+            .any(|p| p.code == ErrorCode::PushSecretDetected && p.reason == "secret_detected"),
+        "{:?}",
+        verdict.problems
+    );
+    let err = w
+        .author("req-s1", &skill(&body, "1.0.0"))
+        .await
+        .expect_err("a secret");
+    assert_eq!(err.code(), ErrorCode::PushSecretDetected);
+    assert!(w.parts_project().await.is_none(), "nothing created");
+    // With the repository there: its refs stay as they were.
+    w.author("req-s2", &skill("Write less.\n", "1.0.0"))
+        .await
+        .expect("published");
+    let repo = w.repo_path().await;
+    let before = git_out(&repo, &["for-each-ref"]).expect("refs");
+    let objects = git_out(&repo, &["count-objects", "-v"]).expect("objects");
+    let err = w
+        .author("req-s3", &skill(&body, "1.0.1"))
+        .await
+        .expect_err("a secret");
+    assert_eq!(err.code(), ErrorCode::PushSecretDetected);
+    assert_eq!(git_out(&repo, &["for-each-ref"]).expect("refs"), before);
+    assert_eq!(
+        git_out(&repo, &["count-objects", "-v"]).expect("objects"),
+        objects,
+        "no object written"
+    );
+}
+
+/// Review of 091ddffc (MEDIUM): a person's browser-authored versions are
+/// capped (each at most 64 KiB, so the repository stays bounded).
+#[tokio::test]
+async fn authoring_version_cap_is_limit_reached_before_git() {
+    let w = world().await;
+    let author = w.author.clone().with_version_cap(1);
+    let proof = w.proof().await;
+    author
+        .author(
+            &request("req-q1"),
+            &proof,
+            "notes",
+            &skill("Write less.\n", "1.0.0"),
+            || Ok(()),
+        )
+        .await
+        .expect("the first");
+    let repo = w.repo_path().await;
+    let before = git_out(&repo, &["for-each-ref"]).expect("refs");
+    let err = author
+        .author(
+            &request("req-q2"),
+            &proof,
+            "notes",
+            &skill("Write less.\n", "1.1.0"),
+            || Ok(()),
+        )
+        .await
+        .expect_err("over the cap");
+    assert_eq!(err.code(), ErrorCode::PartAuthoringLimitReached);
+    assert_eq!(reason(&err), "versions");
+    assert_eq!(git_out(&repo, &["for-each-ref"]).expect("refs"), before);
+}
+
+/// Review of 091ddffc (LOW): the limiter is charged once the draft has
+/// rendered — a malformed draft costs nothing, a judged one does.
+#[tokio::test]
+async fn authoring_charges_the_limit_after_rendering() {
+    let w = world().await;
+    let proof = w.proof().await;
+    let charged = AtomicU32::new(0);
+    let charge = || {
+        charged.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    };
+    let err = w
+        .author
+        .author(
+            &request("req-l1"),
+            &proof,
+            "notes",
+            &skill("x\n", "v1"),
+            charge,
+        )
+        .await
+        .expect_err("malformed");
+    assert_eq!(err.code(), ErrorCode::RequestInvalid);
+    assert_eq!(charged.load(Ordering::SeqCst), 0);
+    let refuse = || Err(ForgeError::new(ErrorCode::RateLimited));
+    let err = w
+        .author
+        .author(
+            &request("req-l2"),
+            &proof,
+            "notes",
+            &skill("x\n", "1.0.0"),
+            refuse,
+        )
+        .await
+        .expect_err("limited");
+    assert_eq!(err.code(), ErrorCode::RateLimited);
+    assert!(w.parts_project().await.is_none(), "refused before anything");
+}
+
+/// Review of 091ddffc (LOW): `<name>` taken by a file on `main` is its own
+/// reason, and nothing moves.
+#[tokio::test]
+async fn authoring_part_dir_that_is_a_file_is_refused() {
+    let w = world().await;
+    w.author("req-d0", &skill("Write less.\n", "0.1.0"))
+        .await
+        .expect("first");
+    let repo = w.repo_path().await;
+    // `main` now holds a file `notes` instead of the directory.
+    let blob = {
+        let mut child = Command::new("git")
+            .arg("--git-dir")
+            .arg(&repo)
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("hash-object");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(b"a file\n")
+            .expect("write");
+        let out = child.wait_with_output().expect("wait");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let tree = {
+        let mut child = Command::new("git")
+            .arg("--git-dir")
+            .arg(&repo)
+            .arg("mktree")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("mktree");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(format!("100644 blob {blob}\tnotes\n").as_bytes())
+            .expect("write");
+        let out = child.wait_with_output().expect("wait");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let head = git_out(&repo, &["rev-parse", "refs/heads/main"]).expect("main");
+    let commit = Command::new("git")
+        .arg("--git-dir")
+        .arg(&repo)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.test"])
+        .args(["commit-tree", &tree, "-p", &head, "-m", "file"])
+        .output()
+        .expect("commit-tree");
+    let commit = String::from_utf8_lossy(&commit.stdout).trim().to_owned();
+    git_out(&repo, &["update-ref", "refs/heads/main", &commit]).expect("move");
+    let before = git_out(&repo, &["for-each-ref"]).expect("refs");
+    let err = w
+        .author("req-d1", &skill("Write less.\n", "1.0.0"))
+        .await
+        .expect_err("a file there");
+    assert_eq!(err.code(), ErrorCode::FileCommitPathInvalid);
+    assert!(
+        err.context()
+            .iter()
+            .any(|(k, v)| *k == "rule" && v == "part_dir_is_file"),
+        "{err:?}"
+    );
+    assert_eq!(git_out(&repo, &["for-each-ref"]).expect("refs"), before);
+}
+
+/// Review of 091ddffc (MEDIUM): the same person sending the same version
+/// twice at once — the loser of the ref transaction finishes as a retry
+/// (never `tag_exists` for its own tag).
+#[tokio::test]
+async fn authoring_double_submit_of_the_same_version_is_not_tag_exists() {
+    let w = world().await;
+    w.author("req-ds0", &skill("Write less.\n", "0.1.0"))
+        .await
+        .expect("first");
+    let d = skill("Write less, once.\n", "1.0.0");
+    let (a, b) = tokio::join!(w.author("req-ds1", &d), w.author("req-ds2", &d));
+    let (ok, err) = match (a, b) {
+        (Ok(ok), Err(err)) | (Err(err), Ok(ok)) => (ok, err),
+        (a, b) => panic!("exactly one publishes: {:?} / {:?}", a.is_ok(), b.is_ok()),
+    };
+    assert_eq!(ok.detail.version.version, "1.0.0");
+    assert_eq!(err.code(), ErrorCode::PartVersionExists, "{err:?}");
+    assert_ne!(reason(&err), "tag_exists", "{err:?}");
 }

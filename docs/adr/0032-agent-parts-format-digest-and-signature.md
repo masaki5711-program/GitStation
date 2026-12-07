@@ -879,6 +879,20 @@ git を知らない人も、ブラウザだけでコミュニティの部品（s
 6. **forge-git**: `Git::make_tag`（`git mktag`、tagger の行に NUL・改行・`-----BEGIN` を入れない）と `Git::write_tree_change`
    （親なしの最初のコミットも書ける）を足した。
 
+7. **独立レビュー（091ddffc、HIGH 1・MEDIUM 5・LOW 4）での直し**: (a) サーバー自身の `update_refs` は空のフックの
+   ディレクトリで動き、pre-receive の検査が走らない。そこで書く前に、描いた各ファイルへ push と同じ検査をかける
+   （`forge_git::push_scan::check_new_blob`: 秘密の規則 FG-GIT-0022・blob の上限 FG-GIT-0021、`forge:allow-secret` の免除は
+   push と同じく記録して通す）。check も同じ関数で問題として出す（`secret_detected`）。保護された ref は
+   `authorize_ref_updates`（push と同じ）。(b) ひとり 500 版まで（取り消しも数える。各版 64 KiB まで）: FG-AGENT-0024
+   `PartAuthoringLimitReached`（`reason=versions`）。(c) 0021 からのやり直しは、記録が無ければコミットの親から `main` の更新も
+   記録する（0021 の文脈に `main_old`・`main_new`）。(d) `update-ref` が失敗しても、タグがこの要求の作ったオブジェクトを指して
+   いれば成功として読み戻す。同じ人が同じ版を 2 回送って ref で負けた側は、やり直しの道（同じ要約・tagger・pusher を確かめる）を
+   通る（`tag_exists` にしない）。(e) DB のガードの予約語に `drafts`（追記の migration `20270122160000_agent_parts_reserved_drafts`）。
+   (f) 説明と front matter の値は表示できる文字だけ（`forge_agent::plain_text_char`: 制御文字・U+2028・U+2029・NEL・見えない
+   書式文字・私用領域・非文字を断る。`line_allowed` も同じ）。(g) 空のリポジトリの ref の更新は git が初期化する前に決める。
+   やり直しの tagger は名前とメールの両方で比べる。回数の制限は下書きが描けた後に数える。`main` で `<name>` がファイルなら
+   `part_dir_is_file`。
+
 ### 残すこと
 
-- DB のガードの予約語に `drafts` を足す（追記の migration）。画面からコミュニティの版を取り消す。Playwright `part-authoring.spec.ts`（P3）。
+- 画面からコミュニティの版を取り消す。Playwright `part-authoring.spec.ts`（P3）。
