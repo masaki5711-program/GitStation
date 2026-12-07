@@ -54,6 +54,10 @@ pub enum LockVerdict {
         /// Hand-added `custom` files the lock lists (neither signed nor
         /// published: `forge/risk` keeps such a configuration a stop).
         custom: usize,
+        /// Parts of the community tier (signed by the marketplace but
+        /// unreviewed, plan 16 §10.1 / §11.1 P0): `forge/risk` keeps such a
+        /// configuration a stop, so a person approves it.
+        community: usize,
     },
     /// What is wrong, most serious first.
     Failed(Vec<Problem>),
@@ -62,6 +66,21 @@ pub enum LockVerdict {
 impl LockVerdict {
     pub fn is_green(&self) -> bool {
         !matches!(self, Self::Failed(_))
+    }
+
+    /// Whether `forge/risk` may turn its `agent_config` stop into
+    /// `agent_config_locked` (warn): only a verified lock of official,
+    /// signed, published parts — no hand-added `custom` file (security
+    /// review A7) and no community part (plan 16 §11.1 P0).
+    pub fn lifts_agent_config_stop(&self) -> bool {
+        matches!(
+            self,
+            Self::Verified {
+                custom: 0,
+                community: 0,
+                ..
+            }
+        )
     }
 }
 
@@ -144,10 +163,18 @@ impl AgentLock {
         problems.extend(report.problems);
         self.published(&lock, &mut problems).await?;
         if problems.is_empty() {
+            // `verify_lock` refused any tier but absent (official) and
+            // `community`, and verified each part's signature in its tier.
+            let community = lock
+                .parts
+                .iter()
+                .filter(|p| p.tier.as_deref() == Some(forge_agent::Tier::Community.as_str()))
+                .count();
             return Ok(LockVerdict::Verified {
                 parts: report.parts,
                 files: report.files,
                 custom: lock.custom.len(),
+                community,
             });
         }
         problems.sort_by_key(Problem::rank);
@@ -229,12 +256,28 @@ pub fn run_of(verdict: &LockVerdict) -> Result<NewCheckRun, ForgeError> {
             CheckConclusion::Success,
             "No Claude Code configuration (.claude, CLAUDE.md, .mcp.json) and no .gitstation/agent.lock.json in this commit: nothing to verify.".to_owned(),
         ),
-        LockVerdict::Verified { parts, files, .. } => (
-            CheckConclusion::Success,
-            format!(
+        LockVerdict::Verified {
+            parts,
+            files,
+            custom,
+            community,
+        } => {
+            let mut s = format!(
                 "Verified: {files} managed file(s) are exactly what the lock pins, {parts} part version(s) signed with a registered key and published, none revoked (plan 16 A7)."
-            ),
-        ),
+            );
+            // Why forge/risk still stops automatic merge (plan 16 §11.1 P0).
+            if *community > 0 {
+                s.push_str(&format!(
+                    "\nNot merged automatically: the lock uses {community} community (unreviewed) part(s): a person must approve this change (forge/risk keeps agent_config a stop)."
+                ));
+            }
+            if *custom > 0 {
+                s.push_str(&format!(
+                    "\nNot merged automatically: the lock lists {custom} hand-added custom file(s): a person must approve this change (forge/risk keeps agent_config a stop)."
+                ));
+            }
+            (CheckConclusion::Success, s)
+        }
         LockVerdict::Failed(problems) => {
             let mut lines = vec![format!(
                 "FAILED: {} problem(s). The Claude Code configuration is not what the marketplace signed; rebuild it with the agent builder (runbook agent-lock).",
@@ -271,4 +314,63 @@ pub fn run_of(verdict: &LockVerdict) -> Result<NewCheckRun, ForgeError> {
         details_url: None,
         annotations: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)] // tests may fail loudly
+
+    use super::*;
+
+    fn verified(custom: usize, community: usize) -> LockVerdict {
+        LockVerdict::Verified {
+            parts: 2,
+            files: 5,
+            custom,
+            community,
+        }
+    }
+
+    #[test]
+    fn community_part_lock_keeps_agent_config_stop() {
+        let v = verified(0, 1);
+        assert!(v.is_green(), "the lock itself verifies");
+        assert!(!v.lifts_agent_config_stop());
+        let run = run_of(&v).expect("run");
+        assert_eq!(run.conclusion, Some(CheckConclusion::Success));
+        assert!(
+            run.summary
+                .contains("1 community (unreviewed) part(s): a person must approve"),
+            "{}",
+            run.summary
+        );
+    }
+
+    #[test]
+    fn official_only_lock_still_lifts_stop() {
+        let v = verified(0, 0);
+        assert!(v.lifts_agent_config_stop());
+        let run = run_of(&v).expect("run");
+        assert!(run.summary.starts_with("Verified"), "{}", run.summary);
+        assert!(
+            !run.summary.contains("a person must approve"),
+            "{}",
+            run.summary
+        );
+    }
+
+    #[test]
+    fn custom_files_keep_the_stop_and_say_why() {
+        let v = verified(1, 0);
+        assert!(!v.lifts_agent_config_stop());
+        assert!(!LockVerdict::NoConfig.lifts_agent_config_stop());
+        assert!(!LockVerdict::Failed(Vec::new()).lifts_agent_config_stop());
+        let run = run_of(&v).expect("run");
+        assert!(
+            run.summary
+                .contains("1 hand-added custom file(s): a person must approve"),
+            "{}",
+            run.summary
+        );
+    }
 }

@@ -1287,8 +1287,32 @@ fn sign(digest: &forge_agent::Digest) -> String {
     forge_agent::sign_digest(&[7u8; 32], digest).expect("sign")
 }
 
-/// A signed part as the database holds it, from its files.
+/// A signed official part as the database holds it, from its files.
 fn signed(slug: &str, kind: &str, files: &[(&str, &str)]) -> forge_agent::SourcePart {
+    signed_in(slug, kind, files, forge_agent::Tier::Official)
+}
+
+/// A community (unreviewed) skill in alice's namespace (plan 16 §10).
+fn community_skill() -> forge_agent::SourcePart {
+    signed_in(
+        "@alice/notes",
+        "skill",
+        &[(
+            ".claude/skills/notes/SKILL.md",
+            "---\nname: notes\ndescription: Summarise a diff, then list risks.\n---\n# Notes\n",
+        )],
+        forge_agent::Tier::Community,
+    )
+}
+
+/// A signed part of `tier`, from its files.
+#[allow(clippy::disallowed_methods)] // tests sign with a synthetic seed (clippy.toml)
+fn signed_in(
+    slug: &str,
+    kind: &str,
+    files: &[(&str, &str)],
+    tier: forge_agent::Tier,
+) -> forge_agent::SourcePart {
     let paths: Vec<String> = files.iter().map(|(p, _)| format!("\"{p}\"")).collect();
     let manifest = format!(
         "slug = \"{slug}\"\nkind = \"{kind}\"\nversion = \"1.0.0\"\nfiles = [{}]\n",
@@ -1310,14 +1334,19 @@ fn signed(slug: &str, kind: &str, files: &[(&str, &str)]) -> forge_agent::Source
         capabilities: Vec::new(),
         digest: part.digest.to_string(),
         key_id: "1".to_owned(),
-        signature: sign(&part.digest),
+        signature: match tier {
+            forge_agent::Tier::Official => sign(&part.digest),
+            forge_agent::Tier::Community => {
+                forge_agent::sign_part(&[7u8; 32], &part.digest, tier).expect("sign")
+            }
+        },
         files: files
             .iter()
             .map(|(p, c)| ((*p).to_owned(), c.as_bytes().to_vec()))
             .collect(),
         selected_by: "user".to_owned(),
         reason: None,
-        tier: forge_agent::Tier::Official,
+        tier,
     }
 }
 
@@ -1352,9 +1381,9 @@ impl World {
                     key_id: p.key_id.clone(),
                     capabilities: Vec::new(),
                     published_by: self.owner,
-                    ci_pipeline_id: Some(1),
-                    tier: "official",
-                    owner: None,
+                    ci_pipeline_id: (p.tier == forge_agent::Tier::Official).then_some(1),
+                    tier: p.tier.as_str(),
+                    owner: (p.tier == forge_agent::Tier::Community).then_some(self.owner),
                     hook_test_pipeline_id: None,
                     files: p
                         .files
@@ -1564,6 +1593,49 @@ async fn a_revoked_part_or_a_lock_beside_unpinned_files_is_not_verified() {
             .contains("FG-AGENT-0006 revoked format-on-save@1.0.0"),
         "{}",
         lock.summary
+    );
+    w.t.drop_now().await;
+}
+
+/// Plan 16 §11.1 P0: a lock with a community (unreviewed) part verifies,
+/// but `forge/risk` keeps the `agent_config` stop — a person approves.
+#[tokio::test]
+async fn community_part_lock_keeps_agent_config_stop_end_to_end() {
+    let (w, base) = world_with_main().await;
+    let mut parts = builder_parts();
+    parts.push(community_skill());
+    w.publish(&parts).await;
+    let files = built(&w, &parts);
+    let mut all: Vec<(&str, &str)> = base_files();
+    all.extend(files.iter().map(|(p, c)| (p.as_str(), c.as_str())));
+    let head = w.commit(&all, Some(&base));
+    let run = w.assess(&head).await;
+    let lock = w
+        .run_named(&head, forge_core::checks::AGENT_LOCK_CHECK)
+        .await;
+    assert_eq!(
+        lock.conclusion,
+        Some(CheckConclusion::Success),
+        "{}",
+        lock.summary
+    );
+    assert!(
+        lock.summary
+            .contains("1 community (unreviewed) part(s): a person must approve"),
+        "{}",
+        lock.summary
+    );
+    assert_eq!(
+        run.conclusion,
+        Some(CheckConclusion::Failure),
+        "{}",
+        run.summary
+    );
+    assert!(run.summary.contains("stop agent_config"), "{}", run.summary);
+    assert!(
+        !run.summary.contains("agent_config_locked"),
+        "{}",
+        run.summary
     );
     w.t.drop_now().await;
 }

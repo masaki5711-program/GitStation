@@ -707,13 +707,17 @@ impl Risk {
         if !findings.iter().any(lockable) {
             return Ok(());
         }
-        // Security review A7: only signed, published parts lift the stop;
-        // a lock with hand-added `custom` files (whose approval forge does
-        // not check yet) keeps it.
-        let signed_only = |v: &LockVerdict| matches!(v, LockVerdict::Verified { custom: 0, .. });
+        // Security review A7: only signed, published, official parts lift
+        // the stop; a lock with hand-added `custom` files (whose approval
+        // forge does not check yet) or a community (unreviewed) part (plan
+        // 16 §11.1 P0) keeps it — the `forge/agent-lock` summary says why.
         let verified = match lock {
-            Some(v) => signed_only(v),
-            None => signed_only(&self.agent_lock.verify(repo, head).await?),
+            Some(v) => v.lifts_agent_config_stop(),
+            None => self
+                .agent_lock
+                .verify(repo, head)
+                .await?
+                .lifts_agent_config_stop(),
         };
         if !verified {
             return Ok(());
