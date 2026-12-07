@@ -110,8 +110,39 @@ fn community_permission_keys_are_refused() {
 #[test]
 fn community_front_matter_values_are_printable_text() {
     for bad in [
-        '\u{2028}', '\u{2029}', '\u{0085}', '\u{200b}', '\u{200e}', '\u{202e}', '\u{2066}',
-        '\u{feff}', '\u{fff9}', '\u{e000}', '\u{0007}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{0085}',
+        '\u{200b}',
+        '\u{200e}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{feff}',
+        '\u{fff9}',
+        '\u{e000}',
+        '\u{0007}',
+        // Re-review of 649dcfd4: every format character (Cf), the tag
+        // characters and the variation selectors.
+        '\u{00ad}',
+        '\u{0600}',
+        '\u{061c}',
+        '\u{06dd}',
+        '\u{070f}',
+        '\u{0890}',
+        '\u{08e2}',
+        '\u{180e}',
+        '\u{2064}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{110bd}',
+        '\u{13430}',
+        '\u{1bca0}',
+        '\u{1d173}',
+        '\u{e0001}',
+        '\u{e0041}',
+        '\u{e007f}',
+        '\u{e0100}',
+        '\u{e01ef}',
     ] {
         assert!(!plain_text_char(bad), "{:04x}", u32::from(bad));
         refused(
@@ -127,6 +158,27 @@ fn community_front_matter_values_are_printable_text() {
     accepted(skill(
         "---\nname: x\ndescription: メモを短く — keep notes short\n---\nbody\n",
     ));
+}
+
+/// Re-review of 649dcfd4: the body carries no tag character (an
+/// invisible prompt — `U+E0000`–`U+E007F` spell ASCII nobody sees) and no
+/// variation selector supplement character.
+#[test]
+fn community_body_has_no_invisible_text() {
+    for bad in [
+        '\u{e0001}',
+        '\u{e0049}',
+        '\u{e007f}',
+        '\u{e0100}',
+        '\u{e01ef}',
+    ] {
+        refused(
+            skill(&format!("---\nname: x\n---\nWrite less.{bad}\n")),
+            "community_invisible_text",
+        );
+    }
+    // An emoji with its variation selector is ordinary text.
+    accepted(skill("---\nname: x\n---\nDone \u{2705}\u{fe0f}\n"));
 }
 
 #[test]

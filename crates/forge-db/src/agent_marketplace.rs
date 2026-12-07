@@ -408,8 +408,60 @@ pub async fn publish_version(
     ctx: &ChangeContext,
     new: &NewPartVersion,
 ) -> Result<Published, ForgeError> {
+    publish_version_capped(db, ctx, new, None).await
+}
+
+/// A cap on one owner's community versions (plan 16 §11.2 P1, re-review of
+/// 649dcfd4): counted inside the publication's transaction, under a
+/// transaction-scoped advisory lock per owner, so two publications at once
+/// cannot both pass it.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnerCap {
+    pub owner: UserId,
+    pub limit: u32,
+}
+
+async fn owner_versions_locked(conn: &mut PgConnection, owner: UserId) -> Result<i64, ForgeError> {
+    const QUERY: &str = "agent_marketplace.owner_versions_locked";
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('agent_part_owner:' || $1::text, 0))",
+    )
+    .bind(owner.get())
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| query_error(QUERY, e))?;
+    sqlx::query_scalar(
+        "SELECT count(*) FROM forge.agent_part_versions AS v \
+         JOIN forge.agent_parts AS p ON p.id = v.part_id \
+         WHERE p.tier = 'community' AND p.owner_user_id = $1",
+    )
+    .bind(owner.get())
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| query_error(QUERY, e))
+}
+
+/// [`publish_version`] with `cap` checked in the same transaction:
+/// `FG-AGENT-0024 PartAuthoringLimitReached` (`reason=versions`) when the
+/// owner has `limit` community versions already.
+pub async fn publish_version_capped(
+    db: &Db,
+    ctx: &ChangeContext,
+    new: &NewPartVersion,
+    cap: Option<OwnerCap>,
+) -> Result<Published, ForgeError> {
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
+        if let Some(cap) = cap {
+            let count = tx.step(|c| owner_versions_locked(c, cap.owner)).await?;
+            if count >= i64::from(cap.limit) {
+                return Err(ForgeError::new(ErrorCode::PartAuthoringLimitReached)
+                    .with_context("reason", "versions")
+                    .with_context("count", count)
+                    .with_context("limit", cap.limit)
+                    .with_context("user_id", cap.owner.get()));
+            }
+        }
         let part_id = tx.step(|c| part_for_publish(c, new)).await?;
         let version = new.version.as_str();
         if tx.step(|c| version_taken(c, part_id, version)).await? {

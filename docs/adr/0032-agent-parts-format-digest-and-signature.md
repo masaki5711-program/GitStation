@@ -893,6 +893,14 @@ git を知らない人も、ブラウザだけでコミュニティの部品（s
    やり直しの tagger は名前とメールの両方で比べる。回数の制限は下書きが描けた後に数える。`main` で `<name>` がファイルなら
    `part_dir_is_file`。
 
+8. **再レビュー（649dcfd4、MEDIUM 2・LOW 1）での直し**: (a) `plain_text_char` は Unicode の書式文字（Cf）すべて・タグ文字
+   （U+E0000–E007F）・異体字セレクタ（U+FE00–FE0F、U+E0100–E01EF）も断る。コミュニティの部品の本文も、タグ文字と異体字セレクタ
+   補助（見えない指示の埋め込み）を `community_invisible_text`（FG-AGENT-0018）で断る（絵文字の U+FE0F は本文では通す）。
+   (b) コミュニティの部品には秘密の免除が無い: `community_problems` が各ファイルに push の秘密の規則をかけ、見つかれば
+   `secret_detected`、`forge:allow-secret` があっても `community_secret_waiver_not_allowed`（どちらも FG-GIT-0022）。ブラウザの
+   check・公開とタグからの公開が同じ関数を通る。(c) ひとりの上限は公開のトランザクションの中でも数える（持ち主ごとの advisory
+   lock の下、`publish_version_capped`）。
+
 ### 残すこと
 
 - 画面からコミュニティの版を取り消す。Playwright `part-authoring.spec.ts`（P3）。

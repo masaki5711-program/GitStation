@@ -689,3 +689,58 @@ async fn authoring_double_submit_of_the_same_version_is_not_tag_exists() {
     assert_eq!(err.code(), ErrorCode::PartVersionExists, "{err:?}");
     assert_ne!(reason(&err), "tag_exists", "{err:?}");
 }
+
+/// Re-review of 649dcfd4: a community part has no secret waiver — the
+/// allow marker that lets a reviewed false positive through a push is
+/// refused for a part anyone may install, in the check and in publishing.
+#[tokio::test]
+async fn authoring_secret_waiver_is_not_available_for_community_parts() {
+    let w = world().await;
+    let body = [aws_key().as_str(), "forge:allow-secret (a test value)\n"].concat();
+    let verdict = check_draft("alice", "notes", &skill(&body, "1.0.0")).expect("checked");
+    assert!(
+        verdict
+            .problems
+            .iter()
+            .any(|p| p.code == ErrorCode::PushSecretDetected
+                && p.reason == "community_secret_waiver_not_allowed"),
+        "{:?}",
+        verdict.problems
+    );
+    let err = w
+        .author("req-w1", &skill(&body, "1.0.0"))
+        .await
+        .expect_err("no waiver");
+    assert_eq!(err.code(), ErrorCode::PushSecretDetected);
+    assert_eq!(reason(&err), "community_secret_waiver_not_allowed");
+    assert!(w.parts_project().await.is_none(), "nothing created");
+}
+
+/// Re-review of 649dcfd4 (LOW): the per-person cap is counted again inside
+/// the publication's transaction (under a per-owner lock), so two requests
+/// at once cannot both pass it.
+#[tokio::test]
+async fn authoring_version_cap_holds_for_concurrent_requests() {
+    let w = world().await;
+    let author = w.author.clone().with_version_cap(1);
+    let proof = w.proof().await;
+    let (r1, r2) = (request("req-k1"), request("req-k2"));
+    let (d1, d2) = (
+        skill("Write less.\n", "1.0.0"),
+        skill("Write more.\n", "1.0.0"),
+    );
+    let (a, b) = tokio::join!(
+        author.author(&r1, &proof, "notes", &d1, || Ok(())),
+        author.author(&r2, &proof, "other", &d2, || Ok(())),
+    );
+    let published = [a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count();
+    assert_eq!(published, 1, "{a:?} / {b:?}");
+    let err = a.err().or(b.err()).expect("one refused");
+    assert_eq!(err.code(), ErrorCode::PartAuthoringLimitReached, "{err:?}");
+    assert_eq!(
+        forge_db::agent_marketplace::community_versions_of(&w.t.db, w.alice)
+            .await
+            .expect("count"),
+        1
+    );
+}

@@ -282,9 +282,19 @@ pub fn check_draft(login: &str, name: &str, draft: &Draft<'_>) -> Result<Verdict
         Err(problems) => (problems, None),
         Ok(part) => (community_problems(&part), Some(part.digest.to_string())),
     };
-    // The push's content checks (the same function the author route runs).
+    // The push's blob limit (the same function the author route runs; the
+    // secret rules are in `community_problems`, without a waiver).
     for (path, content) in &rendered.files {
-        if let Err(e) = check_new_blob(path, content.as_bytes(), MAX_FILE_BYTES as u64) {
+        let checked = check_new_blob(path, content.as_bytes(), MAX_FILE_BYTES as u64)
+            .map(drop)
+            .or_else(|e| {
+                if e.code() == ErrorCode::PushBlobTooLarge {
+                    Err(e)
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(e) = checked {
             let rule = e
                 .context()
                 .iter()
@@ -292,11 +302,7 @@ pub fn check_draft(login: &str, name: &str, draft: &Draft<'_>) -> Result<Verdict
                 .map(|(_, v)| v.clone());
             problems.push(Problem {
                 code: e.code(),
-                reason: if e.code() == ErrorCode::PushSecretDetected {
-                    "secret_detected"
-                } else {
-                    "blob_too_large"
-                },
+                reason: "blob_too_large",
                 subject: Some(format!("{} {path}", rule.unwrap_or_default())),
             });
         }
@@ -328,15 +334,13 @@ fn pushed_checks(
 ) -> Result<(), ForgeError> {
     for (path, content) in &rendered.files {
         let full = format!("{}/{path}", rendered.name);
+        // No waiver for a community part (re-review of 649dcfd4).
         if let Some(rule) = check_new_blob(&full, content.as_bytes(), max_blob_bytes)? {
-            tracing::info!(
-                target: "forge_marketplace",
-                event = "forge.git.push_check_waived",
-                request_id = %request.request_id,
-                rule,
-                path = %full,
-                "a reviewed false positive (forge:allow-secret) in a browser-authored part"
-            );
+            return Err(ForgeError::new(ErrorCode::PushSecretDetected)
+                .with_context("reason", "community_secret_waiver_not_allowed")
+                .with_context("first_rule", rule)
+                .with_context("first_path", full)
+                .with_context("request_id", request.request_id.to_string()));
         }
     }
     Ok(())
@@ -1177,13 +1181,21 @@ impl PartAuthor {
                 .await?
                 .ok_or_else(|| internal("authored_tag_missing"))?;
             let proof = prove(principal, Action::AgentPartPublishCommunity, ctx)?;
-            self.market.publish_community(request, &proof).await
+            self.market
+                .publish_community_capped(request, &proof, self.version_cap)
+                .await
         }
         .await;
         match published {
             Ok(detail) => Ok(detail),
-            // Another request published this version first.
-            Err(e) if e.code() == ErrorCode::PartVersionExists => Err(e),
+            // Another request published this version first; another request
+            // reached the per-person cap first (counted in the transaction).
+            Err(e)
+                if e.code() == ErrorCode::PartVersionExists
+                    || e.code() == ErrorCode::PartAuthoringLimitReached =>
+            {
+                Err(e)
+            }
             Err(e) => Err(incomplete("publish_failed", e)),
         }
     }
