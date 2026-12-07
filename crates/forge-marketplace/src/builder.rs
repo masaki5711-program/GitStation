@@ -114,14 +114,14 @@ pub fn builder_branch(lock_digest: &str) -> Result<RefName, ForgeError> {
     .map_err(|_| ForgeError::new(ErrorCode::Internal).with_context("reason", "builder_branch"))
 }
 
-fn unresolved(reason: &'static str, subject: &str) -> ForgeError {
+pub(crate) fn unresolved(reason: &'static str, subject: &str) -> ForgeError {
     ForgeError::new(ErrorCode::SelectionUnresolved)
         .with_context("reason", reason)
         .with_context("subject", subject.chars().take(200).collect::<String>())
 }
 
 /// A selection's own shape (before any read).
-fn check_selection(selection: &[Selected]) -> Result<(), ForgeError> {
+pub(crate) fn check_selection(selection: &[Selected]) -> Result<(), ForgeError> {
     if selection.is_empty() {
         return Err(unresolved("adapter_missing", ""));
     }
@@ -141,7 +141,8 @@ fn check_selection(selection: &[Selected]) -> Result<(), ForgeError> {
                 &format!("{}@{}", s.slug, s.version),
             ));
         }
-        if !matches!(s.selected_by.as_str(), "user" | "rule") {
+        // `base`: the default of a base (plan 16 §10.2, §11.3 P2).
+        if !matches!(s.selected_by.as_str(), "user" | "rule" | "base") {
             return Err(ForgeError::new(ErrorCode::SelectionUnresolved)
                 .with_context("reason", "selected_by_invalid"));
         }
@@ -222,12 +223,20 @@ impl Marketplace {
         bounded("agent_build", self.plan_inner(project, repo, selection)).await
     }
 
-    pub(crate) async fn plan_inner(
+    /// The selected versions read from the database as forge-agent's
+    /// sources (each still verified by `compile`), with their rows.
+    /// Errors: `FG-AGENT-0008` (`part_not_found`, the selection's shape),
+    /// `FG-AGENT-0006` (a revoked version), the database.
+    pub(crate) async fn sources(
         &self,
-        project: ProjectId,
-        repo: RepoId,
         selection: &[Selected],
-    ) -> Result<BuildPlan, ForgeError> {
+    ) -> Result<
+        (
+            Vec<SourcePart>,
+            Vec<forge_db::agent_marketplace::StoredVersion>,
+        ),
+        ForgeError,
+    > {
         check_selection(selection)?;
         let wanted: Vec<(String, String)> = selection
             .iter()
@@ -291,6 +300,19 @@ impl Marketplace {
                 })?,
             });
         }
+        let rows = versions.into_iter().map(|(_, v)| v.clone()).collect(); // clone: the caller owns its rows
+        Ok((parts, rows))
+    }
+
+    pub(crate) async fn plan_inner(
+        &self,
+        project: ProjectId,
+        repo: RepoId,
+        selection: &[Selected],
+    ) -> Result<BuildPlan, ForgeError> {
+        let (parts, rows) = self.sources(selection).await?;
+        let versions: Vec<(&Selected, &forge_db::agent_marketplace::StoredVersion)> =
+            selection.iter().zip(rows.iter()).collect();
         let ring = server_ring(&self.db).await?;
 
         let (target, base) = self.default_tip(repo).await?;
@@ -576,7 +598,7 @@ impl Marketplace {
 
 /// The registered signing keys as forge-agent's ring (revoked keys
 /// marked): the server's own verification of what it builds.
-async fn server_ring(db: &forge_db::Db) -> Result<KeyRing, ForgeError> {
+pub(crate) async fn server_ring(db: &forge_db::Db) -> Result<KeyRing, ForgeError> {
     let keys = forge_db::agent_marketplace::signing_keys(db).await?;
     let listed: Vec<serde_json::Value> = keys
         .iter()

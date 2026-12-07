@@ -331,6 +331,36 @@ impl ApiClient {
         for (name, value) in &self.headers {
             req = req.header(*name, *value);
         }
+        self.stream_to(req, out, max)
+    }
+
+    /// POST `body` as JSON and stream a binary answer into `out` (plan 16
+    /// §11.3 P2: the builder's ZIP), bounded like [`Self::download_to`].
+    pub fn download_post_to(
+        &self,
+        path: &str,
+        body: &Value,
+        out: &mut dyn std::io::Write,
+        max: u64,
+        timeout: std::time::Duration,
+    ) -> Result<u64> {
+        let url = self.url_for(path, &[])?;
+        let mut req = self.http.post(url).timeout(timeout).json(body);
+        if let Some(t) = &self.token {
+            req = req.bearer_auth(t.expose());
+        }
+        for (name, value) in &self.headers {
+            req = req.header(*name, *value);
+        }
+        self.stream_to(req, out, max)
+    }
+
+    fn stream_to(
+        &self,
+        req: reqwest::blocking::RequestBuilder,
+        out: &mut dyn std::io::Write,
+        max: u64,
+    ) -> Result<u64> {
         let res = req.send().map_err(unreachable)?;
         let status = res.status().as_u16();
         if !(200..300).contains(&status) {

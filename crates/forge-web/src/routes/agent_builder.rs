@@ -1019,6 +1019,20 @@ async fn compile_inner(
     state: &AppState,
     request: Dispatched<ProjectCtx, BuildRequest>,
 ) -> Result<serde_json::Value, ForgeError> {
+    let selection = selection_of(request.input());
+    let title = request.input().title.clone(); // clone: checked below, owned by the merge request
+    compile_with(state, request, selection, title).await
+}
+
+/// The build of `selection` in the proven project as one commit and its
+/// merge request (`…/compile`, and plan 16 §11.3 P2's apply of a saved
+/// agent model: the same Dry-Run, commit, push record and merge request).
+pub(crate) async fn compile_with<B: Sync>(
+    state: &AppState,
+    request: Dispatched<ProjectCtx, B>,
+    selection: Vec<Selected>,
+    title: Option<String>,
+) -> Result<serde_json::Value, ForgeError> {
     let target = Target::of(state, &request)?;
     let smart = Arc::clone(&target.smart);
     let Some(push) = smart.push.clone() else {
@@ -1032,14 +1046,14 @@ async fn compile_inner(
             ForgeError::new(ErrorCode::Internal).with_context("reason", "proof_without_project")
         );
     };
-    let title = match &request.input().title {
+    let title = match title {
         Some(t) if t.trim().is_empty() || t.chars().count() > 255 => {
             return Err(param_invalid("title", "length"))
         }
         Some(t) if t.chars().any(char::is_control) => {
             return Err(param_invalid("title", "control"))
         }
-        Some(t) => t.clone(), // clone: the merge request owns it
+        Some(t) => t,
         None => "Build the agent configuration".to_owned(),
     };
     let peer = request.peer();
@@ -1051,7 +1065,6 @@ async fn compile_inner(
         e.with_context("project_id", target.project.get())
             .with_context("repo_id", repo.get())
     };
-    let selection = selection_of(&w.input);
     let market = marketplace(state)?;
     let plan = match market.plan_build(target.project, repo, &selection).await {
         Ok(plan) => plan,
@@ -1166,9 +1179,9 @@ async fn compile_inner(
 
 /// The bot's commit on the new branch and the push's record (module docs).
 #[allow(clippy::too_many_arguments)] // the request's parts, read before any await
-async fn write_build(
+async fn write_build<B: Sync>(
     state: &AppState,
-    w: &WriteParts<ProjectCtx, BuildRequest>,
+    w: &WriteParts<ProjectCtx, B>,
     target: &Target,
     plan: &BuildPlan,
     push: crate::routes::git::PushServices,
@@ -1331,9 +1344,9 @@ async fn write_build(
 
 /// Open the build's merge request for the caller, decided on
 /// `MergeRequestCreate`.
-async fn open_merge_request(
+async fn open_merge_request<B: Sync>(
     review: &Review,
-    w: &WriteParts<ProjectCtx, BuildRequest>,
+    w: &WriteParts<ProjectCtx, B>,
     record: &forge_core::ProjectRecord,
     branch: &RefName,
     target: &RefName,

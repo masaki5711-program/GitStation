@@ -1945,6 +1945,39 @@ pub(crate) fn decide(
             people_only()?;
             need(Role::Developer, p.role)
         }
+        // Plan 16 §11.3 P2: the builder without a project writes nothing
+        // (every signed-in account).
+        (Action::AgentBuilderPreview, Resource::Instance) => Ok(()),
+        // A person's agent models: the caller's own list (the route reads
+        // the caller's rows only; an account that saves none lists none).
+        (Action::AgentModelList, Resource::Instance) => Ok(()),
+        // A new model (on the instance): a person in a session
+        // (`is_session_only`).
+        (Action::AgentModelSave, Resource::Instance) => people_only(),
+        // One model (`AgentModelCtx`: its owner's namespace): its owner
+        // only — another person's model is the invisible one's 404,
+        // administrators included. Changing it is a person's in a session.
+        (
+            Action::AgentModelRead
+            | Action::AgentModelExport
+            | Action::AgentModelSave
+            | Action::AgentModelArchive,
+            Resource::Namespace { owner, owner_kind },
+        ) => {
+            if matches!(action, Action::AgentModelSave | Action::AgentModelArchive) {
+                people_only()?;
+            }
+            if *owner_kind != AccountKind::Human || *owner != user {
+                return Err(deny(ErrorCode::NotFound).with_context("reason", "foreign_model"));
+            }
+            Ok(())
+        }
+        // Applying a saved version to a project is the builder's merge
+        // request there (the route also proves `AgentModelRead`).
+        (Action::AgentModelApply, Resource::Project(p)) => {
+            people_only()?;
+            need(Role::Developer, p.role)
+        }
         // A lesson: only kanflow acting for the person (the act-as arm
         // marks the lesson), the person a Developer by their own role, the
         // lesson confirmed in kanflow.
@@ -2140,6 +2173,13 @@ pub(crate) fn decide(
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun
             | Action::AgentBuilderCompile
+            | Action::AgentBuilderPreview
+            | Action::AgentModelList
+            | Action::AgentModelRead
+            | Action::AgentModelExport
+            | Action::AgentModelSave
+            | Action::AgentModelArchive
+            | Action::AgentModelApply
             | Action::RuleInjectLesson
             | Action::Metrics,
             Resource::Instance

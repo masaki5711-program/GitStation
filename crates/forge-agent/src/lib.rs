@@ -28,6 +28,10 @@
 //!   statement ([`sign_part`], [`verify_part_signature`]), and the
 //!   community tier's limits ([`check_tier`]); `base`: base parts and
 //!   [`compile_from_base`]; [`export_listing`]: what a download holds.
+//! - `zip` (plan 16 §11.3 P2): the deterministic export ZIP
+//!   ([`export_zip`]) and its strict reader ([`read_export_zip`]);
+//!   `install`: what `gstn agent install` may write ([`plan_install`],
+//!   `FG-AGENT-0022`).
 //!
 //! Every finding is a [`Problem`]: a registered `FG-AGENT-*` code, a stable
 //! `reason` and an optional subject (a path, a host, a kid).
@@ -41,6 +45,7 @@ mod digest;
 mod export;
 pub mod hook_test;
 pub mod import;
+mod install;
 mod kind;
 mod lock;
 mod manifest;
@@ -52,6 +57,7 @@ mod semver;
 mod sign;
 mod slug;
 mod tier;
+mod zip;
 
 pub use base::{
     compile_from_base, resolve_base, BaseBuild, BaseSource, BaseSpec, Slot, SlotDecl,
@@ -60,10 +66,11 @@ pub use base::{
 pub use community::{plain_text_char, MODELS};
 pub use compile::{
     compile, is_merged_path, merge_json, CompileInput, Compiled, CustomFile, SourcePart,
-    MAX_MERGE_SOURCE, MAX_SELECTED_PARTS, MERGED_PATHS,
+    MAX_MERGE_SOURCE, MAX_SELECTED_PARTS, MERGED_PATHS, NO_PROJECT,
 };
 pub use digest::{digest, Digest};
 pub use export::{export_listing, ExportEntry};
+pub use install::{plan_install, InstallPlan};
 pub use kind::{Capability, Kind};
 pub use lock::{verify_lock, Lock, LockFile, LockPart, LockReport, LOCK_PATH};
 pub use manifest::{
@@ -80,6 +87,7 @@ pub use sign::{
 };
 pub use slug::{is_namespaced_slug, MAX_SLUG};
 pub use tier::{check_tier, check_tier_content, sign_part, verify_part_signature, Tier};
+pub use zip::{crc32, export_zip, read_export_zip, write_zip, MAX_EXPORT_BYTES, MAX_EXPORT_FILES};
 
 use forge_errors::ErrorCode;
 
@@ -197,3 +205,7 @@ mod community_tests;
 #[cfg(test)]
 #[path = "destructive_tests.rs"]
 mod destructive_tests;
+
+#[cfg(test)]
+#[path = "zip_tests.rs"]
+mod zip_tests;

@@ -904,3 +904,34 @@ git を知らない人も、ブラウザだけでコミュニティの部品（s
 ### 残すこと
 
 - 画面からコミュニティの版を取り消す。Playwright `part-authoring.spec.ts`（P3）。
+
+## Amendment（2026-12-07 P2、計画 16 §11.3 B5 `feat/cross-agent-models-export`: マイモデル・ZIP・gstn install）
+
+プロジェクトを選ばずにベースと枠の入れ替えで構成を作り、「マイモデル」として版つきで保存し、ZIP で持ち出し、PC に入れ、
+プロジェクトに MR で適用できるようにする。
+
+1. **プロジェクトなしの build（`forge_agent::NO_PROJECT = 0`）**: `compile` は同じ検証（各部品の要約・署名・段・登録された鍵）で、
+   lock は `project_id` を書かない。ベースは `resolve_base` で公開済みの stable の版（取り消し・非推奨を除く）から範囲内の最新を選ぶ。
+   サーバーが署名済みの行だけから解決できるよう、ベースの版の `manifest`（DB）に `adapter`・`parts`・`slots` を保存する
+   （それより前のベースは FG-AGENT-0008 `base_spec_missing`）。`selected_by` に `base` を足した。
+2. **ZIP（`forge_agent::zip`）**: 格納（無圧縮）、パスの順、時刻 0（1980-01-01）、モード 0644、UTF-8 フラグ、拡張なし・コメントなし・
+   ZIP64 なし。同じ版から同じバイト列。読み手は厳密（中央ディレクトリとローカルヘッダの一致、CRC、`check_install_path`、
+   大文字小文字の重なり、lock 必須、2000 ファイル・32 MiB まで）で、ほかは FG-AGENT-0007 `export_invalid`。`zip` クレートは足さない。
+3. **DB（`20270123100000_agent_models`）**: `agent_models`（名前、`archived_at` だけ 1 回変えられる、消さない）と
+   `agent_model_versions`（追記だけ。`source` = ビルダーへの入力、`selection` = 全部固定した版、`lock_digest`）。どちらも
+   `('agent_model', id)` で監査（`agent_model.created`・`version_saved`・`archived`）。新しい版は見た最新の版との CAS
+   （`expected_version`、一意キーの負けも）で、負け・アーカイブ済みは FG-AGENT-0023 `AgentModelVersionConflict`（`stale`・`raced`・`archived`）。
+4. **API と権限**: `AgentBuilderPreview`（`POST /api/v1/agent-builder/preview`・`export.zip`、サインインした全員、`read_api`、書かない）、
+   `AgentModelList`（自分の行だけ）、`AgentModelRead`・`Export`（持ち主だけ。トークンも可 = `gstn agent install --model`。他人は管理者も 404。
+   資源は持ち主の `Resource::Namespace`、`AgentModelCtx`）、`AgentModelSave`・`Archive`（持ち主・人・web セッションだけ）、
+   `AgentModelApply`（プロジェクトで `AgentBuilderCompile` と同じ規則。ルートの中でモデルの `AgentModelRead` も証明する）。
+   適用はプロジェクトのビルダーの compile と同じ道（Dry-Run・ボットのコミット・push の記録・MR）。回数: build 60/分、保存 60/時、適用 10/時。
+5. **gstn**: `gstn agent export`（`--model ID[@V]`・`--base`・`--select`、既存のファイルは上書きしない）と
+   `gstn agent install --model|--zip`。書く前に全部決める: ZIP を厳密に読む → 書き出しの lock をその中のファイルとローカルの鍵で
+   `verify_lock` → 今のファイル（書き先と今の lock のパス。シンボリックリンクは `not_a_regular_file`）→ `forge_agent::plan_install`。
+   今の lock が管理しないファイル・入れた後に変えたファイルとぶつかれば FG-AGENT-0022 `InstallTargetConflict` で 1 バイトも書かない。
+   書くときは各ファイルを一時ファイル + rename で、lock は最後。
+
+### 残すこと
+
+- 画面（P3 `feat/ui-marketplace-builder-models`）。適用の MR まで通す結合テスト（実リポジトリ）。

@@ -7,6 +7,8 @@
 pub mod act_as;
 // Plan 16 A7: the agent builder.
 pub mod agent_builder;
+// Plan 16 §11.3 P2: the builder without a project and a person's models.
+pub mod agent_models;
 // Plan 16 A5: the agent marketplace.
 pub mod agent_parts;
 // Plan 16 §11.2 P1: browser part authoring.

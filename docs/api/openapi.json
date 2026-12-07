@@ -179,6 +179,174 @@
         ],
         "type": "object"
       },
+      "AgentModelArchivedBody": {
+        "additionalProperties": false,
+        "description": "The archive.",
+        "properties": {
+          "archived_now": {
+            "description": "False when it was archived already (nothing changed).",
+            "type": "boolean"
+          },
+          "model_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model_id",
+          "archived_now"
+        ],
+        "type": "object"
+      },
+      "AgentModelBody": {
+        "additionalProperties": false,
+        "description": "One model.",
+        "properties": {
+          "archived_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "UTC, RFC 3339.",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "latest_lock_digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_saved_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_version": {
+            "format": "int32",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "archived_at",
+          "latest_version",
+          "latest_lock_digest",
+          "latest_saved_at"
+        ],
+        "type": "object"
+      },
+      "AgentModelListBody": {
+        "additionalProperties": false,
+        "description": "The caller's models, newest first (at most 500).",
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AgentModelBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "type": "object"
+      },
+      "AgentModelSavedBody": {
+        "additionalProperties": false,
+        "description": "What was saved.",
+        "properties": {
+          "lock_digest": {
+            "type": "string"
+          },
+          "model_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model_id",
+          "version",
+          "lock_digest"
+        ],
+        "type": "object"
+      },
+      "AgentModelVersionBody": {
+        "additionalProperties": false,
+        "description": "One saved version.",
+        "properties": {
+          "created_at": {
+            "description": "UTC, RFC 3339.",
+            "type": "string"
+          },
+          "lock_digest": {
+            "type": "string"
+          },
+          "model_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "selection": {
+            "description": "`[{\"slug\",\"version\",\"selected_by\",\"reason\"}]`.",
+            "type": "object"
+          },
+          "source": {
+            "description": "The builder's input as saved.",
+            "type": "object"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model_id",
+          "version",
+          "source",
+          "selection",
+          "lock_digest",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AgentModelVersionListBody": {
+        "additionalProperties": false,
+        "description": "A model's versions, newest first (at most 1000).",
+        "properties": {
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/AgentModelVersionBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "versions"
+        ],
+        "type": "object"
+      },
       "AgentPartBody": {
         "additionalProperties": false,
         "description": "One part: every version, newest first.",
@@ -10498,6 +10666,189 @@
         ],
         "type": "object"
       },
+      "ModelApplyRequest": {
+        "additionalProperties": false,
+        "description": "`POST …/versions/{v}/apply`.",
+        "properties": {
+          "project_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": {
+            "description": "The merge request's title (1..=255 characters).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "type": "object"
+      },
+      "ModelCreateRequest": {
+        "additionalProperties": false,
+        "description": "`POST /api/v1/user/agent-models`.",
+        "properties": {
+          "name": {
+            "description": "1..=100 characters, no control character.",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ModelSourceBody"
+          }
+        },
+        "required": [
+          "name",
+          "source"
+        ],
+        "type": "object"
+      },
+      "ModelFileBody": {
+        "additionalProperties": false,
+        "description": "One file of a build.",
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "ModelPreviewBody": {
+        "additionalProperties": false,
+        "description": "The builder's preview without a project.",
+        "properties": {
+          "files": {
+            "description": "Every file, the lock included, by path.",
+            "items": {
+              "$ref": "#/components/schemas/ModelFileBody"
+            },
+            "type": "array"
+          },
+          "lock": {
+            "description": "`.gitstation/agent.lock.json` (no project named).",
+            "type": "string"
+          },
+          "lock_digest": {
+            "description": "`sha256:<hex>` of the lock.",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/BuildPartBody"
+            },
+            "type": "array"
+          },
+          "selection": {
+            "items": {
+              "$ref": "#/components/schemas/PinnedSelectionBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lock_digest",
+          "lock",
+          "selection",
+          "parts",
+          "files"
+        ],
+        "type": "object"
+      },
+      "ModelPreviewRequest": {
+        "additionalProperties": false,
+        "description": "`POST /api/v1/agent-builder/preview` and `…/export.zip`.",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ModelSourceBody"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "ModelSaveRequest": {
+        "additionalProperties": false,
+        "description": "`POST …/agent-models/{id}/versions`.",
+        "properties": {
+          "expected_version": {
+            "description": "The newest version the caller saw (the compare-and-swap).",
+            "format": "int32",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ModelSourceBody"
+          }
+        },
+        "required": [
+          "expected_version",
+          "source"
+        ],
+        "type": "object"
+      },
+      "ModelSourceBody": {
+        "additionalProperties": false,
+        "description": "The builder's input: a base with slot choices, or a pinned selection\n(exactly one of `base` and `selection`).",
+        "properties": {
+          "additions": {
+            "description": "Parts added beyond the base (`slug` or `slug@range`).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "base": {
+            "description": "`slug@version` of a published base.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overrides": {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "Slot name → `slug` or `slug@range` (null: leave an optional slot\nempty).",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "selection": {
+            "description": "The exact versions, without a base.",
+            "items": {
+              "$ref": "#/components/schemas/PinnedPartItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "MoveBody": {
         "additionalProperties": false,
         "description": "A move as it was written.",
@@ -11299,6 +11650,53 @@
           "requested_ip",
           "address_differs",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "PinnedPartItem": {
+        "additionalProperties": false,
+        "description": "One pinned part of a source.",
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "version": {
+            "description": "The exact published version (`1.2.3`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "version"
+        ],
+        "type": "object"
+      },
+      "PinnedSelectionBody": {
+        "additionalProperties": false,
+        "description": "One pinned part of a build.",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selected_by": {
+            "description": "`base` (the base's default), `user` (a slot choice or an addition).",
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "version",
+          "selected_by",
+          "reason"
         ],
         "type": "object"
       },
@@ -20827,6 +21225,76 @@
         },
         "summary": "A user's active web sessions (administrators)",
         "x-forge-action": "AdminSessionList"
+      }
+    },
+    "/api/v1/agent-builder/export.zip": {
+      "post": {
+        "operationId": "post_api_v1_agent_builder_export_zip",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "The same build as the preview, as a ZIP (application/zip): every file and .gitstation/agent.lock.json, stored, sorted, fixed timestamps: the same versions give the same bytes (gstn agent install --zip). Every signed-in account, read_api; 60 a minute with the preview",
+        "x-forge-action": "AgentBuilderPreview",
+        "x-forge-max-body-bytes": 65536
+      }
+    },
+    "/api/v1/agent-builder/preview": {
+      "post": {
+        "operationId": "post_api_v1_agent_builder_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelPreviewBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "The agent builder's Dry-Run without a project ({\"source\": {\"base\": \"slug@version\", \"overrides\"?: {slot: require|null}, \"additions\"?: [require]} or {\"selection\": [{\"slug\", \"version\"}]}}): the base verified and resolved to the newest stable versions in its ranges, every part verified (digest, signature, tier) and built (forge-agent compile; the lock names no project): the pinned selection, each part's capabilities, the lock and the files. Writes nothing. Every signed-in account, read_api; 60 a minute (429 FG-WEB-0010); 422 FG-AGENT-0008 for a source that cannot be built, 409 FG-AGENT-0006 for a revoked version",
+        "x-forge-action": "AgentBuilderPreview",
+        "x-forge-max-body-bytes": 65536
       }
     },
     "/api/v1/agent-keys": {
@@ -32492,6 +32960,394 @@
         },
         "summary": "The recent events of the projects the caller is involved in (a role on the project, directly or through a group), newest first; only the shown types (project.created, repository.pushed and merge request events) with their allowed fields, only events the caller may read now (people only; a bad parameter is FG-WEB-0006)",
         "x-forge-action": "ActivityRead"
+      }
+    },
+    "/api/v1/user/agent-models": {
+      "get": {
+        "operationId": "get_api_v1_user_agent_models",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelListBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Your own agent models, newest first (at most 500, archived ones included): name, newest version and lock digest. Only the caller's rows (read_api)",
+        "x-forge-action": "AgentModelList"
+      },
+      "post": {
+        "operationId": "post_api_v1_user_agent_models",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelSavedBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Save a new agent model ({\"name\", \"source\"}): the source built as the preview builds it, then the model and its version 1 (the source, the pinned selection, the lock digest), audited (201). A person in a web session only (a token, a service account or a bot: 403); 60 saves an hour (429 FG-WEB-0010); 422 FG-WEB-0006 for a name outside 1..=100 characters",
+        "x-forge-action": "AgentModelSave",
+        "x-forge-max-body-bytes": 65536
+      }
+    },
+    "/api/v1/user/agent-models/{id}": {
+      "get": {
+        "operationId": "get_api_v1_user_agent_models_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "One of your agent models (its owner only, a token of theirs included; anyone else 404, administrators included)",
+        "x-forge-action": "AgentModelRead"
+      }
+    },
+    "/api/v1/user/agent-models/{id}/archive": {
+      "post": {
+        "operationId": "post_api_v1_user_agent_models_id_archive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelArchivedBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Archive one of your agent models: it stays readable and takes no new version (archived_now=false when it already was). The owner in a web session only; anyone else 404",
+        "x-forge-action": "AgentModelArchive"
+      }
+    },
+    "/api/v1/user/agent-models/{id}/versions": {
+      "get": {
+        "operationId": "get_api_v1_user_agent_models_id_versions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelVersionListBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "The versions of one of your agent models, newest first (at most 1000): the source, the pinned selection and the lock digest (owner only; anyone else 404)",
+        "x-forge-action": "AgentModelRead"
+      },
+      "post": {
+        "operationId": "post_api_v1_user_agent_models_id_versions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelSavedBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Save the next version of one of your agent models ({\"expected_version\", \"source\"}): built as the preview builds it, then saved when the newest version is still expected_version (201); 409 FG-AGENT-0023 when another save came first or the model is archived. The owner in a web session only (403 for a token, a service account or a bot; anyone else 404); 60 saves an hour",
+        "x-forge-action": "AgentModelSave",
+        "x-forge-max-body-bytes": 65536
+      }
+    },
+    "/api/v1/user/agent-models/{id}/versions/{version}": {
+      "get": {
+        "operationId": "get_api_v1_user_agent_models_id_versions_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentModelVersionBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "One saved version of one of your agent models (owner only; anyone else 404; 404 for a version that does not exist)",
+        "x-forge-action": "AgentModelRead"
+      }
+    },
+    "/api/v1/user/agent-models/{id}/versions/{version}/apply": {
+      "post": {
+        "operationId": "post_api_v1_user_agent_models_id_versions_version_apply",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildCompiledBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Apply a saved version to a project ({\"project_id\", \"title\"?}): the project agent builder's own build of its pinned selection, one commit of the builder bot on agent-builder/<lock digest> and the merge request for the caller (201), exactly as …/agent-builder/compile. Decided on the project like AgentBuilderCompile (a Developer, a person) and on the model like AgentModelRead (its owner; anyone else 404); 10 an hour (429 FG-WEB-0010)",
+        "x-forge-action": "AgentModelApply",
+        "x-forge-max-body-bytes": 65536
+      }
+    },
+    "/api/v1/user/agent-models/{id}/versions/{version}/export.zip": {
+      "get": {
+        "operationId": "get_api_v1_user_agent_models_id_versions_version_export_zip",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A saved version as the deterministic ZIP (application/zip), rebuilt from its pinned selection with every part verified again: the same bytes while its versions stay published (409 FG-AGENT-0006 once one is revoked). Owner only, a token of theirs included (gstn agent install --model); anyone else 404; 60 builds a minute",
+        "x-forge-action": "AgentModelExport"
       }
     },
     "/api/v1/user/approval-delegation": {

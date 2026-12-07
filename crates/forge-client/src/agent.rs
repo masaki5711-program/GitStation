@@ -86,10 +86,45 @@ pub fn agent(cli: &Cli, cmd: &AgentCommand, env: EnvFn<'_>, io: &mut Io<'_>) -> 
             adapter,
             dry_run,
         } => crate::builder::update(cli, *project, adapter.as_deref(), *dry_run, env, io),
+        // Plan 16 §11.3 P2: the ZIP and its install.
+        AgentCommand::Export {
+            model,
+            base,
+            slot,
+            add,
+            select,
+            output,
+        } => crate::agent_install::export(
+            cli,
+            &crate::agent_install::ExportFrom {
+                model: model.as_deref(),
+                base: base.as_deref(),
+                slots: slot,
+                additions: add,
+                select,
+            },
+            output,
+            env,
+            io,
+        ),
+        AgentCommand::Install {
+            model,
+            zip,
+            dir,
+            keys,
+        } => crate::agent_install::install(
+            cli,
+            model.as_deref(),
+            zip.as_deref(),
+            dir.as_deref(),
+            keys.as_deref(),
+            env,
+            io,
+        ),
     }
 }
 
-fn input(reason: &str) -> ClientError {
+pub(crate) fn input(reason: &str) -> ClientError {
     ClientError::local(ErrorCode::CliInputFailed, format!("reason={reason}"))
 }
 
@@ -198,7 +233,10 @@ fn keys_problem(reason: &'static str) -> Problem {
 
 /// The key list: `--keys`, or `agent-keys.json` in the configuration
 /// directory.
-fn load_keys(env: EnvFn<'_>, over: Option<&Path>) -> std::result::Result<KeyRing, Problem> {
+pub(crate) fn load_keys(
+    env: EnvFn<'_>,
+    over: Option<&Path>,
+) -> std::result::Result<KeyRing, Problem> {
     let path = match over {
         Some(p) => p.to_path_buf(),
         None => crate::config::config_dir(env, None)

@@ -1501,6 +1501,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "flate2",
+ "forge-agent",
  "forge-auth",
  "forge-checks",
  "forge-core",

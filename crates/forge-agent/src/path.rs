@@ -22,6 +22,29 @@ const CLAUDE_DIR: &str = ".claude/";
 /// (finding 2: Claude Code loads hooks from `settings.local.json` too).
 const PER_CHECKOUT: [&str; 2] = [".claude/settings.local.json", ".claude/worktrees/"];
 
+/// Device names Windows opens instead of a file, in any case and with any
+/// extension (`nul.md` is the null device too).
+const RESERVED: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+
+/// Whether `segment` names a Windows device (`CON`, `com1.json`, `nul .md`,
+/// …): the part before the first dot, trailing spaces and dots dropped as
+/// Windows drops them.
+fn is_reserved_name(segment: &str) -> bool {
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or(segment)
+        .trim_end_matches([' ', '.'])
+        .to_ascii_lowercase();
+    if RESERVED.contains(&stem.as_str()) {
+        return true;
+    }
+    matches!(
+        stem.as_bytes(),
+        [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
+    )
+}
+
 /// Longest install path accepted, in bytes.
 const MAX_PATH_BYTES: usize = 255;
 
@@ -66,6 +89,9 @@ pub fn check_install_path(path: &str) -> Result<(), &'static str> {
         // Windows drops a trailing dot or space, so `a.` would land on `a`.
         if segment.ends_with('.') || segment.ends_with(' ') {
             return Err("path_characters");
+        }
+        if is_reserved_name(segment) {
+            return Err("path_not_allowed");
         }
         if segment.eq_ignore_ascii_case(".git") {
             return Err("path_not_allowed");

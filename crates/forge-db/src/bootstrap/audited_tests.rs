@@ -116,6 +116,8 @@ fn the_embedded_ledger_lists_audited_change_present_as_guarded() {
             "devices_guard",
             "device_authorizations_guard",
             "tokens_device_guard",
+            "agent_models_guard",
+            "agent_model_versions_guard",
         ]
     );
 }

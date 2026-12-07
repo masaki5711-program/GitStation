@@ -179,6 +179,13 @@
   { "action": "AgentBuilderRecommend", "allow": 6, "deny": 24, "public": false, "git_operation": false },
   { "action": "AgentBuilderDryRun", "allow": 5, "deny": 19, "public": false, "git_operation": false },
   { "action": "AgentBuilderCompile", "allow": 4, "deny": 24, "public": false, "git_operation": false },
+  { "action": "AgentBuilderPreview", "allow": 5, "deny": 17, "public": false, "git_operation": false },
+  { "action": "AgentModelList", "allow": 3, "deny": 16, "public": false, "git_operation": false },
+  { "action": "AgentModelRead", "allow": 4, "deny": 18, "public": false, "git_operation": false },
+  { "action": "AgentModelExport", "allow": 3, "deny": 17, "public": false, "git_operation": false },
+  { "action": "AgentModelSave", "allow": 3, "deny": 24, "public": false, "git_operation": false },
+  { "action": "AgentModelArchive", "allow": 2, "deny": 20, "public": false, "git_operation": false },
+  { "action": "AgentModelApply", "allow": 3, "deny": 21, "public": false, "git_operation": false },
   { "action": "RuleInjectLesson", "allow": 2, "deny": 28, "public": false, "git_operation": false },
   { "action": "PortalWidgetRead", "allow": 5, "deny": 32, "public": false, "git_operation": false }
 ]

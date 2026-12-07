@@ -2679,6 +2679,56 @@ pub enum AgentCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Save an agent configuration as a ZIP file (plan 16 §11.3 P2): a
+    /// saved version of one of your agent models (--model ID[@VERSION],
+    /// default its newest), a base with slot choices (--base), or exact
+    /// versions (--select). The same versions give the same bytes.
+    Export {
+        /// One of your agent models, ID or ID@VERSION.
+        #[arg(long, value_name = "ID[@VERSION]", conflicts_with_all = ["base", "select"])]
+        model: Option<String>,
+        /// A published base, slug@version.
+        #[arg(long, value_name = "SLUG@VERSION", conflicts_with = "select")]
+        base: Option<String>,
+        /// A slot choice of the base, NAME=SLUG[@RANGE] (NAME= leaves an
+        /// optional slot empty; repeat).
+        #[arg(long = "slot", value_name = "NAME=REQUIRE", requires = "base")]
+        slot: Vec<String>,
+        /// A part added beyond the base, SLUG[@RANGE] (repeat).
+        #[arg(long = "add", value_name = "REQUIRE", requires = "base")]
+        add: Vec<String>,
+        /// A part version, slug@version (repeat; exactly one adapter).
+        #[arg(long = "select", value_name = "SLUG@VERSION")]
+        select: Vec<String>,
+        /// The ZIP file to create (never overwritten).
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Install an agent configuration into a working tree (plan 16 §11.3
+    /// P2): every part's digest and signature is checked with the local
+    /// public keys first, then the files are written. A file the local
+    /// lock does not manage (or one edited since it was installed) is
+    /// never overwritten: FG-AGENT-0022 and nothing is written at all.
+    Install {
+        /// One of your agent models, ID or ID@VERSION (default its newest).
+        #[arg(
+            long,
+            value_name = "ID[@VERSION]",
+            conflicts_with = "zip",
+            required_unless_present = "zip"
+        )]
+        model: Option<String>,
+        /// A ZIP file from `gstn agent export` or the builder's download.
+        #[arg(long, value_name = "FILE")]
+        zip: Option<PathBuf>,
+        /// The working tree (default: the repository found upward).
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// The public key list (default: agent-keys.json in the gstn
+        /// configuration directory).
+        #[arg(long, value_name = "FILE")]
+        keys: Option<PathBuf>,
+    },
 }
 
 /// `gstn part` (plan 16 A5, ADR-0032 Amendment A5): the marketplace's

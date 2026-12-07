@@ -87,11 +87,14 @@ pub mod authoring;
 pub use authoring::{AuthorKind, Authored, Draft, PartAuthor, Rendered, Verdict};
 // Plan 16 A11: the LLM's reasons for the recommendation.
 pub mod reasons;
+// Plan 16 §11.3 P2: the builder without a project and a person's models.
+pub mod models;
 pub use forge_agent::{Recommendation, Recommended};
 pub use forge_db::agent_builder::{
     agent_update_job, agent_update_payload, AgentUpdateRequest, AGENT_UPDATE_JOB,
 };
 pub use forge_db::agent_builder::{BuildOutcome, StoredBuild};
+pub use models::{ModelBuild, ModelSource, SavedModel, StoredModel, StoredModelVersion};
 pub use reasons::{Reasons, ShownReasons};
 pub use updates::{AgentUpdater, UpdateLine, UpdatePlan, UpdateReport};
 
@@ -891,14 +894,31 @@ impl Marketplace {
 /// The manifest as stored (`agent_part_versions.manifest`).
 fn manifest_json(part: &Part) -> serde_json::Value {
     let m = &part.manifest;
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "slug": m.slug,
         "kind": m.kind.as_str(),
         "version": m.version,
         "requires": m.requires,
         "capabilities": m.capabilities.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
         "files": m.files,
-    })
+    });
+    // Plan 16 §11.3 P2: a base's own fields, so the server resolves a base
+    // build (`models::resolve_model`) from the signed row alone.
+    if let Some(b) = &m.base {
+        json["adapter"] = serde_json::Value::from(b.adapter.as_str());
+        json["parts"] = serde_json::json!(b.parts);
+        json["slots"] = b
+            .slots
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "name": s.name, "kind": s.kind.as_str(),
+                    "default": s.default, "optional": s.optional,
+                })
+            })
+            .collect();
+    }
+    json
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -251,6 +251,9 @@ Claude も git も使わない人もブラウザだけで公開できるよう�
 - 権限: `AgentBuilderPreview`（サインインした全員）、`AgentModelRead/List/Export`（持ち主だけ、管理者も 404）、`AgentModelSave/Archive`（持ち主の人）、
   `AgentModelApply`（読めて、そのプロジェクトで `AgentBuilderCompile`）。
 - 評価: `database-reviewer`、`security-reviewer`。
+- **済み（2026-12-07、ADR-0032 Amendment 2026-12-07 P2）**。`zip` クレートは足さず、forge-agent に決まったバイト列の格納 ZIP の
+  読み書き（CRC32 も自前）を書いた（依存なし・`cargo deny`・`audit` の対象外）。ベースはサーバーで解決するため、ベースの版の
+  `manifest` に `adapter`・`parts`・`slots` を保存する（それより前に公開したベースは `base_spec_missing`、公開し直す）。
 
 ### 11.4 P3 B6 画面 `feat/ui-marketplace-builder-models`
 

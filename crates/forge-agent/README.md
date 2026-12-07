@@ -17,6 +17,8 @@ Ed25519 の署名の確かめ、フック・設定・MCP の静的な検査。I/
 | `scan(&Part, &ScanPolicy) -> Vec<Problem>` | 静的な検査（ADR-0032 Amendment 2026-11-14）。宣言していない `exec`・`network`・`permissions`・`fs-write`、settings.json の許可の一覧に無い鍵、`node <部品のスクリプト>` の形でないフックのコマンド、見通せないコード（`dynamic_code`、宣言しても断る）は FG-AGENT-0005、許可の一覧に無い MCP のホストは FG-AGENT-0013 |
 | `Lock::parse(bytes)` / `verify_lock(&Lock, &KeyRing, &tree)` | lock と作業ツリー（管理するファイルの path → バイト）。ファイルの SHA-256 → 要約 → 署名の鎖。不一致は FG-AGENT-0007 |
 | `compile(&CompileInput) -> Result<Compiled, Vec<Problem>>`（A7） | ビルダーの生成。部品ごとに要約・署名を確かめ、アダプター 1 つ・`requires` の範囲・パスのぶつかりを見て、管理するファイルと lock のバイト列を作る（決定的）。`.claude/settings.json`・`.mcp.json` は slug の順にまとめ、lock に元の文 `content` を入れる。選べないものは FG-AGENT-0008 |
+| `NO_PROJECT` / `export_zip(&Compiled)` / `read_export_zip(bytes)` / `write_zip` / `crc32`（計画 16 §11.3 P2） | プロジェクトなしの build（lock に `project_id` を書かない）と、その決まったバイト列の格納 ZIP（パスの順・時刻 0・0644・拡張なし）。読み手は厳密で、合わなければ FG-AGENT-0007 `export_invalid`（2000 ファイル・32 MiB まで） |
+| `plan_install(&export, &present) -> Result<InstallPlan, Vec<Problem>>`（P2） | `gstn agent install` が書く前に決めること: 今の lock が管理し、入れた後に変えていないファイルだけ上書き・削除。ほかとぶつかれば全部を断る（FG-AGENT-0022 `unmanaged_target`・`locally_modified`・`lock_unreadable`）。コミット済みの lock は入力であって証明ではない: 入れる場所の外の項目や確かめられない digest は `lock_unreadable` で、上書きも削除もしない |
 | `recommend(&[CatalogVersion], adapter, current)`（A7） | 規則だけの推薦: ベースモデル、lock の部品、`requires` をたどった最新の stable |
 | `Version` / `Range` / `split_require` | `requires` の版と範囲（`^`・`~`・`=`・比較・`*`） |
 | `worst(&[Problem])` | 終了コードに使う、いちばん重い問題（0002 → 0003 → 0005 → 0013 → 0007 → 0001） |
@@ -34,6 +36,7 @@ Ed25519 の署名の確かめ、フック・設定・MCP の静的な検査。I/
 | FG-AGENT-0007 | AgentLockMismatch | `agent-lock` |
 | FG-AGENT-0008 | SelectionUnresolved | — |
 | FG-AGENT-0013 | McpEndpointNotAllowed | — |
+| FG-AGENT-0022 | InstallTargetConflict | — |
 
 ## 試験
 

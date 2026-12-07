@@ -236,6 +236,8 @@ gstn ci lint [<パス>] [--protected main,release/*] [--json]               # .f
 gstn ci plan [<パス>] --branch <b> [--event push|mr] [--protected …] [--json]  # 動くジョブと順番（wave）を表示。何も実行しない
 gstn agent verify [--lock F] [--keys F] [--json]                       # .claude/ を agent.lock.json と部品の署名で確かめる（手元の鍵、取り消しは見ない。FG-AGENT-*）
 gstn agent verify --part <dir> [--mcp-allowed-hosts a,b]                # 部品のディレクトリ 1 つの lint・静的な検査・要約
+gstn agent export --output F (--model ID[@V] | --base S@V [--slot N=R] [--add R] | --select S@V …)  # 構成の ZIP（同じ版なら同じバイト列。既存のファイルは上書きしない）
+gstn agent install (--model ID[@V] | --zip F) [--dir D] [--keys F]     # 書く前に手元の鍵で verify_lock。lock の管理外・変えたファイルとぶつかれば FG-AGENT-0022 で何も書かない
 ```
 
 `--protected` を渡さないと、どのブランチも保護されていない扱い（シークレットを持つジョブは `secret_protection_unknown`）。
