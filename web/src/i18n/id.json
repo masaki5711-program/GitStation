@@ -758,6 +758,16 @@
       "saved": "Referensi rusak adalah peringatan sampai {{until}}.",
       "cleared": "Migrasi berakhir: referensi rusak menjadi error lagi.",
       "readOnly": "Hanya Pemelihara (atau lebih tinggi) yang dapat mengubah ini."
+    },
+    "groupVisibility": {
+      "confirm": "Jadikan privat",
+      "confirmMessage": "Menjadikan grup ini privat akan menyembunyikan {{count}} proyek di bawahnya dari semua yang bukan anggota.",
+      "confirmTitle": "Jadikan privat?",
+      "inherited": "Grup ini diperlakukan sebagai privat karena grup induknya privat.",
+      "internalHelp": "Semua orang di perusahaan yang sudah masuk dapat melihat dan membuka grup ini. Subgrup dan proyek di bawahnya tetap memakai visibilitasnya sendiri.",
+      "privateHelp": "Hanya anggota yang dapat melihatnya. Subgrup dan proyek di bawahnya juga tersembunyi dari yang bukan anggota.",
+      "save": "Simpan visibilitas",
+      "title": "Visibilitas"
     }
   },
   "cli": {

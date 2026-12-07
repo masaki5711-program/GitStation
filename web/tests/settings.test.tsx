@@ -305,6 +305,93 @@ describe('members', () => {
   });
 });
 
+describe('group visibility', () => {
+  const group = (over: Record<string, unknown> = {}, extra: Record<string, Handler> = {}) => ({
+    ...signedIn(),
+    'GET /api/v1/namespaces/resolve': () => json(200, RESOLVE_GROUP),
+    'GET /api/v1/groups/3': () => json(200, { ...GROUP, ...over }),
+    ...extra,
+  });
+
+  it('widening to internal is saved at once with the CSRF header', async () => {
+    const server = mockServer(
+      group(
+        { visibility: 'private', effective_visibility: 'private' },
+        {
+          'PATCH /api/v1/groups/3/visibility': () =>
+            json(200, {
+              group: { ...GROUP, visibility: 'internal', effective_visibility: 'internal' },
+              changed: true,
+              affected_projects: 0,
+            }),
+        },
+      ),
+    );
+    await renderApp({ fetch: server.fetch, path: '/acme/-/settings', lang: 'en' });
+    const form = await screen.findByRole('group', { name: 'Visibility' });
+    fireEvent.click(within(form).getByRole('radio', { name: /Internal/ }));
+    click('Save visibility');
+    await screen.findByText('Saved.');
+    const calls = server.to('PATCH', '/api/v1/groups/3/visibility');
+    expect(calls.map((c: Call) => c.body)).toEqual([{ visibility: 'internal' }]);
+    expect(calls[0]?.headers.get('X-GitStation-CSRF')).toBe(CSRF);
+  });
+
+  it('narrowing to private shows how many projects become private and asks first', async () => {
+    const server = mockServer(
+      group(
+        {},
+        {
+          'PATCH /api/v1/groups/3/visibility': (c: Call) =>
+            (c.body as { preview?: boolean }).preview === true
+              ? json(200, { group: GROUP, changed: false, affected_projects: 4 })
+              : json(200, {
+                  group: { ...GROUP, visibility: 'private', effective_visibility: 'private' },
+                  changed: true,
+                  affected_projects: 4,
+                }),
+        },
+      ),
+    );
+    await renderApp({ fetch: server.fetch, path: '/acme/-/settings', lang: 'en' });
+    const form = await screen.findByRole('group', { name: 'Visibility' });
+    fireEvent.click(within(form).getByRole('radio', { name: /Private/ }));
+    click('Save visibility');
+    const dialog = await screen.findByTestId('confirm');
+    expect(within(dialog).getByText(/Projects affected: 4\./)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Make private' }));
+    await screen.findByText('Saved.');
+    expect(server.to('PATCH', '/api/v1/groups/3/visibility').map((c: Call) => c.body)).toEqual([
+      { visibility: 'private', preview: true },
+      { visibility: 'private' },
+    ]);
+  });
+
+  it('a group that is private because of its parent says so', async () => {
+    const server = mockServer(group({ visibility: 'internal', effective_visibility: 'private', parent_id: 1 }));
+    await renderApp({ fetch: server.fetch, path: '/acme/-/settings', lang: 'en' });
+    expect(await screen.findByText(/a parent group is private/)).toBeTruthy();
+  });
+
+  it('a refused change shows the one-line reason and the request id', async () => {
+    const server = mockServer(
+      group(
+        { visibility: 'private', effective_visibility: 'private' },
+        {
+          'PATCH /api/v1/groups/3/visibility': () =>
+            apiError(403, 'Only the group owner can change this.', 'req-gv-1', 'FG-AUTH-0003'),
+        },
+      ),
+    );
+    await renderApp({ fetch: server.fetch, path: '/acme/-/settings', lang: 'en' });
+    const form = await screen.findByRole('group', { name: 'Visibility' });
+    fireEvent.click(within(form).getByRole('radio', { name: /Internal/ }));
+    click('Save visibility');
+    expect(await screen.findByText(/Only the group owner can change this/)).toBeTruthy();
+    expect(screen.getByText(/req-gv-1/)).toBeTruthy();
+  });
+});
+
 describe('access tokens', () => {
   const tokenRoutes = () => {
     const items: unknown[] = [];
