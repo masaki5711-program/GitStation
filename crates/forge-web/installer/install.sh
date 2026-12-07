@@ -3,30 +3,28 @@
 #
 #   curl -fsSL __GSTN_BASE_URL__/-/gstn/install.sh | sh
 #
-# POSIX sh, no root. What it does:
-#   1. asks for an access token (read_api) on the terminal without echoing
-#      it; the token is never written to disk and never passed as a
-#      command-line argument (curl reads its header from stdin);
-#   2. downloads gstn and checks its SHA-256 against the server's list and the
+# POSIX sh, no root. No token is asked for (ADR-0042 amendment
+# 2026-12-07): the binary is no secret and is downloaded without signing in.
+# What it does:
+#   1. downloads gstn and checks its SHA-256 against the server's list and the
 #      X-Checksum-Sha256 header; on a mismatch nothing is installed;
-#   3. installs it to ~/.local/bin/gstn (re-running updates it) and adds
+#   2. installs it to ~/.local/bin/gstn (re-running updates it) and adds
 #      ~/.local/bin to PATH in ~/.profile when missing;
-#   4. writes ~/.config/gstn/config.toml with this server's URL (an existing
+#   3. writes ~/.config/gstn/config.toml with this server's URL (an existing
 #      file pointing elsewhere is kept as a backup);
-#   5. signs in (`gstn auth login --with-token` on stdin), sets up git
-#      (`gstn auth git-credential --install`) and shows `gstn auth status`;
-#   6. connects this PC (`gstn setup`, plan 24; without a display it shows a
-#      code to approve in a browser elsewhere). A failure here leaves gstn
-#      installed and says to run `gstn setup` later.
+#   4. signs in by connecting this PC (`gstn setup`, plan 24): approve it in
+#      the browser (without a display gstn shows a code to approve in a
+#      browser elsewhere); gstn stores the PC's own tokens, sets up git and
+#      Claude Code, and renews the tokens itself. Then shows `gstn auth
+#      status`. A failure here leaves gstn installed and says to run
+#      `gstn setup` later.
 # The server wrote its public base URL below; this file holds no secret.
 
 set -eu
 
 GSTN_BASE='__GSTN_BASE_URL__'
 GSTN_TARGET='linux-x86_64'
-gstn_tok=''
 WORK=''
-TTY_SAVED=''
 
 say() { printf '==> %s\n' "$*"; }
 warn() { printf '警告: %s\n' "$*" >&2; }
@@ -36,8 +34,6 @@ fail() {
 }
 
 cleanup() {
-    gstn_tok=''
-    if [ -n "$TTY_SAVED" ]; then stty "$TTY_SAVED" </dev/tty 2>/dev/null || true; fi
     if [ -n "$WORK" ] && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
 }
 trap cleanup EXIT
@@ -64,39 +60,20 @@ sha256_of() {
     fi
 }
 
-# curl with the token header read from stdin: the token never appears in
-# the process list. A redirect is never followed (curl without -L).
+# An anonymous download (no credential is sent). A redirect is never
+# followed (curl without -L): the binary comes from this server only.
 api() {
-    printf 'header = "Authorization: Bearer %s"\n' "$gstn_tok" |
-        curl -q --config - --silent --show-error --proto '=http,https' \
-            --connect-timeout 10 --max-time 600 "$@"
+    curl -q --silent --show-error --proto '=http,https' \
+        --connect-timeout 10 --max-time 600 "$@"
 }
 
 http_reason() {
     case "$1" in
-        401) echo 'HTTP 401: トークンが正しくないか、期限が切れています。画面で新しいトークンを作ってください。' ;;
-        403) echo 'HTTP 403: トークンに read_api のスコープがありません。read_api を付けたトークンを作ってください。' ;;
         404) echo 'HTTP 404: このサーバーは Linux 版の gstn を配布していません。管理者に連絡してください。' ;;
+        429) echo 'HTTP 429: 短い時間にダウンロードが集中しました。1 分ほど待ってから、もう一度実行してください。' ;;
         000) echo "サーバーに接続できませんでした。ネットワークと URL $GSTN_BASE を確かめてください。" ;;
         *) echo "HTTP $1: サーバーが要求を断りました。時間をおいて試すか、管理者に連絡してください。" ;;
     esac
-}
-
-read_token() {
-    [ -r /dev/tty ] || fail 'トークンを読み取る端末がありません。対話のできる端末で実行してください。'
-    printf '\nGitStation の画面（設定 → アクセストークン）で、read_api のスコープを付けたトークンを作ってください。\n' >/dev/tty
-    printf '入力した文字は画面に出ません。トークンはこのスクリプトでは保存しません（gstn が OS の保管庫に保存します）。\n' >/dev/tty
-    printf 'トークンを貼り付けて Enter: ' >/dev/tty
-    TTY_SAVED=$(stty -g </dev/tty 2>/dev/null || true)
-    stty -echo </dev/tty 2>/dev/null || fail '端末の表示を止められませんでした。'
-    IFS= read -r gstn_tok </dev/tty || gstn_tok=''
-    stty "$TTY_SAVED" </dev/tty 2>/dev/null || stty echo </dev/tty 2>/dev/null || true
-    TTY_SAVED=''
-    printf '\n' >/dev/tty
-    gstn_tok=$(printf '%s' "$gstn_tok" | tr -d '[:space:]')
-    [ -n "$gstn_tok" ] || fail 'トークンが入力されませんでした。'
-    printf '%s' "$gstn_tok" | grep -Eq '^fgp_[0-9a-f]{16}_[0-9a-f]{64}$' ||
-        fail 'トークンの形が違います（fgp_ で始まる文字列をそのまま貼り付けてください）。'
 }
 
 write_config() {
@@ -155,7 +132,7 @@ main() {
     esac
     echo "GitStation の CLI（gstn）を $GSTN_BASE からインストールします。"
     if [ "$allow" = yes ]; then
-        warn "このサーバーは暗号化されていない http:// です。トークンと git のパスワードが平文でネットワークを流れます。試験用のサーバーだけで使ってください（config.toml に allow_http = true を書きます）。"
+        warn "このサーバーは暗号化されていない http:// です。PC のトークンと git の通信が平文でネットワークを流れます。試験用のサーバーだけで使ってください（config.toml に allow_http = true を書きます）。"
     fi
     if [ -n "${GSTN_HOST:-}" ] && [ "${GSTN_HOST%/}" != "$GSTN_BASE" ]; then
         warn "環境変数 GSTN_HOST（$GSTN_HOST）が設定されています。gstn は config.toml より GSTN_HOST を優先します。"
@@ -164,8 +141,6 @@ main() {
         warn '環境変数 GSTN_TOKEN が設定されています。gstn は保存したトークンより GSTN_TOKEN を優先します。要らなければ消してください（このスクリプトの中では使いません）。'
         unset GSTN_TOKEN
     fi
-
-    read_token
 
     bin_dir="$HOME/.local/bin"
     mkdir -p "$bin_dir"
@@ -223,25 +198,25 @@ main() {
     mkdir -p "$config_dir"
     write_config "$config_dir" "$allow"
 
-    say 'ログインしています'
-    # The token reaches gstn on stdin only (never an argument, never a file).
-    printf '%s\n' "$gstn_tok" | "$exe" auth login --with-token ||
-        fail 'gstn auth login が失敗しました。上のメッセージを確かめてください。'
-    gstn_tok=''
+    if ! command -v git >/dev/null 2>&1; then
+        warn 'git が見つかりません。git を入れたあと、gstn auth git-credential --install を実行してください。'
+    fi
 
-    say 'git の設定をしています'
-    if command -v git >/dev/null 2>&1; then
-        "$exe" auth git-credential --install || fail 'gstn auth git-credential --install が失敗しました。'
-    else
-        warn 'git が見つかりません。git を入れてから gstn auth git-credential --install を実行してください。'
+    # The only sign-in step: the browser approval (or, without a display,
+    # the code shown here) creates this PC's own tokens (gstn / git and
+    # Claude Code), registers git's credential helper and Claude Code's MCP
+    # server (plan 24, ADR-0044).
+    say 'この PC を GitStation に接続しています（gstn setup: ブラウザーで承認してください）'
+    if ! "$exe" setup; then
+        warn 'サインイン（gstn setup）が終わりませんでした。gstn はインストールできています。gstn setup を実行し、ブラウザーで承認してください（この PC でブラウザーを開けないときは gstn setup --device-code）。'
+        echo
+        echo 'gstn のインストールは終わりました。サインインはまだです: gstn setup を実行してください。'
+        return 0
     fi
 
     say '状態'
-    "$exe" auth status || fail 'gstn auth status が失敗しました。'
-
-    say 'この PC を GitStation に接続しています（gstn setup）'
-    "$exe" setup ||
-        warn 'この PC の接続（gstn setup）が終わりませんでした。gstn はインストールできています。あとで gstn setup を実行してください。'
+    "$exe" auth status ||
+        warn 'gstn auth status が失敗しました。上のメッセージを確かめ、必要なら gstn setup をもう一度実行してください。'
     echo
     echo 'gstn のインストールが終わりました。gstn --help を試してください。'
 }

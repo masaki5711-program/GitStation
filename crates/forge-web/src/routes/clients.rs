@@ -8,6 +8,24 @@
 //!   filename="gstn.exe"` (windows) / `"gstn"` (linux), `X-Checksum-Sha256`.
 //!   An unknown or absent target is `404 FG-WEB-0012`.
 //!
+//! Both are public since 2026-12-07 (ADR-0042 amendment): the one-line
+//! installer downloads before the PC holds any credential, and `gstn setup`
+//! is the only sign-in step. The bytes are no secret (the installer checks
+//! their SHA-256). The [`DownloadGate`] bounds them (`FG-WEB-0010
+//! route=client_download` with `Retry-After`, and one warn event
+//! `forge.clients.download_limited` per refusal):
+//!
+//! - per client address, both routes together ([`DOWNLOAD_LIMIT`] a minute,
+//!   `reason=per_client`; the client is the socket peer or, from
+//!   `server.trusted_proxies`, the forwarded address — behind a proxy
+//!   without that setting every PC shares the proxy's bucket). The table is
+//!   the gate's own (never shared with the sign-in's);
+//! - for everyone together ([`GLOBAL_DOWNLOAD_LIMIT`] a minute,
+//!   `reason=global`): addresses cycled to evict per-client buckets still
+//!   meet this cap;
+//! - binary bodies streaming at once ([`MAX_STREAMS`], `reason=in_flight`):
+//!   the slot is held until the body ends or is dropped.
+//!
 //! The binaries and `manifest.json` live in one directory (`clients.dir`,
 //! default `<install>/share/forge/clients`) written by the image build;
 //! forge only reads it. `{target}` is matched against a closed enum and
@@ -16,7 +34,8 @@
 //! operation and per streamed chunk); a manifest is at most 64 KiB.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{header, HeaderValue, StatusCode};
@@ -48,6 +67,106 @@ pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_DOWNLOAD_DEADLINE: Duration = Duration::from_secs(600);
 /// The only client name distributed.
 const NAME: &str = "gstn";
+/// Requests (list and binary together) per client address per minute: an
+/// install is two, so thirty PCs a minute behind one address.
+pub const DOWNLOAD_LIMIT: u32 = 60;
+/// Requests (list and binary together) per minute for everyone together:
+/// three hundred installs a minute.
+pub const GLOBAL_DOWNLOAD_LIMIT: u32 = 600;
+/// Binary bodies streaming at once.
+pub const MAX_STREAMS: usize = 8;
+/// The window of both rate limits.
+const DOWNLOAD_WINDOW: Duration = crate::routes::auth::LOGIN_WINDOW;
+/// The `Retry-After` of a refusal for the streams in flight.
+const STREAMS_RETRY_SECS: u64 = 5;
+
+/// The bounds of the public distribution (ADR-0042 amendment 2026-12-07).
+#[derive(Debug)]
+pub struct DownloadGate {
+    /// Its own per-client table (never the sign-in's).
+    per_client: crate::routes::auth::LoginLimiter,
+    global_limit: u32,
+    /// The global fixed window: its start and the requests counted in it.
+    global: Mutex<(Instant, u32)>,
+    max_streams: usize,
+    streams: Arc<tokio::sync::Semaphore>,
+}
+
+/// Why the gate refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    PerClient,
+    Global,
+    InFlight,
+}
+
+impl Refusal {
+    fn as_str(self) -> &'static str {
+        match self {
+            Refusal::PerClient => "per_client",
+            Refusal::Global => "global",
+            Refusal::InFlight => "in_flight",
+        }
+    }
+}
+
+impl Default for DownloadGate {
+    fn default() -> Self {
+        Self::new(DOWNLOAD_LIMIT, GLOBAL_DOWNLOAD_LIMIT, MAX_STREAMS)
+    }
+}
+
+impl DownloadGate {
+    /// `per_client` and `global` requests a minute, `max_streams` bodies at once.
+    pub fn new(per_client: u32, global: u32, max_streams: usize) -> Self {
+        Self {
+            per_client: crate::routes::auth::LoginLimiter::new(per_client),
+            global_limit: global,
+            global: Mutex::new((Instant::now(), 0)),
+            max_streams,
+            streams: Arc::new(tokio::sync::Semaphore::new(max_streams)),
+        }
+    }
+
+    /// Count one request: per client first (a flooding address never eats
+    /// the global budget), then the global window. `Err((reason, limit,
+    /// retry_after_secs))` over either.
+    fn admit(&self, key: std::net::IpAddr, now: Instant) -> Result<(), (Refusal, u64, u64)> {
+        self.per_client.check(key, now).map_err(|retry| {
+            (
+                Refusal::PerClient,
+                u64::from(self.per_client.limit()),
+                retry,
+            )
+        })?;
+        // A poisoned window (a panic while held) is still a counter: go on.
+        let mut g = self.global.lock().unwrap_or_else(PoisonError::into_inner);
+        if now.duration_since(g.0) >= DOWNLOAD_WINDOW {
+            *g = (now, 0);
+        }
+        if g.1 >= self.global_limit {
+            let left = DOWNLOAD_WINDOW.saturating_sub(now.duration_since(g.0));
+            return Err((
+                Refusal::Global,
+                u64::from(self.global_limit),
+                left.as_secs().max(1),
+            ));
+        }
+        g.1 += 1;
+        Ok(())
+    }
+
+    /// A slot for one binary body, or the refusal when all are streaming.
+    fn stream_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, (Refusal, u64, u64)> {
+        Arc::clone(&self.streams).try_acquire_owned().map_err(|_| {
+            (
+                Refusal::InFlight,
+                self.max_streams as u64,
+                STREAMS_RETRY_SECS,
+            )
+        })
+    }
+}
 
 /// A platform `gstn` is built for. Closed: a path segment that is not one
 /// of these is never looked up.
@@ -306,8 +425,72 @@ fn not_found(reason: &'static str, target: &str) -> ForgeError {
         .with_context("target", shown)
 }
 
+/// The answer to a refused download: `FG-WEB-0010 route=client_download`
+/// with `Retry-After`, and one warn event (never the address: only whether
+/// it is the client's own or a proxy's shared one).
+fn limited(
+    ctx: &crate::Ctx,
+    key_class: &'static str,
+    (reason, limit, retry): (Refusal, u64, u64),
+) -> Response {
+    tracing::warn!(
+        target: "forge_web",
+        event = "forge.clients.download_limited",
+        request_id = %ctx.request_id,
+        error_code = ErrorCode::RateLimited.id(),
+        reason = reason.as_str(),
+        key_class,
+        limit,
+        retry_after_s = retry,
+        "gstn download refused by the distribution's limits"
+    );
+    let window_s = match reason {
+        Refusal::PerClient | Refusal::Global => DOWNLOAD_WINDOW.as_secs(),
+        Refusal::InFlight => 0,
+    };
+    let err = ForgeError::new(ErrorCode::RateLimited)
+        .with_context("route", "client_download")
+        .with_context("reason", reason.as_str())
+        .with_context("limit", limit)
+        .with_context("window_s", window_s);
+    let mut res = ctx.fail(err).into_response();
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry));
+    res
+}
+
+/// Count one request of the client (public routes, ADR-0042 amendment
+/// 2026-12-07); `Err` is the answer to send. A request without a peer
+/// (only outside the server) is `FG-SYS-0001 reason=peer_missing`. The
+/// `Ok` value is the key class for a later refusal (`client` / `proxy`).
+fn admit(
+    state: &AppState,
+    request: &Dispatched<InstanceCtx>,
+) -> Result<&'static str, Box<Response>> {
+    let ctx = request.ctx();
+    let Some(client) = request.client(&state.trusted_proxies) else {
+        return Err(Box::new(
+            ctx.fail(ForgeError::new(ErrorCode::Internal).with_context("reason", "peer_missing"))
+                .into_response(),
+        ));
+    };
+    let key_class = if client.known().is_some() {
+        "client"
+    } else {
+        "proxy"
+    };
+    state
+        .client_download_gate
+        .admit(client.limit_key(), Instant::now())
+        .map(|()| key_class)
+        .map_err(|refusal| Box::new(limited(ctx, key_class, refusal)))
+}
+
 /// `GET /api/v1/clients` → `200`.
 pub async fn list(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
+    if let Err(res) = admit(&state, &request) {
+        return *res;
+    }
     let ctx = request.ctx().clone(); // clone: the error path outlives the request
     let built = async {
         let dist = dist(&state)?;
@@ -389,6 +572,15 @@ fn target_of(path: &str) -> Result<Target, ForgeError> {
 
 /// `GET /api/v1/clients/gstn/{target}/binary` → `200` the bytes.
 pub async fn binary(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
+    let key_class = match admit(&state, &request) {
+        Ok(k) => k,
+        Err(res) => return *res,
+    };
+    // Held by the body until it ends or is dropped.
+    let slot = match state.client_download_gate.stream_slot() {
+        Ok(slot) => slot,
+        Err(refusal) => return limited(request.ctx(), key_class, refusal),
+    };
     let ctx = request.ctx().clone(); // clone: the error path outlives the request
     let path = request.raw_path().to_owned();
     let built = async {
@@ -401,7 +593,7 @@ pub async fn binary(state: AppState, request: Dispatched<InstanceCtx>) -> Respon
             .into_iter()
             .find(|s| s.target == target)
             .ok_or_else(|| not_found("not_in_manifest", target.as_str()))?;
-        stream(dist, shipped, ctx.request_id.clone()).await // clone: the body logs with it
+        stream(dist, shipped, ctx.request_id.clone(), slot).await // clone: the body logs with it
     }
     .await;
     match built {
@@ -414,6 +606,7 @@ async fn stream(
     dist: &ClientDist,
     s: Shipped,
     request_id: forge_core::RequestId,
+    slot: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<Response, ForgeError> {
     let path = dist.dir.join(s.target.file_name());
     let file = match dist
@@ -454,6 +647,7 @@ async fn stream(
             deadline: tokio::time::Instant::now() + dist.download_deadline,
             request_id,
             target: s.target,
+            _slot: Some(slot),
         },
     );
     let mut res = Body::from_stream(body).into_response();
@@ -490,6 +684,9 @@ struct Transfer {
     deadline: tokio::time::Instant,
     request_id: forge_core::RequestId,
     target: Target,
+    /// The gate's stream slot, released when the body ends or is dropped
+    /// (`None` only in unit tests of the body).
+    _slot: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl Transfer {
@@ -612,7 +809,39 @@ mod unit {
             deadline: tokio::time::Instant::now() + deadline,
             request_id: forge_core::RequestId::generate(),
             target: Target::LinuxX86_64,
+            _slot: None,
         }
+    }
+
+    /// The gate counts per client before the global window, and the global
+    /// window bounds addresses that each stay under their own limit.
+    #[test]
+    fn the_gate_caps_per_client_then_globally() {
+        let gate = DownloadGate::new(2, 3, 1);
+        let t0 = Instant::now();
+        let a = std::net::IpAddr::from([192, 0, 2, 1]);
+        let b = std::net::IpAddr::from([192, 0, 2, 2]);
+        assert!(gate.admit(a, t0).is_ok());
+        assert!(gate.admit(a, t0).is_ok());
+        let per_client = gate.admit(a, t0).expect_err("third from a");
+        assert_eq!(per_client.0, Refusal::PerClient);
+        assert!(gate.admit(b, t0).is_ok());
+        let global = gate.admit(b, t0).expect_err("global window full");
+        assert_eq!((global.0, global.1), (Refusal::Global, 3));
+        assert!(global.2 >= 1);
+        // A new window admits again.
+        assert!(gate.admit(b, t0 + DOWNLOAD_WINDOW).is_ok());
+    }
+
+    /// One stream slot: the second waits until the first is released.
+    #[test]
+    fn the_gate_bounds_the_streams_in_flight() {
+        let gate = DownloadGate::new(10, 10, 1);
+        let first = gate.stream_slot().expect("one slot");
+        let busy = gate.stream_slot().expect_err("all streaming");
+        assert_eq!(busy.0, Refusal::InFlight);
+        drop(first);
+        assert!(gate.stream_slot().is_ok());
     }
 
     async fn drain(

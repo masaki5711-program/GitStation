@@ -4,8 +4,10 @@
 //! product router. Public (anonymous, a disabled account, any token: the
 //! same body), `text/plain; charset=utf-8`, the configured base URL written
 //! in, no secret; without a base URL `500 FG-WEB-0014`; acting for a person
-//! is refused; the binary the script fetches is still not public.
+//! is refused; the binary list the script fetches is public too (ADR-0042
+//! amendment 2026-12-07: no token, `gstn setup` signs in).
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -15,6 +17,7 @@ use forge_core::namespace_resolver::LookupFuture;
 use forge_core::{LookupPath, ProjectId, ProjectRecord, RequestId, Resolution, Scope, UserId};
 use forge_errors::{ErrorCode, ForgeError};
 use forge_web::routes::installer::{PLACEHOLDER, PS1, SH};
+use forge_web::server::PeerAddr;
 use forge_web::{AppConfig, AppState, Lookups};
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -95,10 +98,11 @@ async fn get(origin: Option<&str>, headers: &[(&str, &str)], path: &str) -> Got 
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let res = app
-        .oneshot(req.body(Body::empty()).expect("request"))
-        .await
-        .expect("infallible");
+    let mut req = req.body(Body::empty()).expect("request");
+    // The socket peer `forge serve` sets (the download counts per client).
+    req.extensions_mut()
+        .insert(PeerAddr(IpAddr::from([192, 0, 2, 10])));
+    let res = app.oneshot(req).await.expect("infallible");
     let status = res.status();
     let headers = res.headers().clone();
     let bytes = res.into_body().collect().await.expect("body").to_bytes();
@@ -167,8 +171,13 @@ async fn acting_for_a_person_is_refused_on_the_installer() {
 }
 
 #[tokio::test]
-async fn the_binary_the_script_fetches_is_still_not_public() {
+async fn the_list_the_script_fetches_is_public_too() {
+    // No client directory here: the anonymous caller reaches the handler
+    // (FG-WEB-0013 clients_unconfigured), never 401.
     let got = get(Some(BASE), &[], "/api/v1/clients").await;
-    assert_eq!(got.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(got.json()["error_code"], ErrorCode::Unauthenticated.id());
+    assert_ne!(got.status, StatusCode::UNAUTHORIZED, "{}", got.body);
+    assert_eq!(
+        got.json()["error_code"],
+        ErrorCode::ClientDistributionInvalid.id()
+    );
 }

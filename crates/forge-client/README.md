@@ -15,8 +15,9 @@ pure `forge-doc` (the document lint and format `gstn doc` shares with
 
 ### インストール
 
-**おすすめは 1 行インストーラー**です（ADR-0042）。GitStation の画面（設定 → アクセストークン →
-「CLI（gstn）をダウンロード」）に、そのサーバーの URL が入ったコマンドが出ます。`<base>` は画面を開いている URL です。
+**おすすめは 1 行インストーラー**です（ADR-0042）。GitStation の画面（`/-/cli`。サインインしていなくても開けます。
+設定 → アクセストークン →「CLI（gstn）をダウンロード」にも同じものがあります）に、そのサーバーの URL が入ったコマンドが
+出ます。`<base>` は画面を開いている URL です。
 
 ```
 # Windows（PowerShell 5.1 以降。管理者権限は要りません）
@@ -26,8 +27,8 @@ irm <base>/-/gstn/install.ps1 | iex
 curl -fsSL <base>/-/gstn/install.sh | sh
 ```
 
-途中でトークン（`read_api` のスコープ。画面の「トークンを作る」で作ります）を聞かれます。入力した文字は画面に出ず、
-ファイルにも引数にも残りません。スクリプトは次のことをします。
+**トークンは要りません**（ADR-0042 の 2026-12-07 の Amendment: ダウンロードは公開、サインインは `gstn setup` だけ）。
+スクリプトは次のことをします。
 
 1. `GET /api/v1/clients` と `GET /api/v1/clients/gstn/{target}/binary` で gstn を取り、一覧の SHA-256・
    `X-Checksum-Sha256`・ファイルの SHA-256 が一致したときだけ置きます（違えば何も置きません）。
@@ -35,8 +36,9 @@ curl -fsSL <base>/-/gstn/install.sh | sh
    （PATH に無ければ `~/.profile` に追加）。もう一度実行すると新しい版に更新します。
 3. `config.toml`（下の「設定」）に `host` を書きます。`http://` の試験サーバー（localhost 以外）なら `allow_http = true` も書き、
    警告を出します。別のサーバーを指す `config.toml` があれば、そう伝えて `config.toml.bak-<日時>` に残してから書き換えます。
-4. `gstn auth login --with-token`（トークンは標準入力へ）、`gstn auth git-credential --install`、`gstn auth status`。
-5. 最後に `gstn setup`（下の「PC の接続」）。失敗しても gstn は入っていて、あとで `gstn setup` を実行すればよい、と表示します。
+4. `gstn setup`（下の「PC の接続」）でブラウザーを開きます。この PC を承認すればサインイン完了で、git の資格情報ヘルパーと
+   Claude Code の MCP も登録されます。成功したら `gstn auth status` を表示します。
+   失敗しても gstn は入っていて、あとで `gstn setup`（ブラウザーを開けない PC は `gstn setup --device-code`）を実行すればよい、と表示します。
 
 ブラウザーで直接ダウンロードした `gstn.exe` は、まだ署名がないため Microsoft Defender SmartScreen に止められることがあります
 （1 行インストーラーなら止められません）。また gstn はコマンドで使うツールなので、ダブルクリックしても何も表示されません。
@@ -44,8 +46,10 @@ curl -fsSL <base>/-/gstn/install.sh | sh
 手で入れるときは、`gstn`（Windows は `gstn.exe`）を PATH の通った場所に置きます。インストーラーやランタイムは要りません。
 GitStation の画面（設定 → アクセストークン →「CLI（gstn）をダウンロード」）から、Windows（x86_64）と
 Linux（x86_64）の `gstn` をダウンロードできます。表の SHA-256 と、ダウンロードしたファイルの SHA-256
-（`certutil -hashfile gstn.exe SHA256` / `sha256sum gstn`）が同じことを確かめてください。
-API では `GET /api/v1/clients`（一覧）と `GET /api/v1/clients/gstn/{target}/binary`（`read_api` のトークン）。
+（`certutil -hashfile gstn.exe SHA256` / `sha256sum gstn`）が同じことを確かめ、`gstn setup` を実行してブラウザーで承認し、
+`gstn auth status` で確かめます。
+API では `GET /api/v1/clients`（一覧）と `GET /api/v1/clients/gstn/{target}/binary`（公開。サインイン不要、
+クライアントのアドレスごとに 1 分 60 回まで）。
 バイナリはイメージのビルドが作り、サーバーの `clients.dir` に置かれます（Runbook `cli-distribution`）。
 署名と `gstn self-update` は別の MR で足します（`self-update` の名前は予約済み）。
 

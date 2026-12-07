@@ -2,22 +2,21 @@
 #
 #   irm __GSTN_BASE_URL__/-/gstn/install.ps1 | iex
 #
-# Windows PowerShell 5.1 or later, no administrator rights. What it does:
-#   1. asks for an access token (read_api) without echoing it; the token is
-#      never written to disk and never passed as a command-line argument;
-#   2. downloads gstn.exe with that token (no Mark-of-the-Web, so SmartScreen
-#      does not block it) and checks its SHA-256 against the server's list and
-#      the X-Checksum-Sha256 header; on a mismatch nothing is installed;
-#   3. installs it to %LOCALAPPDATA%\Programs\gstn (re-running updates it) and
+# Windows PowerShell 5.1 or later, no administrator rights. No token is
+# asked for (ADR-0042 amendment 2026-12-07): the binary is no secret and is
+# downloaded without signing in. What it does:
+#   1. downloads gstn.exe (no Mark-of-the-Web, so SmartScreen does not block
+#      it) and checks its SHA-256 against the server's list and the
+#      X-Checksum-Sha256 header; on a mismatch nothing is installed;
+#   2. installs it to %LOCALAPPDATA%\Programs\gstn (re-running updates it) and
 #      adds that folder to the user's PATH;
-#   4. writes %APPDATA%\gstn\config.toml with this server's URL (an existing
+#   3. writes %APPDATA%\gstn\config.toml with this server's URL (an existing
 #      file pointing elsewhere is kept as a backup);
-#   5. signs in (the token goes to `gstn auth login --with-token` on stdin),
-#      sets up git (`gstn auth git-credential --install`) and shows
-#      `gstn auth status`;
-#   6. connects this PC (`gstn setup`, plan 24: approve it in the browser;
-#      the PC's own tokens then renew themselves). A failure here leaves gstn
-#      installed and says to run `gstn setup` later.
+#   4. signs in by connecting this PC (`gstn setup`, plan 24): approve it in
+#      the browser; gstn stores the PC's own tokens, sets up git and Claude
+#      Code, and renews the tokens itself. Then shows `gstn auth status`.
+#      A failure here leaves gstn installed and says to run `gstn setup`
+#      later (`gstn setup --device-code` without a browser on this PC).
 # The server wrote its public base URL below; this file holds no secret.
 
 & {
@@ -28,9 +27,6 @@
 
     $GstnBase = '__GSTN_BASE_URL__'
     $GstnTarget = 'windows-x86_64'
-    # Held in this block only (never in the script or global scope: under `iex` the
-    # script scope is the user's session).
-    $state = @{ Token = $null }
 
     function Write-GstnStep([string]$Message) { Write-Host "==> $Message" -ForegroundColor Cyan }
     function Write-GstnWarn([string]$Message) { Write-Host "警告: $Message" -ForegroundColor Yellow }
@@ -53,7 +49,7 @@
         return $null
     }
 
-    # The reason of a failed web request, without the token or a response body.
+    # The reason of a failed web request, without a response body.
     function Get-GstnWebReason($ErrorRecord) {
         $ex = $ErrorRecord.Exception
         $resp = $null
@@ -61,9 +57,8 @@
         if ($null -ne $resp -and $resp.PSObject.Properties['StatusCode']) {
             $code = [int]$resp.StatusCode
             switch ($code) {
-                401 { return "HTTP 401: トークンが正しくないか、期限が切れています。画面で新しいトークンを作ってください。" }
-                403 { return "HTTP 403: トークンに read_api のスコープがありません。read_api を付けたトークンを作ってください。" }
                 404 { return "HTTP 404: このサーバーは Windows 版の gstn を配布していません。管理者に連絡してください。" }
+                429 { return "HTTP 429: 短い時間にダウンロードが集中しました。1 分ほど待ってから、もう一度実行してください。" }
                 default { return "HTTP ${code}: サーバーが要求を断りました。時間をおいて試すか、管理者に連絡してください。" }
             }
         }
@@ -73,7 +68,6 @@
     function Invoke-GstnWeb([string]$Path, [hashtable]$Extra) {
         $params = @{
             Uri                = "$GstnBase$Path"
-            Headers            = @{ Authorization = "Bearer $($state.Token)" }
             UseBasicParsing    = $true
             MaximumRedirection = 0
             TimeoutSec         = 600
@@ -84,36 +78,11 @@
         } catch {
             Stop-Gstn (Get-GstnWebReason $_)
         }
-        # A redirect is never followed (the token would go along).
+        # A redirect is never followed (the binary comes from this server only).
         if ([int]$resp.StatusCode -ne 200) {
             Stop-Gstn "HTTP $([int]$resp.StatusCode): サーバーが想定と違う応答をしました（$Path）。管理者に連絡してください。"
         }
         return $resp
-    }
-
-    function Read-GstnToken {
-        Write-Host ''
-        Write-Host 'GitStation の画面（設定 → アクセストークン）で、read_api のスコープを付けたトークンを作ってください。'
-        Write-Host '入力した文字は画面に出ません。トークンはファイルにも保存しません（OS の資格情報マネージャーに保存します）。'
-        $secure = $null
-        try {
-            $secure = Read-Host -AsSecureString 'トークンを貼り付けて Enter'
-        } catch {
-            Stop-Gstn 'トークンを読み取れませんでした。対話のできる PowerShell の画面で実行してください。'
-        }
-        if ($null -eq $secure -or $secure.Length -eq 0) { Stop-Gstn 'トークンが入力されませんでした。' }
-        $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-        try {
-            $plain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
-        } finally {
-            [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
-            $secure.Dispose()
-        }
-        $plain = $plain.Trim()
-        if ($plain -cnotmatch '^fgp_[0-9a-f]{16}_[0-9a-f]{64}$') {
-            Stop-Gstn 'トークンの形が違います（fgp_ で始まる文字列をそのまま貼り付けてください）。'
-        }
-        $state.Token = $plain
     }
 
     # The user's PATH from the registry, keeping %VARIABLES% unexpanded.
@@ -198,7 +167,7 @@
         $allowHttp = ($base.Scheme -eq 'http') -and -not (Test-GstnLoopback $base)
         Write-Host "GitStation の CLI（gstn）を $GstnBase からインストールします。"
         if ($allowHttp) {
-            Write-GstnWarn "このサーバーは暗号化されていない http:// です。トークンと git のパスワードが平文でネットワークを流れます。試験用のサーバーだけで使ってください（config.toml に allow_http = true を書きます）。"
+            Write-GstnWarn "このサーバーは暗号化されていない http:// です。PC のトークンと git の通信が平文でネットワークを流れます。試験用のサーバーだけで使ってください（config.toml に allow_http = true を書きます）。"
         }
         if (-not [string]::IsNullOrEmpty($env:GSTN_HOST) -and $env:GSTN_HOST.TrimEnd('/') -ne $GstnBase) {
             Write-GstnWarn "環境変数 GSTN_HOST（$env:GSTN_HOST）が設定されています。gstn は config.toml より GSTN_HOST を優先します。"
@@ -207,8 +176,6 @@
         if (-not [string]::IsNullOrEmpty($env:GSTN_TOKEN)) {
             Write-GstnWarn '環境変数 GSTN_TOKEN が設定されています。gstn は保存したトークンより GSTN_TOKEN を優先します。要らなければ消してください。'
         }
-
-        Read-GstnToken
 
         Write-GstnStep '配布されている gstn を確かめています'
         $list = Invoke-GstnWeb '/api/v1/clients' $null
@@ -277,36 +244,31 @@
         if (-not (Test-Path -LiteralPath $configDir)) { New-Item -ItemType Directory -Path $configDir | Out-Null }
         Write-GstnConfig $configDir $allowHttp
 
-        Write-GstnStep 'ログインしています'
-        # The token reaches gstn on stdin only (never an argument, never a file).
-        $state.Token | & $exe auth login --with-token
-        if ($LASTEXITCODE -ne 0) { Stop-Gstn "gstn auth login が失敗しました（終了コード $LASTEXITCODE）。上のメッセージを確かめてください。" }
-        $state.Token = $null
-
-        Write-GstnStep 'git の設定をしています'
         if ($null -eq (Get-Command git -ErrorAction SilentlyContinue)) {
-            Write-GstnWarn 'git が見つかりません。Git for Windows を入れてから gstn auth git-credential --install を実行してください。'
-        } else {
-            & $exe auth git-credential --install
-            if ($LASTEXITCODE -ne 0) { Stop-Gstn "gstn auth git-credential --install が失敗しました（終了コード $LASTEXITCODE）。" }
+            Write-GstnWarn 'git が見つかりません。Git for Windows を入れたあと、gstn auth git-credential --install を実行してください。'
+        }
+
+        # The only sign-in step: the browser approval creates this PC's own
+        # tokens (gstn / git and Claude Code), registers git's credential
+        # helper and Claude Code's MCP server (plan 24, ADR-0044).
+        Write-GstnStep 'この PC を GitStation に接続しています（gstn setup: ブラウザーで承認してください）'
+        & $exe setup
+        if ($LASTEXITCODE -ne 0) {
+            Write-GstnWarn "サインイン（gstn setup）が終わりませんでした（終了コード $LASTEXITCODE）。gstn はインストールできています。新しいターミナルで gstn setup を実行し、ブラウザーで承認してください（この PC でブラウザーを開けないときは gstn setup --device-code）。"
+            Write-Host ''
+            Write-Host 'gstn のインストールは終わりました。サインインはまだです: gstn setup を実行してください。' -ForegroundColor Yellow
+            return
         }
 
         Write-GstnStep '状態'
         & $exe auth status
-        if ($LASTEXITCODE -ne 0) { Stop-Gstn "gstn auth status が失敗しました（終了コード $LASTEXITCODE）。" }
-
-        Write-GstnStep 'この PC を GitStation に接続しています（gstn setup）'
-        & $exe setup
-        if ($LASTEXITCODE -ne 0) {
-            Write-GstnWarn "この PC の接続（gstn setup）が終わりませんでした（終了コード $LASTEXITCODE）。gstn はインストールできています。あとで gstn setup を実行してください。"
-        }
+        if ($LASTEXITCODE -ne 0) { Write-GstnWarn "gstn auth status が失敗しました（終了コード $LASTEXITCODE）。上のメッセージを確かめ、必要なら gstn setup をもう一度実行してください。" }
         Write-Host ''
         Write-Host 'gstn のインストールが終わりました。新しいターミナルで gstn --help を試してください。' -ForegroundColor Green
     }
 
-    # A failed web request's error record keeps the request object, and with
-    # it the Authorization header; under `iex` $Error is the user's session.
-    # Every record added from here on is dropped before returning.
+    # Under `iex` $Error is the user's session: every record this script
+    # adds (failed requests included) is dropped before returning.
     $errorMark = $null
     if ($Error.Count -gt 0) { $errorMark = $Error[0] }
     $failure = $null
@@ -315,9 +277,7 @@
     } catch {
         $failure = $_.Exception.Message
     } finally {
-        $state.Token = $null
         while ($Error.Count -gt 0 -and -not [object]::ReferenceEquals($Error[0], $errorMark)) { $Error.RemoveAt(0) }
-        [System.GC]::Collect()
     }
     if ($null -ne $failure) {
         Write-Host "gstn をインストールできませんでした: $failure" -ForegroundColor Red

@@ -4,8 +4,11 @@
 //! router with a fake authenticator (synthetic identities) and a scratch
 //! client directory: the listing omits absent targets, the checksum header
 //! is the manifest's, an unknown or absent target is `404 FG-WEB-0012`, a
-//! broken file is `500 FG-WEB-0013`, and the matrix rows hold over HTTP.
+//! broken file is `500 FG-WEB-0013`, and the matrix rows hold over HTTP:
+//! public since 2026-12-07 (ADR-0042 amendment; anonymous and any token
+//! alike), counted per client address (`429 FG-WEB-0010`).
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,7 +18,8 @@ use forge_core::authenticator::{AuthFuture, Authenticator, TokenIdentity};
 use forge_core::namespace_resolver::LookupFuture;
 use forge_core::{LookupPath, ProjectId, ProjectRecord, RequestId, Resolution, Scope, UserId};
 use forge_errors::{ErrorCode, ForgeError};
-use forge_web::routes::clients::ClientDist;
+use forge_web::routes::clients::{ClientDist, DownloadGate, DOWNLOAD_LIMIT};
+use forge_web::server::PeerAddr;
 use forge_web::{AppConfig, AppState, Lookups};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -86,22 +90,29 @@ impl Got {
     }
 }
 
-async fn get(dir: &Path, token: Option<&str>, path: &str) -> Got {
+fn state(dir: &Path) -> AppState {
     let lookups = Lookups {
         namespaces: Arc::new(NoLookups),
         projects: Arc::new(NoLookups),
     };
-    let state = AppState::new("test", Vec::new(), Arc::new(Fake), lookups)
-        .with_clients(ClientDist::new(dir.to_path_buf()));
+    AppState::new("test", Vec::new(), Arc::new(Fake), lookups)
+        .with_clients(ClientDist::new(dir.to_path_buf()))
+}
+
+async fn get(dir: &Path, token: Option<&str>, path: &str) -> Got {
+    send(state(dir), [192, 0, 2, 10], token, path).await
+}
+
+/// One request from the socket peer `peer` to a router over `state`.
+async fn send(state: AppState, peer: [u8; 4], token: Option<&str>, path: &str) -> Got {
     let app = forge_web::app(state, AppConfig::default()).expect("router");
     let mut req = Request::get(path);
     if let Some(t) = token {
         req = req.header("authorization", format!("Bearer {t}"));
     }
-    let res = app
-        .oneshot(req.body(Body::empty()).expect("request"))
-        .await
-        .expect("infallible");
+    let mut req = req.body(Body::empty()).expect("request");
+    req.extensions_mut().insert(PeerAddr(IpAddr::from(peer)));
+    let res = app.oneshot(req).await.expect("infallible");
     let status = res.status();
     let headers = res.headers().clone();
     let bytes = res.into_body().collect().await.expect("body").to_bytes();
@@ -301,18 +312,123 @@ async fn a_size_mismatch_is_a_broken_distribution() {
     );
 }
 
+/// Public (ADR-0042 amendment 2026-12-07): anonymous, a token without
+/// `read_api` and an unknown token are answered like a signed-in person
+/// (the credential is never read on a public route).
 #[tokio::test]
-async fn anonymous_and_tokens_without_read_api_are_refused() {
+async fn anonymous_and_any_token_download_alike() {
+    let (dir, linux) = linux_only();
+    for token in [None, Some(REPO_ONLY), Some("fgp_not_a_real_token")] {
+        let list = get(dir.path(), token, "/api/v1/clients").await;
+        assert_eq!(list.status, StatusCode::OK, "{token:?}");
+        assert_eq!(list.json()["items"][0]["sha256"], hex(&linux), "{token:?}");
+        let bin = get(
+            dir.path(),
+            token,
+            "/api/v1/clients/gstn/linux-x86_64/binary",
+        )
+        .await;
+        assert_eq!(bin.status, StatusCode::OK, "{token:?}");
+        assert_eq!(bin.bytes, linux, "{token:?}");
+        assert_eq!(
+            bin.headers.get("x-checksum-sha256").map(|v| v.as_bytes()),
+            Some(hex(&linux).as_bytes()),
+            "{token:?}"
+        );
+    }
+}
+
+/// The list and the binary count together per client address; another
+/// address has its own bucket; the refusal carries `Retry-After`.
+#[tokio::test]
+async fn the_public_download_is_rate_limited_per_client() {
+    let (dir, _) = linux_only();
+    let shared = state(dir.path());
+    for i in 0..DOWNLOAD_LIMIT {
+        let path = if i % 2 == 0 {
+            "/api/v1/clients"
+        } else {
+            "/api/v1/clients/gstn/linux-x86_64/binary"
+        };
+        let got = send(shared.clone(), [192, 0, 2, 10], None, path).await;
+        assert_eq!(got.status, StatusCode::OK, "request {i}");
+    }
+    for path in [
+        "/api/v1/clients",
+        "/api/v1/clients/gstn/linux-x86_64/binary",
+    ] {
+        let got = send(shared.clone(), [192, 0, 2, 10], None, path).await;
+        assert_eq!(got.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert_eq!(got.json()["error_code"], ErrorCode::RateLimited.id());
+        assert!(got.headers.get("retry-after").is_some(), "{path}");
+    }
+    let other = send(shared, [192, 0, 2, 11], None, "/api/v1/clients").await;
+    assert_eq!(other.status, StatusCode::OK, "another address");
+}
+
+/// Addresses each under their own limit still meet the global cap
+/// (cycling addresses to evict per-client buckets gains nothing).
+#[tokio::test]
+async fn the_public_download_has_a_global_cap() {
+    let (dir, _) = linux_only();
+    let shared = state(dir.path()).with_download_gate(DownloadGate::new(100, 3, 8));
+    for last in 1..=3u8 {
+        let got = send(shared.clone(), [192, 0, 2, last], None, "/api/v1/clients").await;
+        assert_eq!(got.status, StatusCode::OK, "address {last}");
+    }
+    let got = send(shared, [192, 0, 2, 4], None, "/api/v1/clients").await;
+    assert_eq!(got.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(got.json()["error_code"], ErrorCode::RateLimited.id());
+    assert!(got.headers.get("retry-after").is_some());
+}
+
+/// A binary body holds a stream slot until it ends: with one slot, a second
+/// binary is refused while the first is unread; the list is not a stream.
+#[tokio::test]
+async fn the_binary_streams_in_flight_are_bounded() {
+    let (dir, linux) = linux_only();
+    let shared = state(dir.path()).with_download_gate(DownloadGate::new(100, 100, 1));
+    let app = forge_web::app(shared.clone(), AppConfig::default()).expect("router");
+    let mut req = Request::get("/api/v1/clients/gstn/linux-x86_64/binary")
+        .body(Body::empty())
+        .expect("request");
+    req.extensions_mut()
+        .insert(PeerAddr(IpAddr::from([192, 0, 2, 20])));
+    let first = app.oneshot(req).await.expect("infallible");
+    assert_eq!(first.status(), StatusCode::OK);
+    let path = "/api/v1/clients/gstn/linux-x86_64/binary";
+    let busy = send(shared.clone(), [192, 0, 2, 21], None, path).await;
+    assert_eq!(busy.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(busy.json()["error_code"], ErrorCode::RateLimited.id());
+    let list = send(shared.clone(), [192, 0, 2, 21], None, "/api/v1/clients").await;
+    assert_eq!(list.status, StatusCode::OK, "the list is no stream");
+    // The first body read to its end releases the slot.
+    let bytes = first.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(bytes.to_vec(), linux);
+    let again = send(shared, [192, 0, 2, 21], None, path).await;
+    assert_eq!(again.status, StatusCode::OK);
+}
+
+/// Acting for a person is refused on both public routes (ADR-0025 §2: the
+/// act-as headers are refused, never ignored).
+#[tokio::test]
+async fn acting_for_a_person_is_refused_on_both_routes() {
     let (dir, _) = linux_only();
     for path in [
         "/api/v1/clients",
         "/api/v1/clients/gstn/linux-x86_64/binary",
     ] {
-        let got = get(dir.path(), None, path).await;
-        assert_eq!(got.status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(got.json()["error_code"], ErrorCode::Unauthenticated.id());
-        let got = get(dir.path(), Some(REPO_ONLY), path).await;
-        assert_eq!(got.status, StatusCode::FORBIDDEN, "{path}");
-        assert_eq!(got.json()["error_code"], ErrorCode::InsufficientScope.id());
+        let app = forge_web::app(state(dir.path()), AppConfig::default()).expect("router");
+        let mut req = Request::get(path)
+            .header("forge-act-as", "user1")
+            .body(Body::empty())
+            .expect("request");
+        req.extensions_mut()
+            .insert(PeerAddr(IpAddr::from([192, 0, 2, 30])));
+        let res = app.oneshot(req).await.expect("infallible");
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path}");
+        let bytes = res.into_body().collect().await.expect("body").to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        assert_eq!(body["error_code"], ErrorCode::Forbidden.id(), "{path}");
     }
 }

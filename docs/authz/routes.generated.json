@@ -110,6 +110,24 @@
   {
     "action": "WebShell",
     "method": "GET",
+    "path": "/-/cli",
+    "people_only": false,
+    "public": true,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "WebShell",
+    "method": "HEAD",
+    "path": "/-/cli",
+    "people_only": false,
+    "public": true,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "WebShell",
+    "method": "GET",
     "path": "/-/confirm/projects/{id}/integration-bindings",
     "people_only": false,
     "public": true,
@@ -850,7 +868,7 @@
     "method": "GET",
     "path": "/api/v1/clients",
     "people_only": false,
-    "public": false,
+    "public": true,
     "scope": "fixed",
     "word": "fixed"
   },
@@ -859,7 +877,7 @@
     "method": "GET",
     "path": "/api/v1/clients/gstn/{target}/binary",
     "people_only": false,
-    "public": false,
+    "public": true,
     "scope": "fixed",
     "word": "fixed"
   },

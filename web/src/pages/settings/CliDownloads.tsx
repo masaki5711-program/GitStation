@@ -1,10 +1,12 @@
 // The gstn CLI distribution: first the one-line installer for each shipped
-// target (ADR-0042: a script served at /-/gstn/install.{ps1,sh} that asks
-// for a token, downloads, checks the SHA-256 and sets gstn up), then, as the
-// secondary path, the binaries themselves (only the targets actually
-// present) with their size and SHA-256 and the manual steps. The download is
-// a plain same-origin link: the session cookie authenticates it and the
-// server answers with Content-Disposition.
+// target (ADR-0042: a script served at /-/gstn/install.{ps1,sh} that
+// downloads, checks the SHA-256, adds gstn to PATH and runs `gstn setup`),
+// then, as the secondary path, the binaries themselves (only the targets
+// actually present) with their size and SHA-256 and the manual steps. Since
+// the ADR-0042 amendment of 2026-12-07 no token is involved: the download
+// is public (a plain same-origin link, answered with Content-Disposition)
+// and `gstn setup` (the browser approval) is the only sign-in step. Shown on
+// the access-token page and, without a session too, at /-/cli.
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
@@ -22,9 +24,7 @@ import styles from './Settings.module.css';
 type Client = components['schemas']['ClientItem'];
 
 // Commands, not prose: the same in every language.
-const SETUP_COMMANDS = ['gstn --version', 'gstn auth login --with-token < token.txt', 'gstn auth status'].join(
-  '\n',
-);
+const SETUP_COMMANDS = ['gstn --version', 'gstn setup', 'gstn auth status'].join('\n');
 
 function targetLabel(t: (key: string) => string, target: string): string {
   if (target === 'windows-x86_64') return t('cli.windows');
@@ -70,11 +70,13 @@ export function CliDownloads() {
       <ol className={styles.steps}>
         <li>{t('cli.stepPlace')}</li>
         <li>{t('cli.stepVerify')}</li>
-        <li>{t('cli.stepLogin')}</li>
+        <li>{t('cli.stepSetup')}</li>
+        <li>{t('cli.stepStatus')}</li>
       </ol>
       <pre className={styles.pre}>
         <code>{SETUP_COMMANDS}</code>
       </pre>
+      <p className={styles.hint}>{t('cli.tokenNote')}</p>
     </Section>
   );
 }
