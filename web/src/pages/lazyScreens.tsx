@@ -18,6 +18,7 @@ import { useCheckRuns } from '../api/checks';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { AI_EVAL_CHECK } from '../features/mr/aiEval';
 import { SkeletonList } from '../components/Skeleton';
+import { withReloadOnStaleChunk } from '../features/staleBuild';
 import { forgetFailedJaRest, hasJaRest, loadJaRest, preloadJaRest } from '../i18n';
 import { loaders } from './screenLoaders';
 
@@ -38,9 +39,11 @@ function JaRest({ children }: { children: ReactNode }) {
  * the error with a retry that builds a new lazy component and asks for the
  * chunks again. */
 export function lazyScreen<P extends object>(load: () => Promise<ComponentType<P>>) {
+  // A chunk gone after a deploy reloads the page once (features/staleBuild).
+  const loadOrReload = withReloadOnStaleChunk(load);
   const make = () =>
     lazy(() =>
-      load().then((Screen) => ({
+      loadOrReload().then((Screen) => ({
         default: function WithJaRest(props: P) {
           return (
             <JaRest>
@@ -137,8 +140,10 @@ export const Activity = screen(() => loaders.activity().then((m) => m.Activity))
 // The MR screen's AI evaluation section (plan 17 P17-9) is its own chunk:
 // most merge requests have no `forge/ai-eval` run, so the chunk loads only
 // when the head's check runs (the same query as the check list) carry one.
-const AiEvalSectionLazy = lazy(() =>
-  import('../features/mr/AiEvalReport').then((m) => ({ default: m.AiEvalSection })),
+const AiEvalSectionLazy = lazy(
+  withReloadOnStaleChunk(() =>
+    import('../features/mr/AiEvalReport').then((m) => ({ default: m.AiEvalSection })),
+  ),
 );
 export function AiEvalSection(props: ComponentProps<typeof AiEvalSectionLazy>) {
   const runs = useCheckRuns(props.projectId, props.iid, props.head);

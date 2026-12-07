@@ -4,8 +4,11 @@ import { lazy, Suspense } from 'react';
 
 import { Loading } from '../components/Loading';
 import type { MarkdownProps } from './Markdown';
+import { withReloadOnStaleChunk } from './staleBuild';
 
-const Markdown = lazy(() => import('./Markdown').then((m) => ({ default: m.Markdown })));
+const Markdown = lazy(
+  withReloadOnStaleChunk(() => import('./Markdown').then((m) => ({ default: m.Markdown }))),
+);
 
 export function MarkdownView(props: MarkdownProps) {
   return (

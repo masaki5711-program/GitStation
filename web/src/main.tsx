@@ -6,6 +6,7 @@ import './styles/tokens.css';
 import './styles/global.css';
 import { createApiClient } from './api/client';
 import { AppProviders, AppRoutes, createQueryClient } from './App';
+import { listenForStalePreload } from './features/staleBuild';
 import { createI18n } from './i18n';
 import { applyTheme, storedTheme } from './theme';
 
@@ -18,6 +19,7 @@ async function start(): Promise<void> {
   if (root === null) {
     throw new Error('the shell has no #app element');
   }
+  listenForStalePreload();
   const i18n = await createI18n();
   document.documentElement.lang = i18n.language;
   document.title = i18n.t('app.name');
