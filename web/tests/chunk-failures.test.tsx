@@ -2,11 +2,14 @@
 // file after a deploy) must never leave a blank or stuck page:
 // - the en dictionary chunk failing: start in ja, keep the stored choice
 //   unchanged, and refuse a switch to en (the page stays in ja);
-// - a lazy screen chunk failing: the error with a retry that loads again.
+// - a lazy screen chunk failing: the page reloads once to load the new app
+//   (features/staleBuild); if it fails again right after that reload, the
+//   error with a retry that loads again.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { resetReloadingForTests } from '../src/features/staleBuild';
 import { createI18n, switchLanguage } from '../src/i18n';
 import { lazyScreen } from '../src/pages/lazyScreens';
 import { mockServer, signedIn, ACTIVITY_PATH } from './mock';
@@ -19,6 +22,8 @@ vi.mock('../src/i18n/en.json', () => {
 afterEach(() => {
   vi.restoreAllMocks();
   window.localStorage.clear();
+  window.sessionStorage.clear();
+  resetReloadingForTests();
 });
 
 describe('a language chunk that does not load', () => {
@@ -56,8 +61,25 @@ describe('a language chunk that does not load', () => {
 });
 
 describe('a lazy screen chunk that does not load', () => {
-  it('shows the error with a retry, and the retry loads the chunk again', async () => {
+  it('reloads the page once to load the new app instead of showing the error', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const i18n = await createI18n('ja');
+    const Screen = lazyScreen(() => Promise.reject(new Error('Failed to fetch dynamically imported module')));
+    render(
+      <I18nextProvider i18n={i18n}>
+        <Screen />
+      </I18nextProvider>,
+    );
+    await waitFor(() => {
+      expect(window.sessionStorage.getItem('gitstation.reloadedForNewBuild')).not.toBeNull();
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole('button', { name: i18n.t('error.retry') })).toBeNull();
+  });
+
+  it('right after such a reload, shows the error with a retry, and the retry loads the chunk again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    window.sessionStorage.setItem('gitstation.reloadedForNewBuild', String(Date.now()));
     const i18n = await createI18n('ja');
     let attempts = 0;
     const Screen = lazyScreen(() => {
