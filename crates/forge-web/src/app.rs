@@ -1971,7 +1971,7 @@ fn binding_routes(registry: Registry<AppState>) -> Registry<AppState> {
             Verb::Patch,
             b::BINDING,
             Action::IntegrationBindingManage,
-            "Change a binding's setting: resolves_work_items from false to true when it is the repository's only binding (acting for a Maintainer with a binding_set assertion, or a Maintainer's own; api)",
+            "Change a binding's setting: resolves_work_items from false to true when no other binding of the repository resolves work items (acting for a Maintainer with a binding_set assertion, or a Maintainer's own; api)",
             b::MAX_BODY,
             b::BindingOf,
             b::change,

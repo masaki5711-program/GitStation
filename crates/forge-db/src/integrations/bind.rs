@@ -7,11 +7,16 @@
 //! project locks it first, so they run one at a time per project):
 //!
 //! - a binding that **resolves** work items (`PBI-123` in the project's
-//!   branches and merge requests) is its project's only binding: a second
-//!   kanflow project for a repository with code is `FG-INT-0016`;
-//! - a binding that does **not** resolve (a shared spec repository) may be
-//!   one of several of its project, to several kanflow projects, never next
-//!   to a resolving one;
+//!   branches and merge requests) is its project's only *resolving*
+//!   binding: a second resolving kanflow project for a repository is
+//!   `FG-INT-0016` (which kanflow project `PBI-123` belongs to would be
+//!   ambiguous);
+//! - a binding that does **not** resolve (a shared spec repository, read
+//!   as AI reference material) may be one of several of its project, to
+//!   several kanflow projects, **also next to the resolving one**: it
+//!   resolves nothing, so nothing becomes ambiguous (decided 2026-12-07,
+//!   ADR-0016 Amendment 2026-12-07). Only resolving bindings link work
+//!   items, detect merge requests and feed development status;
 //! - one external project once per (integration, project).
 //!
 //! The partial unique index `integration_bindings_one_resolving_per_project`
@@ -303,6 +308,17 @@ async fn consumed(
     }
 }
 
+/// The reason of a second resolving binding on a project: the resolving
+/// one belongs to the same integration (another kanflow project of it) or
+/// to another integration.
+fn second_resolving_reason(resolving: IntegrationId, integration: IntegrationId) -> &'static str {
+    if resolving == integration {
+        "bound_to_other_external_project"
+    } else {
+        "bound_to_other_integration"
+    }
+}
+
 fn conflict(
     reason: &'static str,
     project: ProjectId,
@@ -363,8 +379,8 @@ pub async fn bind_decided<P>(
 /// Errors (nothing written): `FG-WEB-0006 field=external_project_id`;
 /// `FG-REPO-0005` `resource=project` / `resource=integration`;
 /// `FG-REPO-0006`; `FG-INT-0016` (`bound_to_other_integration`,
-/// `bound_to_other_external_project`: the project has a resolving binding;
-/// `shared_bindings_present`: a resolving bind next to shared ones;
+/// `bound_to_other_external_project`: a resolving bind on a project that
+/// already has a resolving binding — shared ones beside it are fine;
 /// `bound_with_other_setting`: this binding exists with the other
 /// setting); `FG-INT-0012 reason=binding_limit`; `FG-INT-0017`
 /// (`integration_disabled`, `service_account_disabled`); `FG-AUTH-0003
@@ -424,25 +440,15 @@ pub async fn bind_as_decided<P>(
             )
             .await;
         }
-        if let Some(resolving) = existing.iter().find(|b| b.resolves) {
-            let reason = if resolving.integration == integration {
-                "bound_to_other_external_project"
-            } else {
-                "bound_to_other_integration"
-            };
+        // Only a second *resolving* binding is refused (2026-12-07): a
+        // shared binding may sit next to the resolving one, and a resolving
+        // one may join shared ones.
+        if let (true, Some(resolving)) = (resolves, existing.iter().find(|b| b.resolves)) {
             return Err(conflict(
-                reason,
+                second_resolving_reason(resolving.integration, integration),
                 project,
                 integration,
                 resolving.integration,
-            ));
-        }
-        if let (true, Some(shared)) = (resolves, existing.first()) {
-            return Err(conflict(
-                "shared_bindings_present",
-                project,
-                integration,
-                shared.integration,
             ));
         }
         let bound: i64 = tx
@@ -548,14 +554,16 @@ pub async fn bind_as_decided<P>(
 
 /// Change binding `binding` of `integration` on `project` (M3 X3, `PATCH`):
 /// today its one setting, `resolves_work_items`, and only from `false` to
-/// `true` (a shared spec project becomes the project's resolving binding
-/// when it is the project's only binding). `true` to `false` is refused
+/// `true` (a shared binding becomes the project's resolving binding when
+/// the project has no other resolving binding; shared bindings beside it
+/// stay, 2026-12-07). `true` to `false` is refused
 /// (`FG-INT-0016 reason=resolution_fixed`): the links I1b made would stay;
 /// unbinding ends them, then a shared bind. The same value: `Unchanged`.
 ///
 /// Errors (nothing written): `FG-REPO-0005` `resource=integration_binding
 /// reason=absent` (no such binding of this integration on this project);
-/// `FG-INT-0016` (`resolution_fixed`, `shared_bindings_present`);
+/// `FG-INT-0016` (`resolution_fixed`; `bound_to_other_integration` /
+/// `bound_to_other_external_project`: another binding already resolves);
 /// `FG-INT-0017`; the act-as and `decide` errors of [`bind_as_decided`].
 #[allow(clippy::too_many_arguments)] // the binding's ids, the setting, the assertion
 pub async fn update_binding_decided<P>(
@@ -608,12 +616,14 @@ pub async fn update_binding_decided<P>(
                 integration,
             ));
         }
-        if let Some(other) = existing.iter().find(|b| b.id != binding) {
+        // Shared bindings next to it stay (2026-12-07); only another
+        // resolving binding refuses the change.
+        if let Some(resolving) = existing.iter().find(|b| b.id != binding && b.resolves) {
             return Err(conflict(
-                "shared_bindings_present",
+                second_resolving_reason(resolving.integration, integration),
                 project,
                 integration,
-                other.integration,
+                resolving.integration,
             ));
         }
         tx.step(|c| async move {

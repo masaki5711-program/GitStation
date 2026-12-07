@@ -22,7 +22,8 @@
 //!   project to `external_project_id`; the integration's service account
 //!   becomes a Reporter when it is no member. `200` with `outcome` `bound`
 //!   or `unchanged`;
-//!   another binding of the project is `FG-INT-0016`, a 201st binding of
+//!   a second binding that resolves work items is `FG-INT-0016` (shared
+//!   ones beside it are fine, 2026-12-07), a 201st binding of
 //!   the integration `FG-INT-0012`, a missing integration `FG-REPO-0005`.
 //! - `DELETE …/integration-bindings/{integration_id}`
 //!   (`IntegrationBindingManage`): unbind; the membership the binding

@@ -2307,7 +2307,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "integration-binding set",
-        summary: "Bind a project to an external (kanflow) project of an integration (people only; Maintainer). Its service account becomes a Reporter of the project; a project already bound elsewhere is FG-INT-0016, a 201st binding of the integration FG-INT-0012. Binding again to the same external project answers unchanged.",
+        summary: "Bind a project to an external (kanflow) project of an integration (people only; Maintainer). Its service account becomes a Reporter of the project; a project that already resolves work items for another kanflow project is FG-INT-0016, a 201st binding of the integration FG-INT-0012. Binding again to the same external project answers unchanged.",
         args: &[
             arg("--project", "option", true, "The project id."),
             arg("--integration", "option", true, "The integration id (admin integration list)."),

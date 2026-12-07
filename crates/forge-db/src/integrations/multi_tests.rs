@@ -113,15 +113,6 @@ async fn a_shared_spec_project_binds_to_two_kanflow_projects() {
         ctx_of(&other, "reason").as_deref(),
         Some("bound_with_other_setting")
     );
-    // A resolving binding is refused next to shared ones.
-    let resolving = bind_with(&w, w.web, "P3", true)
-        .await
-        .expect_err("resolving");
-    assert_eq!(resolving.code(), ErrorCode::BindingConflict);
-    assert_eq!(
-        ctx_of(&resolving, "reason").as_deref(),
-        Some("shared_bindings_present")
-    );
     // The kanflow project lists its repositories with their paths.
     let api = project(&w.t, &w.alice, "api").await;
     bound(&w, api, w.integration, "P1").await;
@@ -154,21 +145,75 @@ async fn a_shared_spec_project_binds_to_two_kanflow_projects() {
 }
 
 #[tokio::test]
-async fn a_repository_with_code_refuses_a_second_kanflow_project() {
+async fn a_repository_with_code_refuses_a_second_resolving_kanflow_project() {
     let w = world().await;
     bound(&w, w.web, w.integration, "P1").await;
-    for resolves in [true, false] {
-        let e = bind_with(&w, w.web, "P2", resolves)
-            .await
-            .expect_err("second kanflow project");
-        assert_eq!(e.code(), ErrorCode::BindingConflict);
-        assert_eq!(
-            ctx_of(&e, "reason").as_deref(),
-            Some("bound_to_other_external_project"),
-            "resolves={resolves}"
-        );
-    }
+    let e = bind_with(&w, w.web, "P2", true)
+        .await
+        .expect_err("second resolving kanflow project");
+    assert_eq!(e.code(), ErrorCode::BindingConflict);
+    assert_eq!(
+        ctx_of(&e, "reason").as_deref(),
+        Some("bound_to_other_external_project")
+    );
     assert_eq!(project_bindings(&w.t.db, w.web).await.expect("b").len(), 1);
+    w.t.drop_now().await;
+}
+
+/// 2026-12-07: shared bindings sit next to the resolving one (code + shared
+/// spec), in either order; a second resolving one is still refused.
+#[tokio::test]
+async fn shared_bindings_sit_next_to_the_resolving_binding() {
+    let w = world().await;
+    // Code first, then shared ones.
+    bound(&w, w.web, w.integration, "P1").await;
+    let s2 = shared(&w, w.web, "P2").await;
+    let s3 = shared(&w, w.web, "P3").await;
+    assert!(!s2.resolves_work_items && !s3.resolves_work_items);
+    // The membership was granted by the code binding; shared ones grant none.
+    assert!(!s2.granted_membership && !s3.granted_membership);
+    let all = project_bindings(&w.t.db, w.web).await.expect("b");
+    assert_eq!(all.len(), 3);
+    assert_eq!(all.iter().filter(|b| b.resolves_work_items).count(), 1);
+    // Work items still resolve through the code binding only.
+    let mut conn = w.t.db.write_pool().acquire().await.expect("conn");
+    let resolving = crate::work_items::binding_of(&mut conn, w.web)
+        .await
+        .expect("binding")
+        .expect("resolving");
+    assert_eq!(resolving.external_project_id, "P1");
+    drop(conn);
+    // Shared first, then code.
+    let api = project(&w.t, &w.alice, "api").await;
+    shared(&w, api, "P2").await;
+    let (outcome, code) = bind_with(&w, api, "P1", true)
+        .await
+        .expect("code beside shared");
+    assert!(matches!(outcome, BindOutcome::Bound { .. }));
+    assert!(code.resolves_work_items);
+    // A second resolving one on either project: refused.
+    let e = bind_with(&w, api, "P4", true)
+        .await
+        .expect_err("second resolving");
+    assert_eq!(
+        ctx_of(&e, "reason").as_deref(),
+        Some("bound_to_other_external_project")
+    );
+    // Unbinding the code binding keeps the shared ones and the Reporter.
+    let code_id = project_bindings(&w.t.db, w.web)
+        .await
+        .expect("b")
+        .into_iter()
+        .find(|b| b.resolves_work_items)
+        .expect("code")
+        .id;
+    let out = unbind_one(&w, w.web, code_id).await.expect("unbind code");
+    assert!(!out.membership_removed);
+    assert_eq!(
+        role_of(&w.t, w.web, w.sa).await.as_deref(),
+        Some("reporter")
+    );
+    assert_eq!(project_bindings(&w.t.db, w.web).await.expect("b").len(), 2);
     w.t.drop_now().await;
 }
 
@@ -204,27 +249,29 @@ async fn unbinding_one_shared_binding_keeps_the_membership_until_the_last() {
 }
 
 #[tokio::test]
-async fn a_shared_binding_becomes_resolving_only_when_alone_and_never_back() {
+async fn a_shared_binding_becomes_resolving_beside_shared_ones_and_never_back() {
     let w = world().await;
     let first = shared(&w, w.web, "P1").await;
     let second = shared(&w, w.web, "P2").await;
-    let e = set_resolving(&w, w.web, first.id, true)
-        .await
-        .expect_err("not alone");
-    assert_eq!(
-        ctx_of(&e, "reason").as_deref(),
-        Some("shared_bindings_present")
-    );
-    unbind_one(&w, w.web, second.id).await.expect("unbind");
+    // 2026-12-07: the other shared binding no longer has to go first.
     let (outcome, changed) = set_resolving(&w, w.web, first.id, true)
         .await
-        .expect("now alone");
+        .expect("beside a shared one");
     assert_eq!(outcome, BindingUpdate::Updated);
     assert!(changed.resolves_work_items);
     let (outcome, _) = set_resolving(&w, w.web, first.id, true)
         .await
         .expect("same value");
     assert_eq!(outcome, BindingUpdate::Unchanged);
+    // The other shared one cannot become a second resolving binding.
+    let e = set_resolving(&w, w.web, second.id, true)
+        .await
+        .expect_err("second resolving");
+    assert_eq!(e.code(), ErrorCode::BindingConflict);
+    assert_eq!(
+        ctx_of(&e, "reason").as_deref(),
+        Some("bound_to_other_external_project")
+    );
     let e = set_resolving(&w, w.web, first.id, false)
         .await
         .expect_err("fixed");
@@ -263,9 +310,10 @@ async fn work_items_resolve_only_through_the_resolving_binding() {
     w.t.drop_now().await;
 }
 
-/// Review (database MEDIUM): the schema itself keeps a resolving binding
-/// alone on its project (deferred constraint trigger
-/// `integration_bindings_resolving_alone`), whichever row comes first.
+/// Review (database MEDIUM): the schema itself keeps one resolving binding
+/// per project (deferred constraint trigger
+/// `integration_bindings_resolving_alone`, relaxed 2026-12-07 so shared rows
+/// may sit beside it), whichever row comes first.
 #[tokio::test]
 async fn a_resolving_binding_is_alone_on_its_project_in_the_schema() {
     let w = world().await;
@@ -280,14 +328,13 @@ async fn a_resolving_binding_is_alone_on_its_project_in_the_schema() {
         )
     };
     let immediate = "SET CONSTRAINTS forge.integration_bindings_resolving_alone IMMEDIATE";
+    // 2026-12-07 (20270122150000): a resolving row and shared rows sit
+    // together, in either order.
     for (first, second) in [(true, false), (false, true)] {
         let setup = format!("{immediate}; {}", row("P1", first));
         assert_eq!(
             refusal(&mut su, &setup, &row("P2", second)).await,
-            Some((
-                "23514".into(),
-                "integration_bindings_resolving_alone".into()
-            )),
+            None,
             "first resolves={first}"
         );
     }
@@ -295,19 +342,21 @@ async fn a_resolving_binding_is_alone_on_its_project_in_the_schema() {
     let shared = format!("{immediate}; {}", row("P1", false));
     assert_eq!(refusal(&mut su, &shared, &row("P2", false)).await, None);
     assert_eq!(refusal(&mut su, immediate, &row("P1", true)).await, None);
-    // Turning a shared row into a resolving one next to another: refused.
-    let two = format!("{immediate}; {}; {}", row("P1", false), row("P2", false));
+    // Turning a shared row into a second resolving one: refused (the
+    // partial unique index answers first; the deferred trigger is the
+    // second backstop).
+    let two = format!("{immediate}; {}; {}", row("P1", true), row("P2", false));
     assert_eq!(
         refusal(
             &mut su,
             &two,
             "UPDATE forge.integration_bindings SET resolves_work_items = true \
-             WHERE external_project_id = 'P1'"
+             WHERE external_project_id = 'P2'"
         )
         .await,
         Some((
-            "23514".into(),
-            "integration_bindings_resolving_alone".into()
+            "23505".into(),
+            "integration_bindings_one_resolving_per_project".into()
         ))
     );
     w.t.drop_now().await;

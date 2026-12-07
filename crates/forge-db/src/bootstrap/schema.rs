@@ -66,7 +66,7 @@ pub(crate) const GUARD_FUNCTIONS: &[&str] = &[
     // ── M3 S2: employee numbers kept; assertions move forward (20261125100000) ──
     "forge.users_employee_number_kept_when_disabled()",
     "forge.act_as_assertions_guard()",
-    // ── M3 X3 review: a resolving binding is alone on its project (20261129100000) ──
+    // ── M3 X3 review: one resolving binding per project (20261129100000, 20270122150000) ──
     "forge.integration_bindings_resolving_alone()",
     // ── M4 C11: a deployment only moves forward; its approval is set once (20261214100000) ──
     "forge.deployments_guard()",
@@ -289,7 +289,7 @@ const STATE_GUARD_TRIGGERS: &[(&str, &str, &str)] = &[
          forge.act_as_assertions FOR EACH ROW EXECUTE FUNCTION \
          forge.act_as_assertions_guard()",
     ),
-    // ── M3 X3 review: a resolving binding is alone on its project (20261129100000) ──
+    // ── M3 X3 review: one resolving binding per project (20261129100000, 20270122150000) ──
     (
         "integration_bindings",
         "integration_bindings_resolving_alone",

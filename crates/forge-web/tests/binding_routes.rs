@@ -538,6 +538,27 @@ async fn binding_refusals_and_a_removal_acting_for_the_person() {
         (StatusCode::CONFLICT, "FG-INT-0016"),
         "{second}"
     );
+    // 2026-12-07: the same kanflow project as a shared spec (it resolves
+    // nothing) sits next to the code binding.
+    let (assertion, _) = w
+        .confirmed(
+            w.web,
+            set(
+                w.integration,
+                "KF-2",
+                false,
+                "kanflow-state-shared-0123456789ab",
+            ),
+        )
+        .await;
+    let (status, beside) = w
+        .bind_as_olga(Some(&assertion), body("KF-2", w.web, false))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{beside}");
+    assert_eq!(
+        beside["binding"]["settings"]["resolves_work_items"], false,
+        "{beside}"
+    );
     // The search hides a repository she is only a Developer of.
     let (_, found) = send(
         w.router.clone(),

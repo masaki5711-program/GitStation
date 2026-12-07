@@ -1509,7 +1509,7 @@ export interface paths {
         delete: operations["delete_api_v1_integrations_id_bindings_binding_id"];
         options?: never;
         head?: never;
-        /** Change a binding's setting: resolves_work_items from false to true when it is the repository's only binding (acting for a Maintainer with a binding_set assertion, or a Maintainer's own; api) */
+        /** Change a binding's setting: resolves_work_items from false to true when no other binding of the repository resolves work items (acting for a Maintainer with a binding_set assertion, or a Maintainer's own; api) */
         patch: operations["patch_api_v1_integrations_id_bindings_binding_id"];
         trace?: never;
     };

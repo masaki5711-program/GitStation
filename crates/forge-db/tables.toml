@@ -72,8 +72,8 @@ guarded_functions = [
     # assertion only moves forward, for a person, its binding fixed.
     "users_employee_number_kept_when_disabled",
     "act_as_assertions_guard",
-    # M3 X3 review: a binding that resolves work items is its project's only
-    # binding (deferred).
+    # M3 X3 review: at most one binding that resolves work items per project
+    # (deferred; shared bindings may sit beside it since 2026-12-07).
     "integration_bindings_resolving_alone",
     # M4 C11: a deployment's identity never changes; its approval is set
     # once; it only moves forward.
