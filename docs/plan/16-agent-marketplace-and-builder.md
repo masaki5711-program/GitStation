@@ -206,3 +206,64 @@ lock には 09 §4 の項目に、部品ごとの `digest`・`key_id`、生成�
 | B5 | ビルダー API、マイモデル、ZIP、`gstn agent install|export`。`FG-AGENT-0019 InstallTargetConflict` |
 | B6 | 画面（ビルダー、マイモデル、「公式 / 未審査」の印、公開の段）と i18n（ja / en / id）、Playwright の journey |
 | B7 | 公式のベース `claude-code-v2-standard`・`claude-code-tmux-standard`、未審査の部品を含む MR の帯と自動マージの例外の除外 |
+
+## 11. 改訂（2026-12-07）— 作者 UI・B5〜B7 の実装計画
+
+利用者の依頼（2026-12-07）: Claude Code からは最後の 1 クリックだけ人が押す形で公開でき、壊す指示は自動で断る（`feat/cross-community-publish-from-claude`）。
+Claude も git も使わない人もブラウザだけで公開できるようにし、計画のビルダー（B5〜B7）を続ける。§11.8 の問いは推奨どおりで進める（利用者は「計画して進めて」と依頼）。
+
+### 11.0 前提の点検（main cedb4325）
+
+- 公開は「本人が push したタグ」から、本人の web セッションだけ（`community.rs`、push した人は監査 `repository.pushed`）。
+- `file_commit` は 1 ファイルだけ。`forge_git::refs::update_refs` は `update-ref --stdin` の 1 トランザクション。タグのオブジェクトを作る関数はまだ無い。
+- 個人のリポジトリを自動で作る前例は `<user>/notes`（`PersonalNotesCreate`、private）。
+- 無いもの: `agent_models`・`agent_model_versions`、`AgentBuilderPreview`・`AgentModel*`、`FG-AGENT-0019` 以降、`gstn agent install|export`、`/-/marketplace/builder`。
+- **今ある穴（HIGH）**: `forge-checks/src/risk.rs` の `locked_agent_config` は `LockVerdict::Verified { custom: 0 }` で自動マージの止めを外し、部品の段を見ない。
+  未審査の部品を含む lock にも自動マージの例外が当たる（§10.1 の 4 に反する）。
+- ベースの元の 2 リポジトリの `marketplace/` は古い形の `part.json` だけ（A6 の `gstn part import --format marketplace` で変換する）。
+
+### 11.1 P0 `fix/core-agent-lock-community-no-exception`（P1 より先）
+
+`LockVerdict::Verified` に `community: usize`。`community > 0` なら `agent_config` の止めを残す。
+テスト `community_part_lock_keeps_agent_config_stop`・`official_only_lock_still_lifts_stop`。
+
+### 11.2 P1 ブラウザで部品を作る `feat/cross-marketplace-part-authoring`
+
+- 画面「部品を作る」: 種類（skill / command / agent / rule）・名前・説明・本文。front matter はサーバーが狭い文法で作る。入力中に確かめる。
+  「編集」は最新の版を読み込み、版を上げて公開。
+- API: `POST /api/v1/community-parts/drafts/check`（書かない）、`POST /api/v1/community-parts/{user}/{name}/author`（公開）。
+  git に書く前に、公開と同じ判定（`scan`・`check_tier`・`check_tier_content`・壊す指示）を全部終える。
+- 公開の順（`forge-marketplace/src/authoring.rs`）: `<login>/agent-parts`（private）が無ければ作る → 一時インデックスで複数ファイルのコミット →
+  `git mktag` で注釈つきタグ（作者・tagger は本人）→ `authorize_ref_updates` の後、`update_refs` 1 回で `main` の CAS とタグの create →
+  `record_applied`（push した人 = 本人）→ 既存の `publish_community`。
+- 失敗: git まではトランザクションで何も残らない。記録・公開で失敗したらタグは消さず FG-AGENT-0021（やり直しで続きだけ）。
+- コード: 新 0020 `PartAuthoringRepoUnavailable`、0021 `PartAuthoringPublishIncomplete`（runbook `agent-part-authoring.md`）。既存 0001・0012・0018・FG-WEB-0010。
+- 権限: `AgentPartAuthorCheck`（サインインした人とトークン）、`AgentPartAuthorPublish`（本人・人・web セッションだけ。エージェント・PAT・ボットは 403、
+  他人の名前空間は管理者も 404）。回数の制限: check 60/分、公開 10/時。
+- 評価: `security-reviewer`、`git-protocol-reviewer`。
+
+### 11.3 P2 B5 `feat/cross-agent-models-export`
+
+- migration（追記だけ）: `agent_models`（`archived_at` だけ変えられる）、`agent_model_versions`（版を全部固定した `selection`、`lock_digest`。UPDATE / DELETE を断る）。
+- API: `POST /api/v1/agent-builder/preview`・`export.zip`、`/api/v1/user/agent-models[...]`（保存・版・ZIP・適用）。ZIP は決まったバイト列（`zip` クレートは `cargo deny`・`audit` の後）。
+- gstn: `gstn agent export`、`gstn agent install --model|--zip`（書く前に `verify_lock`。lock の管理外のファイルとぶつかれば 1 バイトも書かず FG-AGENT-0019）。
+- コード: 0019 `InstallTargetConflict`、0022 `AgentModelVersionConflict`。
+- 権限: `AgentBuilderPreview`（サインインした全員）、`AgentModelRead/List/Export`（持ち主だけ、管理者も 404）、`AgentModelSave/Archive`（持ち主の人）、
+  `AgentModelApply`（読めて、そのプロジェクトで `AgentBuilderCompile`）。
+- 評価: `database-reviewer`、`security-reviewer`。
+
+### 11.4 P3 B6 画面 `feat/ui-marketplace-builder-models`
+
+`/-/marketplace/builder`（ベース → 枠の入れ替え → 差分と能力の印 → 保存・ZIP・適用の MR）、`/-/marketplace/models`、プロジェクト設定の「エージェント」はマイモデルからの適用に。
+「公式 / 未審査」の印。Playwright `builder-journey.spec.ts`・`part-authoring.spec.ts`。評価: `design-reviewer`、`a11y-architect`。
+
+### 11.5 P4 B7 `feat/cross-marketplace-official-bases`
+
+公式ベース `claude-code-v2-standard`・`claude-code-tmux-standard`（`kind = base`、公式の 2 人承認。中の部品の種まきが前提）、MR と lock の「未審査の部品を含む」の帯、
+管理者の全体禁止 `AgentCommunityPolicySet`（人・セッション、監査。禁止中は新 0023 `CommunityPartsDisabled`。doctor `agent.community_policy`）。
+評価: `security-reviewer`、`authz-matrix-auditor`。
+
+### 11.6 決めたこと（推奨どおり、2026-12-07）
+
+1. P0 を先にする。2. `<login>/agent-parts` は private。3. 個人リポジトリの main に直接コミット。4. lock にベースは記録しない（マイモデルの版が持つ）。
+5. 全体禁止のとき既存の lock は `forge/agent-lock` を赤。6. 中身の無いベースはフックの試験なしで公開。7. `.`・`_` を含むログイン名は当面作者 UI の外。
