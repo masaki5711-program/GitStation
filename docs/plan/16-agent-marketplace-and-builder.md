@@ -246,8 +246,8 @@ Claude も git も使わない人もブラウザだけで公開できるよう�
 
 - migration（追記だけ）: `agent_models`（`archived_at` だけ変えられる）、`agent_model_versions`（版を全部固定した `selection`、`lock_digest`。UPDATE / DELETE を断る）。
 - API: `POST /api/v1/agent-builder/preview`・`export.zip`、`/api/v1/user/agent-models[...]`（保存・版・ZIP・適用）。ZIP は決まったバイト列（`zip` クレートは `cargo deny`・`audit` の後）。
-- gstn: `gstn agent export`、`gstn agent install --model|--zip`（書く前に `verify_lock`。lock の管理外のファイルとぶつかれば 1 バイトも書かず FG-AGENT-0019）。
-- コード: 0019 `InstallTargetConflict`、0022 `AgentModelVersionConflict`。
+- gstn: `gstn agent export`、`gstn agent install --model|--zip`（書く前に `verify_lock`。lock の管理外のファイルとぶつかれば 1 バイトも書かず FG-AGENT-0022）。
+- コード: 0022 `InstallTargetConflict`（0019 は `PartTagMoved` が使った）、0023 `AgentModelVersionConflict`。
 - 権限: `AgentBuilderPreview`（サインインした全員）、`AgentModelRead/List/Export`（持ち主だけ、管理者も 404）、`AgentModelSave/Archive`（持ち主の人）、
   `AgentModelApply`（読めて、そのプロジェクトで `AgentBuilderCompile`）。
 - 評価: `database-reviewer`、`security-reviewer`。
@@ -260,7 +260,7 @@ Claude も git も使わない人もブラウザだけで公開できるよう�
 ### 11.5 P4 B7 `feat/cross-marketplace-official-bases`
 
 公式ベース `claude-code-v2-standard`・`claude-code-tmux-standard`（`kind = base`、公式の 2 人承認。中の部品の種まきが前提）、MR と lock の「未審査の部品を含む」の帯、
-管理者の全体禁止 `AgentCommunityPolicySet`（人・セッション、監査。禁止中は新 0023 `CommunityPartsDisabled`。doctor `agent.community_policy`）。
+管理者の全体禁止 `AgentCommunityPolicySet`（人・セッション、監査。禁止中は新 0024 `CommunityPartsDisabled`。doctor `agent.community_policy`）。
 評価: `security-reviewer`、`authz-matrix-auditor`。
 
 ### 11.6 決めたこと（推奨どおり、2026-12-07）
