@@ -19,6 +19,10 @@ toml.workspace = true
 sha2.workspace = true
 url.workspace = true
 base64.workspace = true
+# The community tier's destructive-instruction rules (ADR-0032 Amendment
+# 2026-12-07): finite-automata matching, linear time, already used by the
+# pure forge-doc.
+regex.workspace = true
 # Ed25519 (RFC 8032) verification and, for the publisher, signing from a
 # seed. Already in the tree (rustls, forge-oidc), vetted by cargo deny
 # (ISC-style / MIT / Apache-2.0); no new crate for the signature.

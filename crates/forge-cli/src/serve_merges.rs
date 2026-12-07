@@ -360,6 +360,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::CliAgentTokenRequired
         | ErrorCode::CliKanflowNotLinked
         | ErrorCode::CliDoctorProblemsFound
+        | ErrorCode::CliPublishTargetMissing
         | ErrorCode::DuplicateOpenMergeRequest
         | ErrorCode::PurgePreconditionFailed
         | ErrorCode::MergeabilityNotChecked

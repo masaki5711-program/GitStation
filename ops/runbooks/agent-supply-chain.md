@@ -63,6 +63,12 @@ Runbook に手順を足す）。
    `tier=community` の文（公式として出すと `bad_signature`）。中身は Markdown だけ（FG-AGENT-0018 が公開・生成・`verify_lock` で断る）。
    公開の記録は `forge.audit_log` の `agent_part.version_published`（`details.tier`・`owner_user_id`・`tag_pusher`）。疑わしい版は持ち主か管理者が
    `POST /api/v1/community-parts/{user}/{name}/versions/{version}/revoke` で取り消す（人の承認のあと、Mitigate と同じ）。
+   （2026-12-07）壊す指示（`rm -rf /`・main への force push・`--no-verify`・`DROP TABLE`・`curl … | sh`・権限の確認を外す指示・`~/.ssh` や
+   `.env` を読む指示・`sudo` など）も FG-AGENT-0018 `community_destructive_instruction` で自動で断る。`subject` は `<規則> <パス>:<行>`。
+   公開済みの版を同じ検査に通すには、版のファイルを取り出して `gstn part check <dir> --community`（手元・オフライン、読むだけ）。
+   規則は `forge-agent/src/destructive.rs` の 1 つの表。行で照らすだけなので、言い換えた指示はすり抜け得る: 疑わしければ中身を人が読む。
+   `gstn part publish --community <name> --project <path> --version <v>` は読む API でプロジェクトとタグを確かめ、入力済みのフォームの
+   アドレスを出すだけ（公開のルートは呼ばない。公開は人が画面で押す）。
 
 ## Mitigate（変更は人の承認のあと）
 

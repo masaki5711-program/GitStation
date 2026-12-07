@@ -6,7 +6,8 @@
 // role the API exposes; the server decides again). "Publish my own part"
 // (the community tier, plan 16 §10.1 B4) is shown to every signed-in
 // person; `?publish=community&name=<name>` opens it (`gstn part publish
-// --community` prints that address).
+// --community` prints that address), with `&project=<path>&version=<v>`
+// pre-filled once gstn has checked the tag (a person still presses publish).
 import { useState, type SyntheticEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router';
@@ -61,12 +62,18 @@ export function MarketplaceScreen() {
   const [publishing, setPublishing] = useState(false);
   const community = params.get('publish') === 'community';
   const communityName = (params.get('name') ?? '').trim().slice(0, 64);
+  // `gstn part publish --community … --project … --version …` checked the
+  // tag and adds these: only a pre-fill, the form checks them again.
+  const communityProject = (params.get('project') ?? '').trim().slice(0, 255);
+  const communityVersion = (params.get('version') ?? '').trim().slice(0, 32);
   const setCommunity = (open: boolean) => {
     const next = new URLSearchParams(params);
     if (open) next.set('publish', 'community');
     else {
       next.delete('publish');
       next.delete('name');
+      next.delete('project');
+      next.delete('version');
     }
     setParams(next);
   };
@@ -201,10 +208,12 @@ export function MarketplaceScreen() {
           </ul>
         ))}
       <CommunityPublishDialog
-        key={community ? `open-${communityName}` : 'closed'}
+        key={community ? `open-${communityName}-${communityProject}-${communityVersion}` : 'closed'}
         open={community}
         username={session.user.username}
         initialName={communityName}
+        initialProject={communityProject}
+        initialVersion={communityVersion}
         onClose={() => {
           setCommunity(false);
         }}

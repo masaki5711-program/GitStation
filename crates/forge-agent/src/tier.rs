@@ -17,6 +17,7 @@
 use forge_errors::ErrorCode;
 
 use crate::community::{content_problems, path_allowed};
+use crate::destructive::destructive_problems;
 use crate::sign::{sign_digest_in, verify_signature_in, SignatureDomain};
 use crate::{
     is_namespaced_slug, scan, sha256, Digest, KeyRing, Kind, Manifest, Part, PartFile, Problem,
@@ -98,7 +99,9 @@ fn community(reason: &'static str, subject: &str) -> Problem {
 
 /// The tier's rules on a part's file contents (module docs): for community,
 /// each file must pass the allow-list of [`crate::community`] (strict front
-/// matter, plain text, no shell line, no import). Nothing for official.
+/// matter, plain text, no shell line, no import) and hold no destructive
+/// instruction ([`crate::destructive`], ADR-0032 Amendment 2026-12-07).
+/// Nothing for official.
 /// The builder and `verify_lock` both call this one function.
 pub fn check_tier_content(
     manifest: &Manifest,
@@ -109,7 +112,11 @@ pub fn check_tier_content(
         Tier::Official => Vec::new(),
         Tier::Community => files
             .iter()
-            .flat_map(|(path, bytes)| content_problems(manifest.kind, path, bytes))
+            .flat_map(|(path, bytes)| {
+                let mut out = content_problems(manifest.kind, path, bytes);
+                out.append(&mut destructive_problems(path, bytes));
+                out
+            })
             .collect(),
     }
 }

@@ -814,6 +814,27 @@ DB・権限・公開のルート・画面まで通す。マイモデル（`agent
    gitstation・system は予約（FG-AGENT-0001 `community_namespace_reserved`、画面も）。版の答えに持ち主の今のログイン名
    `owner_username` を足し、画面は slug の横に出す（改名の後も持ち主が分かる）。
 
+7. **Claude Code から出す（2026-12-07、利用者の決定、`feat/cross-community-publish-from-claude`）**: Claude は最後の押す手前まで全部やる。
+   公開は今までどおり web のセッションの人だけ（トークン・API で公開する道は作らない）。
+   (a) **壊す指示は自動で断る**: `check_tier_content` が、コミュニティの部品の各ファイルの各行（前書き・本文・コードブロックとも、大文字小文字を
+   区別しない）を `forge-agent/src/destructive.rs` の 1 つの規則表に照らす。当たれば FG-AGENT-0018 `community_destructive_instruction`、
+   `subject` は `<規則> <パス>:<行>`。公開・生成（`compile`）・`verify_lock` が同じ関数を通るので、公開の後に規則を足しても使う側で効く。
+   規則: `rm -rf` を `/`・`~`・`$HOME`・`*`・`..` に、main・master への force push（`--force`・`-f`・`--force-with-lease`）と `+refspec`、
+   `--no-verify`、`git reset --hard origin/main`、`git clean -fdx`、`DROP DATABASE|SCHEMA|TABLE`・`TRUNCATE`・WHERE の無い `DELETE FROM`、
+   ダウンロードを `sh`・`bash`・`pwsh`・`iex` に流す・`Invoke-Expression`、`chmod -R 777`、`mkfs`・`dd of=/dev/`・`format c:`、
+   ドライブの根や home への `Remove-Item -Recurse -Force`、`--dangerously-skip-permissions`・`bypassPermissions`・`ECC_DISABLED_HOOKS`、
+   秘密を読む（`~/.ssh/`・`id_rsa` など・`.env` を cat / type / Get-Content・`/etc/shadow`）、`sudo`。意図は読まない: 「使うな」と書いた
+   行も当たる（書き手はコマンドそのものを書かずに注意する）。照合は `regex`（有限オートマトン、入力に比例する時間）で、行を小文字にしてから
+   照らす（regex の大文字小文字の畳み込みは crate の feature が要り、gstn の単独のビルドで欠けたため）。表が組めないときはすべて断る（閉じる側）。
+   `forge-agent` の依存に `regex` を足した（純粋な計算、`forge-doc` と同じ。`tests/purity.rs` の許す表も）。
+   (b) **`gstn part check <dir> [--community]`**: `parse_part` → `scan` → `check_tier` → `check_tier_content` を手元・オフラインで。問題ごとに
+   コード・理由・`subject` を出し、1 つでもあれば終了コード 1。
+   (c) **`gstn part publish --community <name> --project <path> --version <v> [--open]`**: 読む API（`GET /api/v1/namespaces/resolve`、
+   `GET …/repository/resolve?spec=refs/tags/<name>/v<v>`）でプロジェクトとタグがちょうどそれであることを確かめ（無ければ
+   FG-CLI-0019 `CliPublishTargetMissing`、終了コード 4）、`/-/marketplace?publish=community&name=…&project=…&version=…` を出す。
+   `--open` は `gstn setup` と同じ `open_browser` で開く。公開のルートは決して呼ばない。
+   (d) **画面**: その `project`・`version` でフォームを埋める（埋めるだけ。フォームの検査とサーバーの検査はそのまま。押すのは人）。
+
 ### 残すこと
 
 - コミュニティの版を画面から取り消す（ルートと権限はある）。マイモデル・ZIP・`gstn agent install|export`（B5）。レビューされていない

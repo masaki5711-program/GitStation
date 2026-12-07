@@ -3,6 +3,9 @@
 // project they maintain. Markdown only (skill, agent, command, rule, base;
 // no capability) — the server checks it again and refuses anything else
 // with FG-AGENT-0018. The version is unreviewed: it is never auto-merged.
+// The address may pre-fill the project and the version (`gstn part publish
+// --community … --project … --version …`, ADR-0032 Amendment 2026-12-07);
+// publishing still needs a person's click here.
 // A refusal shows the server's user_message and request id.
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -23,11 +26,15 @@ export function CommunityPublishDialog({
   open,
   username,
   initialName,
+  initialProject = '',
+  initialVersion = '',
   onClose,
 }: {
   open: boolean;
   username: string;
   initialName: string;
+  initialProject?: string;
+  initialVersion?: string;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -43,7 +50,11 @@ export function CommunityPublishDialog({
       }}
     >
       {hasCommunityNamespace(username) ? (
-        <CommunityForm username={username} initialName={initialName} publish={publish} />
+        <CommunityForm
+          username={username}
+          initial={{ name: initialName, project: initialProject, version: initialVersion }}
+          publish={publish}
+        />
       ) : (
         <p className={styles.warning}>{t('market.community.noNamespace', { user: username })}</p>
       )}
@@ -53,17 +64,17 @@ export function CommunityPublishDialog({
 
 function CommunityForm({
   username,
-  initialName,
+  initial,
   publish,
 }: {
   username: string;
-  initialName: string;
+  initial: { name: string; project: string; version: string };
   publish: ReturnType<typeof useCommunityPublish>;
 }) {
   const { t } = useTranslation();
-  const [project, setProject] = useState('');
-  const [name, setName] = useState(initialName);
-  const [version, setVersion] = useState('');
+  const [project, setProject] = useState(initial.project);
+  const [name, setName] = useState(initial.name);
+  const [version, setVersion] = useState(initial.version);
   const [attempt, setAttempt] = useState(0);
   const p = project.trim().replace(/^\/+|\/+$/g, '');
   const n = name.trim();

@@ -2715,6 +2715,29 @@ pub enum PartCommand {
         /// prints the marketplace page's community publish form.
         #[arg(long)]
         community: bool,
+        /// With --community: the project holding the tag `<name>/v<version>`
+        /// (its path, group/project). Checked to exist; the form is
+        /// pre-filled.
+        #[arg(long, value_parser = parse_text, value_name = "PATH", requires_all = ["community", "version"])]
+        project: Option<String>,
+        /// With --community: the version (x.y.z) whose tag is checked.
+        #[arg(long, value_parser = parse_text, value_name = "X.Y.Z", requires_all = ["community", "project"])]
+        version: Option<String>,
+        /// Open the form in this PC's browser. A person still presses
+        /// publish there: gstn never publishes. With --community.
+        #[arg(long, requires = "community")]
+        open: bool,
+    },
+    /// Check a part directory locally and offline, as publishing would
+    /// (part.toml, the static scan and the tier's rules; with --community,
+    /// the community tier's allow-list and destructive-instruction rules).
+    Check {
+        /// The part directory (holding part.toml).
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        /// Check against the community tier (unreviewed, Markdown only).
+        #[arg(long)]
+        community: bool,
     },
     /// Move a version from beta to stable (web session only: prints the page).
     Promote {

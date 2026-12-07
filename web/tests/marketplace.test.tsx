@@ -358,6 +358,40 @@ describe('marketplace: a community part', () => {
     expect(within(dialog).getByText('req-md-1')).toBeTruthy();
   });
 
+  // ADR-0032 Amendment 2026-12-07: `gstn part publish --community notes
+  // --project taro/notes --version 1.0.0` checks the tag, then names this
+  // address; the form is filled, and only a person's click publishes.
+  it('the address with a project and a version pre-fills the form; nothing is sent until the click', async () => {
+    const { server } = await openCatalog(
+      'developer',
+      {
+        [`POST ${COMMUNITY}/versions`]: () => json(201, { version: mine, files: [] }),
+      },
+      '/-/marketplace?publish=community&name=notes&project=taro/notes&version=1.0.0',
+    );
+    const dialog = await screen.findByRole('dialog', { name: '自分の部品を公開（コミュニティ）' });
+    expect(within(dialog).getByLabelText<HTMLInputElement>('プロジェクト').value).toBe('taro/notes');
+    expect(within(dialog).getByLabelText<HTMLInputElement>('部品の名前').value).toBe('notes');
+    expect(within(dialog).getByLabelText<HTMLInputElement>('版').value).toBe('1.0.0');
+    expect(within(dialog).getByText('公開する部品: @taro/notes · タグ: notes/v1.0.0')).toBeTruthy();
+    expect(server.to('POST', `${COMMUNITY}/versions`)).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    await waitFor(() => {
+      expect(server.to('POST', `${COMMUNITY}/versions`)).toHaveLength(1);
+    });
+    expect(server.to('POST', `${COMMUNITY}/versions`)[0]?.body).toEqual({ project: 'taro/notes', tag: 'notes/v1.0.0' });
+  });
+
+  it('an over-long or odd project or version in the address is cut, not trusted', async () => {
+    await openCatalog(null, {}, `/-/marketplace?publish=community&name=notes&project=${'a'.repeat(300)}&version=%201.0.0%20`);
+    const dialog = await screen.findByRole('dialog', { name: '自分の部品を公開（コミュニティ）' });
+    expect(within(dialog).getByLabelText<HTMLInputElement>('プロジェクト').value).toHaveLength(255);
+    expect(within(dialog).getByLabelText<HTMLInputElement>('版').value).toBe('1.0.0');
+    // The form's own checks still decide: one segment is not group/project.
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    expect(await within(dialog).findAllByText('プロジェクトのパスは グループ/プロジェクト の形で入れてください。')).not.toHaveLength(0);
+  });
+
   it('its page reads the community API, says it is unreviewed and offers no official actions', async () => {
     const server = mockServer(
       marketRoutes('maintainer', {

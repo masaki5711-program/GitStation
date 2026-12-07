@@ -1114,7 +1114,7 @@ reason = "The builder's tools come with plan 16 A7; gstn shows a part meanwhile.
 
 [[not_api]]
 gstn = "part publish"
-reason = "A web session's only (plan 16 A5): prints the page, never an agent's."
+reason = "A web session's only (plan 16 A5): prints the page, never an agent's. With --community --project --version it only reads (project and tag) before naming the pre-filled form (ADR-0032 Amendment 2026-12-07)."
 
 [[not_api]]
 gstn = "part promote"
@@ -1123,6 +1123,10 @@ reason = "A web session's only (plan 16 A5): prints the page, never an agent's."
 [[not_api]]
 gstn = "part revoke"
 reason = "A web session's only (plan 16 A5): prints the page, never an agent's."
+
+[[not_api]]
+gstn = "part check"
+reason = "Local only: the publish checks on a part directory (ADR-0032 Amendment 2026-12-07), run by Claude through gstn before a person publishes."
 
 [[not_api]]
 gstn = "part import"

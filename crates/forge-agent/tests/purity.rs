@@ -13,6 +13,7 @@ const ALLOWED: &[&str] = &[
     "sha2",
     "url",
     "base64",
+    "regex",
     "ring",
 ];
 

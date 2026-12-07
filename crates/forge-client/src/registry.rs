@@ -1542,15 +1542,37 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "part publish",
-        summary: "Publishing a tag is decided only in a web session of a person (a token is refused, ADR-0032 Amendment A4): prints the marketplace page to open. Nothing is sent. --community: your own Markdown-only part @<you>/<name>, published alone (plan 16 §10.1): prints the catalog's community publish form.",
+        summary: "Publishing a tag is decided only in a web session of a person (a token is refused, ADR-0032 Amendment A4): prints the marketplace page to open. Nothing is published. --community: your own Markdown-only part @<you>/<name>, published alone (plan 16 §10.1): prints the catalog's community publish form; with --project and --version it first checks (read only) that the project and the tag <name>/v<version> exist (FG-CLI-0019) and pre-fills the form; --open opens it in the browser.",
         args: &[
             arg("slug", "positional", true, "The part's slug; with --community the part's name."),
             arg("--community", "flag", false, "A community part you publish alone (Markdown only): print the community publish form."),
+            arg("--project", "option", false, "With --community and --version: the project path (group/project) holding the tag <name>/v<version>; checked to exist, the form is pre-filled."),
+            arg("--version", "option", false, "With --community and --project: the version x.y.z whose tag is checked."),
+            arg("--open", "flag", false, "With --community: open the form in this PC's browser (a person still presses publish)."),
         ],
-        examples: &["gstn part publish guard-hook", "gstn part publish --community notes"],
+        examples: &[
+            "gstn part publish guard-hook",
+            "gstn part publish --community notes",
+            "gstn part publish --community notes --project alice/parts --version 1.0.0 --open",
+        ],
+        scopes: &["read_api"],
+        routes: &[
+            "GET /api/v1/namespaces/resolve",
+            "GET /api/v1/projects/{id}/repository/resolve",
+        ],
+        output: r#"{"type":"object","required":["action","web_session_only","page"]}"#,
+    },
+    CommandSpec {
+        name: "part check",
+        summary: "Check a part directory locally and offline as publishing would: part.toml, the static scan and the tier's rules; with --community the community allow-list and the destructive-instruction rules (FG-AGENT-0018 community_destructive_instruction, subject <rule> <path>:<line>). Prints each problem (code, reason, subject); exit 1 on any. Nothing is sent.",
+        args: &[
+            arg("dir", "positional", true, "The part directory (holding part.toml)."),
+            arg("--community", "flag", false, "Check against the community tier (unreviewed, Markdown only)."),
+        ],
+        examples: &["gstn part check ./parts/notes --community", "gstn part check ./parts/guard-hook --json"],
         scopes: &[],
         routes: &[],
-        output: r#"{"type":"object","required":["action","web_session_only","page"]}"#,
+        output: r#"{"type":"object","required":["part","tier","slug","kind","version","files","problems"]}"#,
     },
     CommandSpec {
         name: "part promote",
