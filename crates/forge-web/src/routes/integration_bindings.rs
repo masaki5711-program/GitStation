@@ -18,9 +18,10 @@
 //!   (to one kanflow project). The integration's own service account.
 //! - `POST /api/v1/integrations/{id}/bindings` (`IntegrationBindingManage`)
 //!   `{kanflow_project_id, repository_id, settings: {resolves_work_items}}`:
-//!   bind; `200` `bound` / `unchanged`. A repository with code
-//!   (`resolves_work_items: true`, the default) is in one kanflow project
-//!   only, a shared spec repository (`false`) in several (`FG-INT-0016`).
+//!   bind; `200` `bound` / `unchanged`. A repository resolves work items
+//!   (`resolves_work_items: true`, the default) for one kanflow project
+//!   only (a second is `FG-INT-0016`); as a shared spec (`false`) it may be
+//!   bound to several, also next to its code binding (2026-12-07).
 //! - `PATCH …/bindings/{binding_id}` (`IntegrationBindingManage`)
 //!   `{settings: {resolves_work_items}}`: change the setting (`false` →
 //!   `true` only); `DELETE …/bindings/{binding_id}`

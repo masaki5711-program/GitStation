@@ -22204,7 +22204,7 @@
             "description": "Error: registered code, localized message, request id"
           }
         },
-        "summary": "Change a binding's setting: resolves_work_items from false to true when it is the repository's only binding (acting for a Maintainer with a binding_set assertion, or a Maintainer's own; api)",
+        "summary": "Change a binding's setting: resolves_work_items from false to true when no other binding of the repository resolves work items (acting for a Maintainer with a binding_set assertion, or a Maintainer's own; api)",
         "x-forge-action": "IntegrationBindingManage",
         "x-forge-max-body-bytes": 4096
       }
