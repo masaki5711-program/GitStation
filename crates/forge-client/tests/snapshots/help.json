@@ -8047,7 +8047,7 @@
     {
       "args": [
         {
-          "description": "The part's slug.",
+          "description": "The part's slug (a community part: @<user>/<name>).",
           "kind": "positional",
           "name": "slug",
           "repeatable": false,
@@ -8063,7 +8063,8 @@
       ],
       "examples": [
         "gstn part view guard-hook",
-        "gstn part view guard-hook 1.2.0 --json"
+        "gstn part view guard-hook 1.2.0 --json",
+        "gstn part view @alice/notes"
       ],
       "name": "part view",
       "output": {
@@ -8071,7 +8072,9 @@
       },
       "routes": [
         "GET /api/v1/agent-parts/{slug}",
-        "GET /api/v1/agent-parts/{slug}/versions/{version}"
+        "GET /api/v1/agent-parts/{slug}/versions/{version}",
+        "GET /api/v1/community-parts/{user}/{name}",
+        "GET /api/v1/community-parts/{user}/{name}/versions/{version}"
       ],
       "scopes": [
         "read_api"
@@ -8081,15 +8084,23 @@
     {
       "args": [
         {
-          "description": "The part's slug.",
+          "description": "The part's slug; with --community the part's name.",
           "kind": "positional",
           "name": "slug",
           "repeatable": false,
           "required": true
+        },
+        {
+          "description": "A community part you publish alone (Markdown only): print the community publish form.",
+          "kind": "flag",
+          "name": "--community",
+          "repeatable": false,
+          "required": false
         }
       ],
       "examples": [
-        "gstn part publish guard-hook"
+        "gstn part publish guard-hook",
+        "gstn part publish --community notes"
       ],
       "name": "part publish",
       "output": {
@@ -8102,7 +8113,7 @@
       },
       "routes": [],
       "scopes": [],
-      "summary": "Publishing a tag is decided only in a web session of a person (a token is refused, ADR-0032 Amendment A4): prints the marketplace page to open. Nothing is sent."
+      "summary": "Publishing a tag is decided only in a web session of a person (a token is refused, ADR-0032 Amendment A4): prints the marketplace page to open. Nothing is sent. --community: your own Markdown-only part @<you>/<name>, published alone (plan 16 §10.1): prints the catalog's community publish form."
     },
     {
       "args": [

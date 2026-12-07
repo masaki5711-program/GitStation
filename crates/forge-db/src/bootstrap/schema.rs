@@ -1156,7 +1156,14 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
                 columns(
                     "forge_app",
                     "INSERT",
-                    &["slug", "kind", "source_project_id", "created_by"],
+                    &[
+                        "slug",
+                        "kind",
+                        "source_project_id",
+                        "created_by",
+                        "tier",
+                        "owner_user_id",
+                    ],
                 ),
                 columns("forge_app", "UPDATE", &["deprecated_at", "deprecated_by"]),
                 ro("agent_parts")?,

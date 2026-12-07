@@ -2707,8 +2707,14 @@ pub enum PartCommand {
     },
     /// Publish a tag (web session only: prints the page).
     Publish {
+        /// The official part's slug; with --community, the part's name
+        /// (published as @<your username>/<name>).
         #[arg(value_parser = parse_text)]
         slug: String,
+        /// A community part you publish alone, Markdown only (plan 16 §10.1):
+        /// prints the marketplace page's community publish form.
+        #[arg(long)]
+        community: bool,
     },
     /// Move a version from beta to stable (web session only: prints the page).
     Promote {

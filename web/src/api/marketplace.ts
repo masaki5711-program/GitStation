@@ -14,6 +14,10 @@
 //   merge request": a Developer (forge-auth `AgentBuilder*`). A web session
 //   is always a person, so the people-only rule of compile holds here;
 //   "Create the update merge request" follows the API's own `can_update`.
+// - community parts (plan 16 §10.1, `@<user>/<name>`): every signed-in
+//   person may open the form; the server allows only the namespace's owner
+//   who maintains the project the tag is in. Their reads and writes go to
+//   `/api/v1/community-parts/{user}/{name}…`.
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { roleRank } from './fileCommits';
@@ -40,7 +44,7 @@ export type UpdateQueued = S['UpdateQueuedBody'];
 export type BlobBody = S['BlobBody'];
 
 /** The kinds of part, in the order of the catalog's tabs. */
-export const PART_KINDS = ['skill', 'agent', 'rule', 'hook', 'command', 'mcp', 'adapter'] as const;
+export const PART_KINDS = ['skill', 'agent', 'rule', 'hook', 'command', 'mcp', 'adapter', 'base'] as const;
 export type PartKind = (typeof PART_KINDS)[number];
 
 export function parseKind(value: string | null): PartKind | null {
@@ -102,26 +106,51 @@ export function useParts(kind: PartKind | null, channel: string | null, q: strin
   return useQuery(partListQuery(api, kind, channel, q));
 }
 
+/** A community slug's `{user, name}` (`@alice/notes`), or null. */
+export function communitySlug(slug: string): { user: string; name: string } | null {
+  const m = /^@([a-z0-9][a-z0-9-]{0,63})\/([a-z0-9][a-z0-9-]{0,63})$/.exec(slug);
+  return m?.[1] === undefined || m[2] === undefined ? null : { user: m[1], name: m[2] };
+}
+
+/** A community part name (the part of `@<user>/<name>` after the slash). */
+export const COMMUNITY_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+/** May `username` own a community namespace? (`.` and `_` cannot.) */
+export function hasCommunityNamespace(username: string): boolean {
+  return COMMUNITY_NAME.test(username);
+}
+
 export function usePart(slug: string) {
   const api = useApi();
+  const c = communitySlug(slug);
   return useQuery({
     queryKey: partKeys.one(slug),
     queryFn: ({ signal }) =>
-      call(() => api.GET('/api/v1/agent-parts/{slug}', { signal, params: { path: { slug } } })),
+      call(() =>
+        c === null
+          ? api.GET('/api/v1/agent-parts/{slug}', { signal, params: { path: { slug } } })
+          : api.GET('/api/v1/community-parts/{user}/{name}', { signal, params: { path: c } }),
+      ),
   });
 }
 
 export function usePartVersion(slug: string, version: string | null) {
   const api = useApi();
+  const c = communitySlug(slug);
   return useQuery({
     queryKey: partKeys.version(slug, version ?? ''),
     enabled: version !== null,
     queryFn: ({ signal }) =>
       call(() =>
-        api.GET('/api/v1/agent-parts/{slug}/versions/{version}', {
-          signal,
-          params: { path: { slug, version: version ?? '' } },
-        }),
+        c === null
+          ? api.GET('/api/v1/agent-parts/{slug}/versions/{version}', {
+              signal,
+              params: { path: { slug, version: version ?? '' } },
+            })
+          : api.GET('/api/v1/community-parts/{user}/{name}/versions/{version}', {
+              signal,
+              params: { path: { ...c, version: version ?? '' } },
+            }),
       ),
   });
 }
@@ -201,6 +230,25 @@ export function usePublish() {
         api.POST('/api/v1/agent-parts/{slug}/versions', {
           params: { path: { slug: v.slug } },
           body: { tag: v.tag },
+        }),
+      ),
+    onSuccess: async () => {
+      await invalidate();
+    },
+  });
+}
+
+/** Publish `@<user>/<name>` from the tag `<name>/v<version>` of
+ * `project` (plan 16 §10.1 B4). */
+export function useCommunityPublish() {
+  const api = useApi();
+  const invalidate = useInvalidateParts();
+  return useMutation({
+    mutationFn: (v: { user: string; name: string; project: string; tag: string }) =>
+      call(() =>
+        api.POST('/api/v1/community-parts/{user}/{name}/versions', {
+          params: { path: { user: v.user, name: v.name } },
+          body: { project: v.project, tag: v.tag },
         }),
       ),
     onSuccess: async () => {

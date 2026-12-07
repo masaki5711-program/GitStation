@@ -1872,6 +1872,31 @@ pub(crate) fn decide(
             }
             Ok(())
         }
+        // Plan 16 §10.1 (B3): a community part is its owner's alone — a
+        // person in a session (`is_session_only`); another person's
+        // namespace is the invisible part's 404. Publishing from a project
+        // needs a Maintainer there (its visibility was decided above).
+        (
+            Action::AgentPartPublishCommunity,
+            Resource::Agent(AgentResource::CommunityPart(part)),
+        ) => {
+            people_only()?;
+            if part.owner != Some(user) {
+                return Err(deny(ErrorCode::NotFound).with_context("reason", "foreign_namespace"));
+            }
+            let Some(source) = &part.source else {
+                return Err(refused("source_project_missing"));
+            };
+            need(Role::Maintainer, source.role)
+        }
+        // Revoking a community version: its owner or an administrator.
+        (Action::AgentPartRevokeCommunity, Resource::Agent(AgentResource::CommunityPart(part))) => {
+            people_only()?;
+            if part.owner == Some(user) || admin {
+                return Ok(());
+            }
+            Err(deny(ErrorCode::NotFound).with_context("reason", "foreign_namespace"))
+        }
         // Revoking: a person, a Maintainer of the publishing group or an
         // administrator (a session only). The author may revoke their own.
         (Action::AgentPartRevoke, Resource::Agent(AgentResource::Part(part))) => {
@@ -2086,6 +2111,8 @@ pub(crate) fn decide(
             | Action::AgentPartPublish
             | Action::AgentPartPromote
             | Action::AgentPartRevoke
+            | Action::AgentPartPublishCommunity
+            | Action::AgentPartRevokeCommunity
             | Action::AgentKeyRead
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun
@@ -2199,6 +2226,9 @@ pub(crate) fn project_of(resource: &Resource) -> Option<(&ProjectView, ResolvedV
         Resource::Agent(AgentResource::Lesson(l)) => live(&l.project),
         // A part through its publishing group (`group_of`).
         Resource::Agent(AgentResource::Part(_)) => None,
+        // Plan 16 B3: a community part's publication through the project
+        // its tag is in; a revocation is decided on the owner alone.
+        Resource::Agent(AgentResource::CommunityPart(c)) => c.source.as_ref().and_then(live),
         Resource::Membership {
             scope: MembershipScope::Project(p),
             ..

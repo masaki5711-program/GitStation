@@ -7,7 +7,7 @@
 
 use forge_core::ProjectId;
 
-use crate::model::{AgentPartView, AgentResource, Resource};
+use crate::model::{AgentPartView, AgentResource, CommunityPartView, Resource};
 use crate::prove::{sealed, ResourceCtx};
 
 /// What a publishing route acts on: one version of one part, pinned to the
@@ -56,6 +56,45 @@ impl ResourceCtx for AgentPartCtx {
     fn resource(&self) -> Resource {
         // clone: authorize() decides on its own copy of the facts
         Resource::Agent(AgentResource::Part(self.view.clone()))
+    }
+    fn id(&self) -> AgentPartTarget {
+        self.target.clone() // clone: the proof carries its own target
+    }
+}
+
+/// A community part version for `AgentPartPublishCommunity` or
+/// `AgentPartRevokeCommunity` (plan 16 §10.1, B3): the target (the source
+/// project is the owner's project the tag is in) and the facts
+/// `authorize()` decides on. Sealed like [`AgentPartCtx`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunityPartCtx {
+    target: AgentPartTarget,
+    view: CommunityPartView,
+}
+
+impl CommunityPartCtx {
+    pub fn new(target: AgentPartTarget, view: CommunityPartView) -> Self {
+        Self { target, view }
+    }
+
+    /// The facts `authorize()` decided on.
+    pub fn view(&self) -> &CommunityPartView {
+        &self.view
+    }
+
+    /// The target (also the proof's id).
+    pub fn target(&self) -> &AgentPartTarget {
+        &self.target
+    }
+}
+
+impl sealed::Sealed for CommunityPartCtx {}
+
+impl ResourceCtx for CommunityPartCtx {
+    type Id = AgentPartTarget;
+    fn resource(&self) -> Resource {
+        // clone: authorize() decides on its own copy of the facts
+        Resource::Agent(AgentResource::CommunityPart(self.view.clone()))
     }
     fn id(&self) -> AgentPartTarget {
         self.target.clone() // clone: the proof carries its own target

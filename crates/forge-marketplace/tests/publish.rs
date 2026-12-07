@@ -411,7 +411,31 @@ async fn publish_refused_when_pipeline_not_green() {
     )
     .expect("ring");
     let digest = forge_agent::Digest::parse(&v.digest).expect("digest");
-    forge_agent::verify_signature(&ring, "1", &digest, &v.signature).expect("signature verifies");
+    // Plan 16 B4: the official publish signs the tiered (v2) statement —
+    // it verifies as official, never as community, and is not the v1
+    // statement (ADR-0032 Amendment 2026-12-04).
+    forge_agent::verify_part_signature(
+        &ring,
+        "1",
+        &digest,
+        forge_agent::Tier::Official,
+        &v.signature,
+    )
+    .expect("signature verifies as official");
+    assert!(forge_agent::verify_part_signature(
+        &ring,
+        "1",
+        &digest,
+        forge_agent::Tier::Community,
+        &v.signature
+    )
+    .is_err());
+    assert!(
+        forge_agent::verify_signature(&ring, "1", &digest, &v.signature).is_err(),
+        "the official publish no longer signs the v1 statement"
+    );
+    assert_eq!(v.tier, "official");
+    assert_eq!(v.owner_user_id, None);
 }
 
 /// Plan 16 A5: a published version is frozen — the tag moved to another

@@ -1344,7 +1344,7 @@ impl World {
                     source_sha: "a".repeat(40),
                     tag: format!("{}/v{}", p.slug, p.version),
                     tag_object: "a".repeat(40),
-                    tag_pusher: self.owner,
+                    tag_pusher: Some(self.owner),
                     tag_authors: Vec::new(),
                     manifest: serde_json::json!({"slug": p.slug, "requires": []}),
                     digest: p.digest.clone(),
@@ -1352,7 +1352,9 @@ impl World {
                     key_id: p.key_id.clone(),
                     capabilities: Vec::new(),
                     published_by: self.owner,
-                    ci_pipeline_id: 1,
+                    ci_pipeline_id: Some(1),
+                    tier: "official",
+                    owner: None,
                     hook_test_pipeline_id: None,
                     files: p
                         .files

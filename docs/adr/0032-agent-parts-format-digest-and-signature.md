@@ -776,3 +776,36 @@ A5 の 7（「サーバーが決めたフックの試験のジョブは A5b に�
   署名し、v1 は公式として通る。**コミュニティの行を作る前（B2・B4 の前提、必須）に、公開を `sign_part` に替える**。それまでの守り:
   コミュニティの slug は必ず名前空間つきで、名前空間つきの slug は公式として `namespaced_slug_not_official` で断られる（生成と
   `verify_lock`。`v1_signed_community_part_is_never_official`）。
+
+## Amendment（2026-12-07、計画 16 §10 B2〜B4 `feat/cross-marketplace-community-publish`: コミュニティの段の行・権限・公開）
+
+使う人がひとりでも自分の部品を出せるように、コミュニティの段（計画 16 §10.1: 持ち主がひとりで出す、レビューなし、Markdown だけ）を
+DB・権限・公開のルート・画面まで通す。マイモデル（`agent_models`、B5）・自動マージから外す設定（B7）はまだ。
+
+1. **公開の署名を `sign_part` に替えた（前の Amendment の「残すこと」、必須の前提）**: 公式の公開も段つきの v2 の文
+   （`tier=official`）で署名し、`verify_part_signature` で確かめてから書く。公開済みの v1 の署名は今までどおり公式として通る。
+   生成（`builder.rs`）は行の `tier` を渡す（知らない値は `FG-SYS-0001 stored_tier_invalid`。CHECK 制約があるので起きないはず）。
+2. **B2 の列（migration `20270122100000_agent_part_tiers`、追加だけ）**: `agent_parts.tier`（`official`・`community`、既定 `official`）と
+   `owner_user_id`（コミュニティだけ必須、公式は NULL: `agent_parts_owner`）。slug の CHECK は段で分ける（公式は今までの形、
+   コミュニティは `@<user>/<name>`）。`kind` に `base` を足した。コミュニティの版は CI のパイプラインを持たない
+   （`ci_pipeline_id` は NULL 可。ガードが公式なら必須・コミュニティなら NULL と、能力が空であることを確かめる）。段と持ち主は
+   書いた後に変わらない（ガードと列の権限）。
+3. **B3 の権限**: `AgentPartPublishCommunity`（名前空間の持ち主だけ、web のセッションの人だけ、タグのあるプロジェクトの Maintainer。
+   他人の名前空間は管理者でも 404）と `AgentPartRevokeCommunity`（持ち主か管理者、web のセッションの人だけ。ほかは 404）。資源は
+   `AgentResource::CommunityPart { owner, source }`。両方とも権限表の行（許す・断る）がある。
+4. **B4 の公開**: 計画 16 §10 は出所を決めていないので、計画の「git で作り、公開で凍らせる」を残し、**持ち主が Maintainer の
+   どのプロジェクトでもよい**とした（`marketplace/parts` は要らない）。タグは `<name>/v<版>`、部品はタグの木の `<name>/`、
+   `part.toml` の slug は `@<ユーザー名>/<name>`。名前空間はログイン名そのもので、`.`・`_` を含むログイン名は名前空間を持てない
+   （slug の形で断る）。公開は `read_part` → 静的な検査 → `check_tier`・`check_tier_content`（FG-AGENT-0018）→ 版の重なり
+   （FG-AGENT-0012）→ `sign_part(Community)` → 行（beta、持ち主 = 公開した人）。既定のブランチ・パイプライン・フックの試験は
+   見ない（何も動かさない段なので）。タグを押した人は記録するだけ（2 人の決まりは公式だけ）。ルートは
+   `/api/v1/community-parts/{user}/{name}…`（`@` と `/` を含む slug を 1 つの区切りに入れないため、公式のルートと分けた）。
+   公式の版の読み込み（`load_version`、promote・revoke）はコミュニティの行を見ない（404）。コミュニティの版は stable にしない。
+5. **画面と gstn**: マーケットプレイスの一覧に「自分の部品を公開」（サインインした人なら誰でも開ける。サーバーがもう一度決める）。
+   `?publish=community&name=<name>` で開き、`gstn part publish --community <name>` はこのアドレスを出すだけ（トークンでは出せない）。
+   部品のページはコミュニティの部品に「レビューされていない」を出し、公式の操作（stable にする・取り消す）を出さない。
+
+### 残すこと
+
+- コミュニティの版を画面から取り消す（ルートと権限はある）。マイモデル・ZIP・`gstn agent install|export`（B5）。レビューされていない
+  部品を自動マージから外す（B7）。`.`・`_` を含むログイン名の名前空間。

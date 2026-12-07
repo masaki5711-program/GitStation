@@ -33,7 +33,8 @@ use crate::model::{CopyMark as M, Role};
 use crate::matrix::{ME, OTHER};
 #[cfg(test)]
 use crate::model::{
-    ActAsView, AgentPartView, AgentResource, GroupSight, LessonView, Resource, ViaView,
+    ActAsView, AgentPartView, AgentResource, CommunityPartView, GroupSight, LessonView, Resource,
+    ViaView,
 };
 
 /// Who pushed the tag of a part row.
@@ -70,6 +71,11 @@ pub(crate) enum Scene {
     /// A confirmed lesson on a bound project where kanflow's service
     /// account holds no role.
     LessonViaNotMember,
+    /// A community part (plan 16 §10.1, B3); `mine`: the slug's namespace
+    /// is the caller's; `publish`: as the publish route loads it (the
+    /// private project its tag is in, the actor's role on it), otherwise
+    /// as a revocation loads it (no project).
+    Community { mine: bool, publish: bool },
 }
 
 #[cfg(test)]
@@ -100,6 +106,17 @@ impl Scene {
                 },
                 network,
             })),
+            Scene::Community { mine, publish } => {
+                Resource::Agent(AgentResource::CommunityPart(CommunityPartView {
+                    owner: Some(if mine { ME } else { OTHER }),
+                    source: publish.then(|| {
+                        crate::matrix_rows_act_as::project_view(
+                            crate::matrix_review::MrProject::Private,
+                            role,
+                        )
+                    }),
+                }))
+            }
             Scene::LessonViaNotMember => {
                 let project = crate::matrix_rows_act_as::project_view(
                     crate::matrix_review::MrProject::Private,
@@ -194,6 +211,27 @@ const PUSHER_UNKNOWN: F = F::Agent(Scene::Part {
     authored: false,
     network: false,
     private: false,
+});
+
+/// Publishing my own community part from a private project.
+const MY_COMMUNITY: F = F::Agent(Scene::Community {
+    mine: true,
+    publish: true,
+});
+/// Publishing into another person's namespace.
+const THEIR_COMMUNITY: F = F::Agent(Scene::Community {
+    mine: false,
+    publish: true,
+});
+/// Revoking my own community version.
+const MY_COMMUNITY_VERSION: F = F::Agent(Scene::Community {
+    mine: true,
+    publish: false,
+});
+/// Revoking another person's community version.
+const THEIR_COMMUNITY_VERSION: F = F::Agent(Scene::Community {
+    mine: false,
+    publish: false,
 });
 
 /// A confirmed lesson as kanflow's act-as request reaches it.
@@ -324,6 +362,49 @@ pub(crate) const AGENT_ROWS: &[Row] = &[
     row(A::AgentPartRevoke, W::Anonymous, PART, deny(E::Unauthenticated)),
     row(A::AgentPartRevoke, W::DisabledAdmin, PART, deny(E::AccountDisabled)),
     row(A::AgentPartRevoke, W::Disabled, PART, deny(E::AccountDisabled)),
+
+    // --- AgentPartPublishCommunity (plan 16 §10.1, B3): the owner alone ---
+    row(A::AgentPartPublishCommunity, W::Maintainer, MY_COMMUNITY, Allow),
+    row(A::AgentPartPublishCommunity, W::Owner, MY_COMMUNITY, Allow),
+    row(A::AgentPartPublishCommunity, W::Admin, MY_COMMUNITY, Allow),
+    // Not a Maintainer of the project the tag is in.
+    row(A::AgentPartPublishCommunity, W::Developer, MY_COMMUNITY, deny(E::Forbidden)),
+    row(A::AgentPartPublishCommunity, W::Reporter, MY_COMMUNITY, deny(E::Forbidden)),
+    // The project is not visible: 404.
+    row(A::AgentPartPublishCommunity, W::NonMember, MY_COMMUNITY, deny(E::NotFound)),
+    // Another person's namespace: 404, administrators included.
+    row(A::AgentPartPublishCommunity, W::Maintainer, THEIR_COMMUNITY, deny(E::NotFound)),
+    row(A::AgentPartPublishCommunity, W::Admin, THEIR_COMMUNITY, deny(E::NotFound)),
+    // A token (an agent's or a person's) is refused before the part.
+    row(A::AgentPartPublishCommunity, W::AgentMaintainerTokenApi, MY_COMMUNITY, deny(E::InsufficientScope)),
+    row(A::AgentPartPublishCommunity, W::MaintainerTokenApi, MY_COMMUNITY, deny(E::InsufficientScope)),
+    row(A::AgentPartPublishCommunity, W::AdminTokenAdmin, MY_COMMUNITY, deny(E::InsufficientScope)),
+    row(A::AgentPartPublishCommunity, W::ServiceAccountMaintainerTokenApi, MY_COMMUNITY, deny(E::InsufficientScope)),
+    row(A::AgentPartPublishCommunity, W::BotMaintainerTokenApi, MY_COMMUNITY, deny(E::InsufficientScope)),
+    row(A::AgentPartPublishCommunity, W::ServiceAccountAdminSession, MY_COMMUNITY, deny(E::Forbidden)),
+    row(A::AgentPartPublishCommunity, W::BotAdminSession, MY_COMMUNITY, deny(E::Forbidden)),
+    row(A::AgentPartPublishCommunity, W::Anonymous, MY_COMMUNITY, deny(E::Unauthenticated)),
+    row(A::AgentPartPublishCommunity, W::Disabled, MY_COMMUNITY, deny(E::AccountDisabled)),
+    // An official part or an instance is no community resource.
+    row(A::AgentPartPublishCommunity, W::Maintainer, PART, deny(E::Internal)),
+    row(A::AgentPartPublishCommunity, W::Admin, F::Instance, deny(E::Internal)),
+    // The official publish never takes a community part.
+    row(A::AgentPartPublish, W::Maintainer, MY_COMMUNITY, deny(E::Internal)),
+
+    // --- AgentPartRevokeCommunity: the owner or an administrator ---
+    row(A::AgentPartRevokeCommunity, W::NonMember, MY_COMMUNITY_VERSION, Allow),
+    row(A::AgentPartRevokeCommunity, W::Admin, THEIR_COMMUNITY_VERSION, Allow),
+    row(A::AgentPartRevokeCommunity, W::Maintainer, THEIR_COMMUNITY_VERSION, deny(E::NotFound)),
+    row(A::AgentPartRevokeCommunity, W::NonMember, THEIR_COMMUNITY_VERSION, deny(E::NotFound)),
+    row(A::AgentPartRevokeCommunity, W::MaintainerTokenApi, MY_COMMUNITY_VERSION, deny(E::InsufficientScope)),
+    row(A::AgentPartRevokeCommunity, W::AgentAdminTokenAdmin, MY_COMMUNITY_VERSION, deny(E::InsufficientScope)),
+    row(A::AgentPartRevokeCommunity, W::ServiceAccountAdminSession, THEIR_COMMUNITY_VERSION, deny(E::Forbidden)),
+    row(A::AgentPartRevokeCommunity, W::BotAdminSession, THEIR_COMMUNITY_VERSION, deny(E::Forbidden)),
+    row(A::AgentPartRevokeCommunity, W::Anonymous, MY_COMMUNITY_VERSION, deny(E::Unauthenticated)),
+    row(A::AgentPartRevokeCommunity, W::DisabledAdmin, THEIR_COMMUNITY_VERSION, deny(E::AccountDisabled)),
+    row(A::AgentPartRevokeCommunity, W::Admin, PART, deny(E::Internal)),
+    // The official revoke never takes a community part.
+    row(A::AgentPartRevoke, W::Admin, MY_COMMUNITY_VERSION, deny(E::Internal)),
 
     // --- AgentBuilderRecommend: as a whole copy of the default tip ---
     row(A::AgentBuilderRecommend, W::Reporter, F::RepoCopy(M::Confidential), Allow),

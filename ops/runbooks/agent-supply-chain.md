@@ -58,6 +58,12 @@ Runbook に手順を足す）。
    `FG-CI-0008 hook_test_claim_invalid` / `hash_mismatch` は Runner と forge の版の違い（同じ `forge_agent::hook_test` から作る定義の hash が合わない）か、
    壊れた claim。`node is not in the image`（終了コード 3）はイメージの誤り。
 
+8. （計画 16 B4）コミュニティの部品（`@<user>/<name>`、持ち主がひとりで出した、レビューなし）か（読み取りのプール）:
+   `SELECT slug, tier, owner_user_id FROM forge.agent_parts WHERE slug = '<slug>'`。版の `ci_pipeline_id` は NULL で、署名は
+   `tier=community` の文（公式として出すと `bad_signature`）。中身は Markdown だけ（FG-AGENT-0018 が公開・生成・`verify_lock` で断る）。
+   公開の記録は `forge.audit_log` の `agent_part.version_published`（`details.tier`・`owner_user_id`・`tag_pusher`）。疑わしい版は持ち主か管理者が
+   `POST /api/v1/community-parts/{user}/{name}/versions/{version}/revoke` で取り消す（人の承認のあと、Mitigate と同じ）。
+
 ## Mitigate（変更は人の承認のあと）
 
 1. **その作業ツリーで Claude Code を動かさない**ように開発者に伝える（既に動かしたなら、その PC を調べる対象にする）。

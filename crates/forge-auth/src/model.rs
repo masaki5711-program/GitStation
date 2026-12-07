@@ -1119,6 +1119,22 @@ pub enum AgentResource {
     Part(AgentPartView),
     /// `RuleInjectLesson`.
     Lesson(LessonView),
+    /// `AgentPartPublishCommunity`, `AgentPartRevokeCommunity` (plan 16
+    /// §10.1, B3).
+    CommunityPart(CommunityPartView),
+}
+
+/// A community part version as its route loaded it (plan 16 §10.1, B3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommunityPartView {
+    /// The person whose namespace the slug is in (`@<user>/<name>`):
+    /// `None` when no person has that namespace. Only they publish; anyone
+    /// else meets the invisible part's 404.
+    pub owner: Option<UserId>,
+    /// Publishing: the project the tag is in, with the caller's role on it
+    /// (a Maintainer publishes from it). `None` for a revocation, which is
+    /// decided on the owner alone.
+    pub source: Option<ProjectView>,
 }
 
 /// A part version as a publishing route loaded it (plan 16 §4).

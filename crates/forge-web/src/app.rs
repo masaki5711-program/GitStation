@@ -898,6 +898,45 @@ fn agent_part_routes(registry: Registry<AppState>) -> Registry<AppState> {
             m::keys,
         )
         .responds::<m::AgentKeyListBody>(Verb::Get, m::KEYS)
+        // Plan 16 §10.1 B4: community parts (@<user>/<name>).
+        .route_with(
+            Verb::Get,
+            m::COMMUNITY_ONE,
+            Action::AgentPartRead,
+            "One community agent part @<user>/<name>: every published version, newest first; 404 FG-REPO-0005 without the part (every signed-in account)",
+            m::Catalog,
+            m::read_community,
+        )
+        .responds::<m::AgentPartBody>(Verb::Get, m::COMMUNITY_ONE)
+        .route_with(
+            Verb::Get,
+            m::COMMUNITY_VERSION,
+            Action::AgentPartRead,
+            "One published community agent part version with its files; 404 FG-REPO-0005 without it (every signed-in account)",
+            m::Catalog,
+            m::read_community_version,
+        )
+        .responds::<m::AgentPartVersionDetailBody>(Verb::Get, m::COMMUNITY_VERSION)
+        .route_with_body(
+            Verb::Post,
+            m::COMMUNITY_VERSIONS,
+            Action::AgentPartPublishCommunity,
+            "Publish a community part @<user>/<name> alone ({\"project\", \"tag\"}): the tag <name>/v<version> of a project you maintain is read with git at the commit it names, must be Markdown only (422 FG-AGENT-0018: kinds skill, agent, command, rule, base; no capability, no scan finding, the strict front matter), is signed with the community tier and frozen as an unreviewed version (201); 409 FG-AGENT-0012 when the version exists. The namespace's owner in a web session only; another person's namespace 404",
+            m::MAX_BODY,
+            m::ToPublishCommunity,
+            m::publish_community,
+        )
+        .responds_created::<m::AgentPartVersionDetailBody>(Verb::Post, m::COMMUNITY_VERSIONS)
+        .route_with_body(
+            Verb::Post,
+            m::COMMUNITY_REVOKE,
+            Action::AgentPartRevokeCommunity,
+            "Revoke a community version ({\"reason\"}, 1..=500 characters): final, 409 FG-AGENT-0006 when it was revoked already (its owner or an administrator, a person in a web session; anyone else 404)",
+            m::MAX_BODY,
+            m::ToRevokeCommunity,
+            m::revoke_community,
+        )
+        .responds::<m::AgentPartVersionDetailBody>(Verb::Post, m::COMMUNITY_REVOKE)
 }
 
 /// The agent builder (plan 16 §6 A7, ADR-0032 Amendment A7): a project's

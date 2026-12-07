@@ -124,6 +124,31 @@ fn not_logged_in_exits_3() {
     assert!(srv.seen().is_empty(), "no request without a token");
 }
 
+/// Plan 16 §10.1 B4: `part publish --community` sends nothing and names the
+/// catalog's community publish form (a web session of the owner only).
+#[test]
+fn part_publish_community_prints_the_form_and_sends_nothing() {
+    let srv = user_server();
+    let sb = Sandbox::new();
+    let o = sb.run(
+        &srv.url,
+        &["part", "publish", "--community", "notes", "--json"],
+        "",
+    );
+    assert_eq!(o.code, 0);
+    let out = o.json();
+    assert_eq!(out["tier"], "community");
+    assert_eq!(out["web_session_only"], true);
+    assert_eq!(out["page"], "/-/marketplace?publish=community&name=notes");
+    let o = sb.run(
+        &srv.url,
+        &["part", "publish", "--community", "../x", "--json"],
+        "",
+    );
+    assert_ne!(o.code, 0);
+    assert!(srv.seen().is_empty(), "nothing is sent");
+}
+
 #[cfg(windows)]
 #[test]
 fn file_credential_store_is_refused_on_windows() {

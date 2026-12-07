@@ -126,7 +126,7 @@ mod spec_ref;
 pub use act_as::{act_as_admission, act_as_route};
 pub use act_as_ctx::{ActAsBindingConfirmCtx, ActAsConfirmCtx, LoadedConfirmIntegration};
 pub use action::{ActAsRule, Action, CiRule};
-pub use agent_ctx::{AgentPartCtx, AgentPartTarget};
+pub use agent_ctx::{AgentPartCtx, AgentPartTarget, CommunityPartCtx};
 pub use asset_draft::{asset_draft_may, AssetDraftCtx};
 pub use authorize::{authorize, group_seen, GroupSeen};
 pub use auto_merge::{auto_merge_may, AutoMergeCtx};
@@ -142,13 +142,13 @@ pub use merge_request_ctx::{DiscussionCtx, LoadedDiscussion, LoadedMergeRequest,
 pub use model::{
     AccountKind, ActAsConfirmView, ActAsCredential, ActAsSubject, ActAsView, AdmissionAccount,
     AgentPartView, AgentResource, ApproverGate, AssertionFacts, AssertionSubject, AssetDraftTarget,
-    AutoMergeTarget, AutofixTarget, BindingSubject, CodeownersToggle, CopyMark, Credential,
-    DeploymentView, GroupSight, IntegrationFeedView, JobCredential, JobTokenState, LessonView,
-    MembershipChange, MembershipScope, MergeRequestEdit, MergeRequestState, NamespaceView,
-    PersonalDisclosure, PinnedCopy, PortalCredential, Principal, ProjectView, RefKind,
-    RefProtection, RefUpdate, ResolvedVia, Resource, Role, RunnerCredential, RunnerJob, Scope,
-    ServiceAccountView, TombstoneRelease, TransferTarget, UnresolvedReason, ViaView, Visibility,
-    SSH_KEY_SCOPES,
+    AutoMergeTarget, AutofixTarget, BindingSubject, CodeownersToggle, CommunityPartView, CopyMark,
+    Credential, DeploymentView, GroupSight, IntegrationFeedView, JobCredential, JobTokenState,
+    LessonView, MembershipChange, MembershipScope, MergeRequestEdit, MergeRequestState,
+    NamespaceView, PersonalDisclosure, PinnedCopy, PortalCredential, Principal, ProjectView,
+    RefKind, RefProtection, RefUpdate, ResolvedVia, Resource, Role, RunnerCredential, RunnerJob,
+    Scope, ServiceAccountView, TombstoneRelease, TransferTarget, UnresolvedReason, ViaView,
+    Visibility, SSH_KEY_SCOPES,
 };
 pub use portal::{portal_admin_menu, portal_may, portal_reader, PortalWidgetCtx};
 pub use prove::{

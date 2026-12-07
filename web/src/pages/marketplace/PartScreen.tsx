@@ -51,7 +51,10 @@ export function PartScreen({ slug }: { slug: string }) {
   useDocumentTitle(`${slug} · ${t('market.title')}`);
   const versions = part.data?.versions ?? [];
   const live = versions.find((v) => v.state === 'published') ?? null;
-  const { role } = usePublishingGroupRole(versions[0]?.source_project_id ?? null);
+  // A community part (plan 16 §10.1) is not the publishing group's: no
+  // promote; its revocation is its owner's (not on this screen yet).
+  const community = versions[0]?.tier === 'community';
+  const { role } = usePublishingGroupRole(community ? null : (versions[0]?.source_project_id ?? null));
   const detail = usePartVersion(slug, live?.version ?? null);
   const promote = usePromote();
   const [promoted, setPromoted] = useState('');
@@ -84,7 +87,7 @@ export function PartScreen({ slug }: { slug: string }) {
     );
   }
   const kind = versions[0]?.kind ?? '';
-  const manage = mayManageParts(role, isAdmin);
+  const manage = !community && mayManageParts(role, isAdmin);
   return (
     <div className={styles.page}>
       {back}
@@ -95,6 +98,7 @@ export function PartScreen({ slug }: { slug: string }) {
         </div>
       </PageHeader>
       {live === null && <p className={styles.warning}>{t('market.part.allRevoked')}</p>}
+      {community && <p className={styles.warning}>{t('market.community.unreviewed')}</p>}
 
       <section className={styles.section} aria-labelledby="part-versions">
         <h2 id="part-versions" className={styles.sectionTitle}>

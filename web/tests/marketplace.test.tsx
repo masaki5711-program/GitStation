@@ -287,3 +287,79 @@ describe('marketplace: one part', () => {
     expect(CATALOG.flatMap((p) => p.latest.capabilities).sort()).toEqual(['exec', 'network', 'permissions']);
   });
 });
+
+// Plan 16 §10.1 B4: the community tier — every signed-in person may open
+// the form for their own namespace (@taro/…); the server decides again.
+describe('marketplace: a community part', () => {
+  const COMMUNITY = '/api/v1/community-parts/taro/notes';
+  const mine = version({
+    slug: '@taro/notes',
+    version: '1.0.0',
+    channel: 'beta',
+    tier: 'community',
+    owner_user_id: 5,
+    ci_pipeline_id: null,
+    tag: 'notes/v1.0.0',
+  });
+
+  it('a Developer publishes their own Markdown part from a project they maintain', async () => {
+    const { server } = await openCatalog('developer', {
+      [`POST ${COMMUNITY}/versions`]: () => json(201, { version: mine, files: [] }),
+    });
+    expect(screen.queryByRole('button', { name: '部品を公開' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: '自分の部品を公開' }));
+    const dialog = await screen.findByRole('dialog', { name: '自分の部品を公開（コミュニティ）' });
+    fireEvent.change(within(dialog).getByLabelText('プロジェクト'), { target: { value: 'taro/notes' } });
+    fireEvent.change(within(dialog).getByLabelText('部品の名前'), { target: { value: 'notes' } });
+    fireEvent.change(within(dialog).getByLabelText('版'), { target: { value: '1.0.0' } });
+    expect(within(dialog).getByText('公開する部品: @taro/notes · タグ: notes/v1.0.0')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    await waitFor(() => {
+      expect(server.to('POST', `${COMMUNITY}/versions`)).toHaveLength(1);
+    });
+    const post = server.to('POST', `${COMMUNITY}/versions`)[0];
+    expect(post?.body).toEqual({ project: 'taro/notes', tag: 'notes/v1.0.0' });
+    expect(post?.headers.get('X-GitStation-CSRF')).toBe(SESSION.csrf_token);
+    const result = await within(dialog).findByRole('status');
+    expect(result.textContent).toContain('@taro/notes 1.0.0 をコミュニティ（未レビュー）として公開しました。');
+    expect(within(dialog).getByRole('link', { name: '部品のページを開く' }).getAttribute('href')).toBe(
+      '/-/marketplace/%40taro%2Fnotes',
+    );
+    expect(await violations(dialog)).toEqual([]);
+  });
+
+  it('the address gstn prints opens the form with the name; a refusal shows the server message', async () => {
+    await openCatalog(
+      null,
+      {
+        [`POST ${COMMUNITY}/versions`]: () =>
+          apiError(422, 'コミュニティの部品には Markdown だけを入れられます。', 'req-md-1', 'FG-AGENT-0018'),
+      },
+      '/-/marketplace?publish=community&name=notes',
+    );
+    const dialog = await screen.findByRole('dialog', { name: '自分の部品を公開（コミュニティ）' });
+    expect(within(dialog).getByLabelText<HTMLInputElement>('部品の名前').value).toBe('notes');
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    expect(await within(dialog).findAllByText('プロジェクトのパスを入れてください。')).not.toHaveLength(0);
+    fireEvent.change(within(dialog).getByLabelText('プロジェクト'), { target: { value: 'taro/notes' } });
+    fireEvent.change(within(dialog).getByLabelText('版'), { target: { value: '1.0.0' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    expect(await within(dialog).findByText('コミュニティの部品には Markdown だけを入れられます。')).toBeTruthy();
+    expect(within(dialog).getByText('req-md-1')).toBeTruthy();
+  });
+
+  it('its page reads the community API, says it is unreviewed and offers no official actions', async () => {
+    const server = mockServer(
+      marketRoutes('maintainer', {
+        [`GET ${COMMUNITY}`]: () => json(200, { slug: '@taro/notes', versions: [mine] }),
+        [`GET ${COMMUNITY}/versions/1.0.0`]: () => json(200, { version: mine, files: [] }),
+      }),
+    );
+    await renderApp({ fetch: server.fetch, path: '/-/marketplace/%40taro%2Fnotes', lang: 'ja' });
+    await screen.findByRole('heading', { level: 1, name: '@taro/notes' });
+    expect(screen.getByText(/作った人がひとりで公開したもので、レビューされていません/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /stable にする/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /取り消す/ })).toBeNull();
+    expect(server.to('GET', COMMUNITY)).toHaveLength(1);
+  });
+});

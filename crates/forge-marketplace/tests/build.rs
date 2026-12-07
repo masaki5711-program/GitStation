@@ -216,7 +216,7 @@ impl World {
                 source_sha: "a".repeat(40),
                 tag: format!("{slug}/v{version}"),
                 tag_object: "a".repeat(40),
-                tag_pusher: self.alice,
+                tag_pusher: Some(self.alice),
                 tag_authors: Vec::new(),
                 manifest: serde_json::json!({"slug": slug, "kind": kind, "version": version, "requires": requires}),
                 digest: part.digest.to_string(),
@@ -224,7 +224,9 @@ impl World {
                 key_id: "1".to_owned(),
                 capabilities: Vec::new(),
                 published_by: self.alice,
-                ci_pipeline_id: 1,
+                ci_pipeline_id: Some(1),
+                tier: "official",
+                owner: None,
                 hook_test_pipeline_id: None,
                 files: part
                     .files

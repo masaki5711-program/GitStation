@@ -76,6 +76,27 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "/api/v1/agent-parts/{slug}/versions/{version}/revoke",
         Coverage::BrowserOnly("sessions only: a person revokes in the browser (FG-AUTH-0002 session_required); gstn part revoke names the page"),
     ),
+    // Plan 16 §10.1 B4: community parts (@<user>/<name>).
+    (
+        "GET",
+        "/api/v1/community-parts/{user}/{name}",
+        Coverage::Command("part view"),
+    ),
+    (
+        "GET",
+        "/api/v1/community-parts/{user}/{name}/versions/{version}",
+        Coverage::Command("part view"),
+    ),
+    (
+        "POST",
+        "/api/v1/community-parts/{user}/{name}/versions",
+        Coverage::BrowserOnly("sessions only: the owner publishes in the browser (FG-AUTH-0002 session_required); gstn part publish --community names the form"),
+    ),
+    (
+        "POST",
+        "/api/v1/community-parts/{user}/{name}/versions/{version}/revoke",
+        Coverage::BrowserOnly("sessions only: the owner or an administrator revokes in the browser (FG-AUTH-0002 session_required)"),
+    ),
     ("GET", "/api/v1/agent-keys", Coverage::Command("agent keys")),
     // Plan 16 A7 (ADR-0032 Amendment A7): the agent builder.
     (

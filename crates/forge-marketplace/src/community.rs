@@ -1,0 +1,271 @@
+//! Community parts (plan 16 §10.1, B4; ADR-0032 Amendment 2026-12-04 and
+//! B2–B4): a person publishes a part alone, unreviewed, from a project they
+//! maintain.
+//!
+//! - **The slug** is `@<username>/<name>`: the namespace is the person's
+//!   username (a username with `.` or `_` has no namespace — the slug rule
+//!   refuses it). Another person's namespace is the invisible part's 404.
+//! - **The source** (plan 16 §2.1 "made in git, frozen at publication",
+//!   kept for this tier): a tag `<name>/v<version>` in a project the owner
+//!   maintains, the part in `<name>/` of the tagged tree. No `marketplace`
+//!   group, no default-branch check, no pipeline and no hook test: the
+//!   tier holds Markdown only (`forge_agent::check_tier` and
+//!   `check_tier_content`, `FG-AGENT-0018`), which runs nothing.
+//! - **The signature** is the community statement (`sign_part` with
+//!   `Tier::Community`); the row's tier and owner never change.
+//! - **Revocation** by the owner or an administrator
+//!   (`AgentPartRevokeCommunity`).
+
+use forge_agent::{check_tier, check_tier_content, is_namespaced_slug, scan, ScanPolicy, Tier};
+use forge_auth::{
+    Action, AgentPartTarget, Authorized, CommunityPartCtx, CommunityPartView, ProjectView, Role,
+};
+use forge_core::{RepositoryState, UserId};
+use forge_db::agent_marketplace::{self as db, NewPartFile, NewPartVersion};
+use forge_errors::{ErrorCode, ForgeError};
+
+use crate::{
+    bounded, caller, change_context, hex, internal, manifest_invalid, manifest_json,
+    problems_error, require, tag_ref, version_of_tag, Marketplace, MarketplaceRequest,
+    VersionDetail,
+};
+
+/// `@<user>/<name>` split, or `FG-AGENT-0001 community_slug_not_namespaced`.
+fn namespace(slug: &str) -> Result<(&str, &str), ForgeError> {
+    if !is_namespaced_slug(slug) {
+        return Err(manifest_invalid("community_slug_not_namespaced"));
+    }
+    slug.strip_prefix('@')
+        .and_then(|rest| rest.split_once('/'))
+        .ok_or_else(|| manifest_invalid("community_slug_not_namespaced"))
+}
+
+impl Marketplace {
+    /// The loader of `POST /api/v1/community-parts/@{user}/{name}/versions`:
+    /// `None` when the project or the tag is not there (404). Git is read
+    /// only for a caller `authorize()` could allow (the namespace's owner,
+    /// a Maintainer of the project); anyone else gets the facts without a
+    /// pinned commit and is refused on them.
+    pub async fn load_for_community_publish(
+        &self,
+        slug: &str,
+        project_path: &str,
+        tag: &str,
+        viewer: Option<UserId>,
+    ) -> Result<Option<CommunityPartCtx>, ForgeError> {
+        let (user, name) = namespace(slug)?;
+        let Some(version) = version_of_tag(name, tag) else {
+            return Err(manifest_invalid("tag_invalid"));
+        };
+        let owner = db::person_named(&self.db, user).await?;
+        let Some(project) = db::project_at(&self.db, project_path).await? else {
+            return Ok(None);
+        };
+        let Some(record) = forge_db::resolve::load_project(&self.db, project, viewer).await? else {
+            return Ok(None);
+        };
+        let view = CommunityPartView {
+            owner,
+            source: Some(ProjectView {
+                visibility: record.access.visibility,
+                role: record.access.role,
+                pending_deletion: record.access.pending_deletion,
+            }),
+        };
+        let mut target = AgentPartTarget {
+            slug: slug.to_owned(),
+            version: version.to_owned(),
+            source_project: project,
+            source_sha: String::new(),
+            tag_object: String::new(),
+        };
+        let may =
+            owner.is_some() && owner == viewer && record.access.role >= Some(Role::Maintainer);
+        if !may {
+            return Ok(Some(CommunityPartCtx::new(target, view)));
+        }
+        if record.repository.state != RepositoryState::Ready {
+            return Err(ForgeError::new(ErrorCode::RepositoryNotReady)
+                .with_context("project_id", project.get())
+                .with_context("state", record.repository.state.as_str()));
+        }
+        let name_ref = tag_ref(tag)?;
+        let Some(entry) = self
+            .browse
+            .find_tag(record.repository.id, &name_ref)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(commit) = entry.commit.clone() else {
+            return Ok(None);
+        };
+        target.source_sha = commit;
+        target.tag_object = entry.target;
+        Ok(Some(CommunityPartCtx::new(target, view)))
+    }
+
+    /// Publish the proof's pinned community version (module docs).
+    pub async fn publish_community(
+        &self,
+        request: &MarketplaceRequest,
+        proof: &Authorized<CommunityPartCtx>,
+    ) -> Result<VersionDetail, ForgeError> {
+        require(proof.action(), Action::AgentPartPublishCommunity)?;
+        let user = caller(proof.principal(), Action::AgentPartPublishCommunity)?;
+        bounded(
+            "agent_part_publish_community",
+            self.publish_community_inner(request, proof, user),
+        )
+        .await
+    }
+
+    async fn publish_community_inner(
+        &self,
+        request: &MarketplaceRequest,
+        proof: &Authorized<CommunityPartCtx>,
+        user: UserId,
+    ) -> Result<VersionDetail, ForgeError> {
+        let target = proof.ctx().target();
+        if target.source_sha.is_empty() {
+            return Err(internal("publish_without_commit"));
+        }
+        let (_, name) = namespace(&target.slug)?;
+        let record = forge_db::resolve::load_project(&self.db, target.source_project, Some(user))
+            .await?
+            .ok_or_else(|| internal("source_project_gone"))?;
+        let (part, modes) = self
+            .read_part(record.repository.id, &target.source_sha, name)
+            .await?;
+        let part = part.map_err(|p| problems_error(&p))?;
+        let m = &part.manifest;
+        if m.slug != target.slug || m.version != target.version {
+            return Err(manifest_invalid("tag_mismatch")
+                .with_context("manifest_slug", m.slug.clone()) // clone: the context owns it
+                .with_context("manifest_version", m.version.clone())); // clone: as above
+        }
+        // The community tier's allow-list (FG-AGENT-0018): the same
+        // functions as the builder and `verify_lock`. A community part
+        // names no MCP host: nothing is allowed.
+        let findings = scan(&part, &ScanPolicy::default());
+        let mut problems = check_tier(m, Tier::Community, &findings);
+        let contents: Vec<(&str, &[u8])> = part
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.content.as_slice()))
+            .collect();
+        problems.append(&mut check_tier_content(m, Tier::Community, &contents));
+        if !problems.is_empty() {
+            return Err(problems_error(&problems));
+        }
+        if db::version(&self.db, &m.slug, &m.version).await?.is_some() {
+            return Err(ForgeError::new(ErrorCode::PartVersionExists)
+                .with_context("reason", "version_exists"));
+        }
+        let (pusher, others) = db::tag_pushers(
+            &self.db,
+            target.source_project,
+            tag_ref(&format!("{name}/v{}", m.version))?.as_str(),
+            &target.tag_object,
+        )
+        .await?;
+        let (kid, signature) = self.sign(&part, Tier::Community).await?;
+        let new = NewPartVersion {
+            slug: m.slug.clone(), // clone: the row owns it
+            kind: m.kind.as_str().to_owned(),
+            source_project: target.source_project,
+            version: m.version.clone(),            // clone: as slug
+            source_sha: target.source_sha.clone(), // clone: as slug
+            tag: format!("{name}/v{}", m.version),
+            tag_object: target.tag_object.clone(), // clone: as slug
+            tag_pusher: pusher,
+            tag_authors: others,
+            manifest: manifest_json(&part),
+            digest: part.digest.to_string(),
+            signature,
+            key_id: kid,
+            capabilities: Vec::new(),
+            published_by: user,
+            ci_pipeline_id: None,
+            tier: Tier::Community.as_str(),
+            owner: Some(user),
+            hook_test_pipeline_id: None,
+            files: part
+                .files
+                .iter()
+                .map(|f| NewPartFile {
+                    path: f.path.clone(), // clone: the row owns it
+                    mode: modes
+                        .iter()
+                        .find(|(p, _)| *p == f.path)
+                        .map_or("100644", |(_, m)| *m),
+                    sha256: hex(&f.sha256),
+                    content: f.content.clone(), // clone: as path
+                })
+                .collect(),
+        };
+        let ctx = change_context(request, proof.principal(), user);
+        db::publish_version(&self.db, &ctx, &new).await?;
+        tracing::info!(
+            target: "forge_marketplace",
+            event = "forge.agent.part_published",
+            request_id = %request.request_id,
+            slug = %new.slug,
+            version = %new.version,
+            kind = %new.kind,
+            tier = "community",
+            source_project_id = new.source_project.get(),
+            source_sha = %new.source_sha,
+            digest = %new.digest,
+            key_id = %new.key_id,
+            files = new.files.len(),
+            published_by = user.get(),
+            "community agent part version published"
+        );
+        self.version(&new.slug, &new.version)
+            .await?
+            .ok_or_else(|| internal("published_version_missing"))
+    }
+
+    /// The loader of the community revoke route: the stored community
+    /// version and its owner (`None`: no such community version).
+    pub async fn load_community_version(
+        &self,
+        slug: &str,
+        version: &str,
+    ) -> Result<Option<CommunityPartCtx>, ForgeError> {
+        let Some(stored) = db::version(&self.db, slug, version).await? else {
+            return Ok(None);
+        };
+        if stored.tier != Tier::Community.as_str() {
+            return Ok(None);
+        }
+        Ok(Some(CommunityPartCtx::new(
+            AgentPartTarget {
+                slug: stored.slug,
+                version: stored.version,
+                source_project: forge_core::ProjectId::new(stored.source_project_id),
+                source_sha: stored.source_sha,
+                tag_object: String::new(),
+            },
+            CommunityPartView {
+                owner: stored.owner_user_id.map(UserId::new),
+                source: None,
+            },
+        )))
+    }
+
+    /// Revoke the proof's community version for `reason` (as [`Self::revoke`]).
+    pub async fn revoke_community(
+        &self,
+        request: &MarketplaceRequest,
+        proof: &Authorized<CommunityPartCtx>,
+        reason: &str,
+    ) -> Result<VersionDetail, ForgeError> {
+        require(proof.action(), Action::AgentPartRevokeCommunity)?;
+        let user = caller(proof.principal(), Action::AgentPartRevokeCommunity)?;
+        let ctx = change_context(request, proof.principal(), user);
+        self.revoke_target(request, &ctx, proof.ctx().target(), user, reason)
+            .await
+    }
+}

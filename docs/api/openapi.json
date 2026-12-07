@@ -312,10 +312,13 @@
             "type": "string"
           },
           "ci_pipeline_id": {
-            "description": "The pipeline that succeeded on the commit.",
+            "description": "The pipeline that succeeded on the commit (official); `null` for a\ncommunity version.",
             "format": "int64",
             "minimum": 1,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "created_at": {
             "description": "UTC, RFC 3339.",
@@ -336,6 +339,15 @@
           "manifest": {
             "description": "The part's manifest as published (slug, kind, version, requires,\ncapabilities, files).",
             "type": "object"
+          },
+          "owner_user_id": {
+            "description": "The owner of a community part's namespace; `null` for official.",
+            "format": "int64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "published_by": {
             "format": "int64",
@@ -387,6 +399,10 @@
             "description": "The tag it was published from (`<slug>/v<version>`).",
             "type": "string"
           },
+          "tier": {
+            "description": "`official` (two-person reviewed) or `community` (published by its\nowner alone, unreviewed); covered by the signature.",
+            "type": "string"
+          },
           "version": {
             "type": "string"
           }
@@ -407,6 +423,8 @@
           "manifest",
           "published_by",
           "ci_pipeline_id",
+          "tier",
+          "owner_user_id",
           "revoked_reason",
           "revoked_by",
           "revoked_at",
@@ -3880,6 +3898,25 @@
           "commits",
           "next_cursor",
           "has_more"
+        ],
+        "type": "object"
+      },
+      "CommunityPublishBody": {
+        "additionalProperties": false,
+        "description": "`POST /api/v1/community-parts/{user}/{name}/versions`.",
+        "properties": {
+          "project": {
+            "description": "The project the tag is in (`<group>/<project>`), one you maintain.",
+            "type": "string"
+          },
+          "tag": {
+            "description": "The tag to publish: `<name>/v<version>`; the part is `<name>/` of\nthe tagged tree.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "tag"
         ],
         "type": "object"
       },
@@ -20537,7 +20574,7 @@
         "operationId": "get_api_v1_agent_parts",
         "parameters": [
           {
-            "description": "Only parts of this kind: skill, agent, rule, hook, command, mcp or adapter",
+            "description": "Only parts of this kind: skill, agent, rule, hook, command, mcp, adapter or base",
             "in": "query",
             "name": "kind",
             "required": false,
@@ -20916,6 +20953,232 @@
         },
         "summary": "Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped)",
         "x-forge-action": "ClientDownload"
+      }
+    },
+    "/api/v1/community-parts/{user}/{name}": {
+      "get": {
+        "operationId": "get_api_v1_community_parts_user_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPartBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "One community agent part @<user>/<name>: every published version, newest first; 404 FG-REPO-0005 without the part (every signed-in account)",
+        "x-forge-action": "AgentPartRead"
+      }
+    },
+    "/api/v1/community-parts/{user}/{name}/versions": {
+      "post": {
+        "operationId": "post_api_v1_community_parts_user_name_versions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommunityPublishBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPartVersionDetailBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Publish a community part @<user>/<name> alone ({\"project\", \"tag\"}): the tag <name>/v<version> of a project you maintain is read with git at the commit it names, must be Markdown only (422 FG-AGENT-0018: kinds skill, agent, command, rule, base; no capability, no scan finding, the strict front matter), is signed with the community tier and frozen as an unreviewed version (201); 409 FG-AGENT-0012 when the version exists. The namespace's owner in a web session only; another person's namespace 404",
+        "x-forge-action": "AgentPartPublishCommunity",
+        "x-forge-max-body-bytes": 4096
+      }
+    },
+    "/api/v1/community-parts/{user}/{name}/versions/{version}": {
+      "get": {
+        "operationId": "get_api_v1_community_parts_user_name_versions_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPartVersionDetailBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "One published community agent part version with its files; 404 FG-REPO-0005 without it (every signed-in account)",
+        "x-forge-action": "AgentPartRead"
+      }
+    },
+    "/api/v1/community-parts/{user}/{name}/versions/{version}/revoke": {
+      "post": {
+        "operationId": "post_api_v1_community_parts_user_name_versions_version_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPartVersionDetailBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Revoke a community version ({\"reason\"}, 1..=500 characters): final, 409 FG-AGENT-0006 when it was revoked already (its owner or an administrator, a person in a web session; anyone else 404)",
+        "x-forge-action": "AgentPartRevokeCommunity",
+        "x-forge-max-body-bytes": 4096
       }
     },
     "/api/v1/device-connections": {

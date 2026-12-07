@@ -2362,7 +2362,8 @@
       "hook": "Hook",
       "command": "Perintah",
       "mcp": "MCP",
-      "adapter": "Adapter"
+      "adapter": "Adapter",
+      "base": "Model dasar"
     },
     "channel": "Kanal",
     "channelAll": "Semua",
@@ -2436,6 +2437,26 @@
       "reason": "Alasan",
       "reasonEmpty": "Masukkan alasan pencabutan.",
       "reasonLong": "Alasan paling banyak 500 karakter."
+    },
+    "community": {
+      "open": "Terbitkan bagian saya",
+      "title": "Terbitkan bagian saya (komunitas)",
+      "explain": "Terbitkan tag <nama>/v<versi> dari proyek yang Anda kelola, sendiri. Hanya bagian Markdown (skill, agent, command, rule, base) tanpa kemampuan (exec, jaringan, dan lainnya). Bagian ini terbit sebagai bagian yang belum ditinjau dan tidak pernah digabung otomatis.",
+      "project": "Proyek",
+      "projectHelp": "Jalur proyek yang memiliki tag. Contoh: alice/notes",
+      "projectEmpty": "Masukkan jalur proyek.",
+      "projectInvalid": "Masukkan jalur proyek dalam bentuk grup/proyek.",
+      "name": "Nama bagian",
+      "nameHelp": "Nama tag dan folder. Contoh: notes (terbit sebagai @anda/notes)",
+      "nameEmpty": "Masukkan nama bagian.",
+      "nameInvalid": "Nama bagian berupa huruf kecil, angka, dan tanda hubung, maksimal 64 karakter (diawali dan diakhiri huruf atau angka).",
+      "target": "Bagian yang diterbitkan: {{slug}} · tag: {{tag}}",
+      "after": "Versi yang terbit dapat dicabut, tetapi versi yang sama tidak dapat dibuat lagi.",
+      "done": "{{slug}} {{version}} terbit sebagai bagian komunitas (belum ditinjau).",
+      "view": "Buka halaman bagian",
+      "badge": "Komunitas",
+      "unreviewed": "Ini bagian komunitas: pembuatnya menerbitkannya sendiri dan belum ada yang meninjaunya. Periksa isinya sebelum digunakan.",
+      "noNamespace": "Nama pengguna {{user}} mengandung \".\" atau \"_\", sehingga tidak dapat menerbitkan bagian komunitas. Hubungi administrator."
     }
   },
   "agentBuilder": {
