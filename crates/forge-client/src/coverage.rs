@@ -97,6 +97,17 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "/api/v1/community-parts/{user}/{name}/versions/{version}/revoke",
         Coverage::BrowserOnly("sessions only: the owner or an administrator revokes in the browser (FG-AUTH-0002 session_required)"),
     ),
+    // Plan 16 §11.2 P1: browser part authoring.
+    (
+        "POST",
+        "/api/v1/community-parts/drafts/check",
+        Coverage::NotForCli("the authoring screen's live check; gstn part check runs the same publish checks on a part directory locally"),
+    ),
+    (
+        "POST",
+        "/api/v1/community-parts/{user}/{name}/author",
+        Coverage::BrowserOnly("sessions only: the namespace's owner writes and publishes a part in the browser (FG-AUTH-0002 session_required)"),
+    ),
     ("GET", "/api/v1/agent-keys", Coverage::Command("agent keys")),
     // Plan 16 A7 (ADR-0032 Amendment A7): the agent builder.
     (
@@ -129,6 +140,62 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "POST",
         "/api/v1/projects/{id}/agent-builder/update",
         Coverage::Command("agent update"),
+    ),
+    // Plan 16 §11.3 P2: the builder without a project and a person's models.
+    (
+        "POST",
+        "/api/v1/agent-builder/preview",
+        Coverage::NotForCli("the builder screen's Dry-Run (plan 16 §11.4 P3); gstn agent export builds and verifies the same source"),
+    ),
+    (
+        "POST",
+        "/api/v1/agent-builder/export.zip",
+        Coverage::Command("agent export"),
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models",
+        Coverage::NotForCli("the models screen lists them (plan 16 §11.4 P3); gstn names one model by its id"),
+    ),
+    (
+        "POST",
+        "/api/v1/user/agent-models",
+        Coverage::BrowserOnly("sessions only: a person saves a model in the builder (FG-AUTH-0002 session_required)"),
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models/{id}",
+        Coverage::Command("agent install"),
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models/{id}/versions",
+        Coverage::NotForCli("the models screen's version list (plan 16 §11.4 P3); gstn names a version as ID@VERSION"),
+    ),
+    (
+        "POST",
+        "/api/v1/user/agent-models/{id}/versions",
+        Coverage::BrowserOnly("sessions only: a person saves the next version in the builder (FG-AUTH-0002 session_required)"),
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models/{id}/versions/{version}",
+        Coverage::NotForCli("the builder screen reopens a saved version (plan 16 §11.4 P3); gstn agent export downloads it"),
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models/{id}/versions/{version}/export.zip",
+        Coverage::Command("agent install"),
+    ),
+    (
+        "POST",
+        "/api/v1/user/agent-models/{id}/archive",
+        Coverage::BrowserOnly("sessions only: a person archives a model in the browser (FG-AUTH-0002 session_required)"),
+    ),
+    (
+        "POST",
+        "/api/v1/user/agent-models/{id}/versions/{version}/apply",
+        Coverage::NotForCli("the models screen applies a saved version as the builder's merge request (plan 16 §11.4 P3); gstn agent apply builds an exact selection"),
     ),
     ("GET", "/api/v1/user", Coverage::Command("auth status")),
     // The gstn distribution: the browser download and the desktop setup

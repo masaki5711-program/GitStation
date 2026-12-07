@@ -999,6 +999,8 @@ fn help_json_lists_every_command_with_args_examples_and_scopes() {
             "agent preview",
             "agent apply",
             "agent update",
+            "agent export",
+            "agent install",
             "part list",
             "part view",
             "part publish",

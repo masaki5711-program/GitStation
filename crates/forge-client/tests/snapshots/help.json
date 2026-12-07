@@ -8005,6 +8005,127 @@
     {
       "args": [
         {
+          "description": "One of your agent models, ID or ID@VERSION.",
+          "kind": "option",
+          "name": "--model",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "A published base, slug@version.",
+          "kind": "option",
+          "name": "--base",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "A slot choice of the base, NAME=SLUG[@RANGE] (NAME= leaves an optional slot empty).",
+          "kind": "option",
+          "name": "--slot",
+          "repeatable": true,
+          "required": false
+        },
+        {
+          "description": "A part added beyond the base, SLUG[@RANGE].",
+          "kind": "option",
+          "name": "--add",
+          "repeatable": true,
+          "required": false
+        },
+        {
+          "description": "A part version, slug@version (exactly one adapter).",
+          "kind": "option",
+          "name": "--select",
+          "repeatable": true,
+          "required": false
+        },
+        {
+          "description": "The ZIP file to create (never overwritten).",
+          "kind": "option",
+          "name": "--output",
+          "repeatable": false,
+          "required": true
+        }
+      ],
+      "examples": [
+        "gstn agent export --model 12 --output agent-config.zip",
+        "gstn agent export --base claude-code-v2-standard@1.0.0 --slot reviewer=go-reviewer@^1 --output agent-config.zip"
+      ],
+      "name": "agent export",
+      "output": {
+        "required": [
+          "output",
+          "bytes",
+          "files",
+          "parts"
+        ],
+        "type": "object"
+      },
+      "routes": [
+        "POST /api/v1/agent-builder/export.zip",
+        "GET /api/v1/user/agent-models/{id}",
+        "GET /api/v1/user/agent-models/{id}/versions/{version}/export.zip"
+      ],
+      "scopes": [
+        "read_api"
+      ],
+      "summary": "Save an agent configuration as a ZIP file: a saved version of one of your agent models (--model ID[@VERSION], default its newest), a published base with slot choices (--base, --slot, --add) or exact versions (--select). Every part is verified by the server; the same versions give the same bytes. An existing file is never overwritten."
+    },
+    {
+      "args": [
+        {
+          "description": "One of your agent models, ID or ID@VERSION (default its newest).",
+          "kind": "option",
+          "name": "--model",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "A ZIP file from gstn agent export or the builder's download.",
+          "kind": "option",
+          "name": "--zip",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The working tree (default: the repository found upward).",
+          "kind": "option",
+          "name": "--dir",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The public key list (default: agent-keys.json in the gstn configuration directory).",
+          "kind": "option",
+          "name": "--keys",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "examples": [
+        "gstn agent install --model 12",
+        "gstn agent install --zip agent-config.zip --json"
+      ],
+      "name": "agent install",
+      "output": {
+        "required": [
+          "installed",
+          "problems"
+        ],
+        "type": "object"
+      },
+      "routes": [
+        "GET /api/v1/user/agent-models/{id}",
+        "GET /api/v1/user/agent-models/{id}/versions/{version}/export.zip"
+      ],
+      "scopes": [
+        "read_api"
+      ],
+      "summary": "Install an agent configuration into a working tree: every part's digest and signature is checked with the local public keys before anything is written. A file the local agent.lock.json does not manage, or one edited since it was installed, is never overwritten: FG-AGENT-0022 and nothing is written at all. The lock is written last."
+    },
+    {
+      "args": [
+        {
           "description": "skill, agent, rule, hook, command, mcp or adapter.",
           "kind": "option",
           "name": "--kind",

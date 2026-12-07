@@ -1101,6 +1101,14 @@ gstn = "agent apply"
 reason = "The builder's merge request is a person's (AgentBuilderCompile, people only): an agent never rewrites its own guard rails (plan 16 §4)."
 
 [[excluded]]
+gstn = "agent install"
+reason = "Writes .claude/, CLAUDE.md and the lock into the working tree: a person installs a configuration, an agent never rewrites its own guard rails (plan 16 §4, §11.3 P2)."
+
+[[deferred]]
+gstn = "agent export"
+reason = "The builder's MCP tools come with the builder screen (plan 16 §11.4 P3); gstn exports meanwhile."
+
+[[excluded]]
 gstn = "agent update"
 reason = "The update merge request is a person's (AgentBuilderCompile, people only; its --dry-run reads GET …/agent-builder/updates): an agent never rewrites its own guard rails (plan 16 §4, A9)."
 

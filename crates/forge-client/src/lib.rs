@@ -30,6 +30,8 @@ pub mod activity;
 pub mod admin;
 // Plan 16 A1 (ADR-0032): `gstn agent verify`, local only.
 pub mod agent;
+// Plan 16 §11.3 P2: `gstn agent export|install`.
+pub mod agent_install;
 // Plan 16 A5: `gstn part`, `gstn agent keys`.
 pub mod ai_asset;
 pub mod app;

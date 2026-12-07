@@ -5,7 +5,7 @@
 //! binary in a git working tree, no host and no token; the part, the lock
 //! and the keys are synthetic (a fixed test seed).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use forge_agent::{parse_part, public_key_from_seed, sha256, sign_digest, TreeEntry, MANIFEST};
@@ -297,4 +297,189 @@ fn finding3_a_claude_path_that_is_not_a_directory_fails() {
     assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
     assert!(out.stdout.contains("not_a_regular_file"), "{}", out.stdout);
     assert!(out.stderr.contains("FG-AGENT-0007"), "{}", out.stderr);
+}
+
+// ---- Plan 16 §11.3 P2: `gstn agent install --zip` ----
+
+/// A signed part of `files` (key `k1`, the test seed).
+fn source_part(slug: &str, kind: &str, files: &[(&str, &str)]) -> forge_agent::SourcePart {
+    let paths: Vec<String> = files.iter().map(|(p, _)| format!("\"{p}\"")).collect();
+    let toml = format!(
+        "slug = \"{slug}\"\nkind = \"{kind}\"\nversion = \"1.0.0\"\nfiles = [{}]\n",
+        paths.join(", ")
+    );
+    let mut entries = vec![TreeEntry::file(MANIFEST, toml)];
+    for (p, c) in files {
+        entries.push(TreeEntry::file(p, *c));
+    }
+    let part = parse_part(&entries).unwrap();
+    forge_agent::SourcePart {
+        slug: slug.to_owned(),
+        kind: kind.to_owned(),
+        version: "1.0.0".to_owned(),
+        requires: Vec::new(),
+        capabilities: Vec::new(),
+        digest: part.digest.to_string(),
+        key_id: "k1".to_owned(),
+        signature: sign_digest(&SEED, &part.digest).unwrap(),
+        files: files
+            .iter()
+            .map(|(p, c)| ((*p).to_owned(), c.as_bytes().to_vec()))
+            .collect(),
+        selected_by: "user".to_owned(),
+        reason: None,
+        tier: forge_agent::Tier::Official,
+    }
+}
+
+fn keys_json() -> String {
+    format!(
+        r#"{{"keys":[{{"kid":"k1","public_key":"{}"}}]}}"#,
+        public_key_from_seed(&SEED).unwrap()
+    )
+}
+
+/// The ZIP of a build of an adapter and the hook (no project).
+fn export_zip() -> Vec<u8> {
+    let parts = [
+        source_part(
+            "claude-code-v2",
+            "adapter",
+            &[("CLAUDE.md", "# Synthetic\n")],
+        ),
+        source_part("format-on-save", "hook", &[(".claude/hooks/fmt.js", HOOK)]),
+    ];
+    let ring = forge_agent::KeyRing::parse(keys_json().as_bytes()).unwrap();
+    let compiled = forge_agent::compile(&forge_agent::CompileInput {
+        project_id: forge_agent::NO_PROJECT,
+        parts: &parts,
+        custom: &[],
+        keys: &ring,
+    })
+    .unwrap();
+    forge_agent::export_zip(&compiled).unwrap()
+}
+
+/// A git working tree, a configuration directory with the public key and
+/// the ZIP on disk.
+fn install_world() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status()
+        .expect("git init");
+    assert!(st.success());
+    let config = tempfile::tempdir().unwrap();
+    std::fs::write(config.path().join("agent-keys.json"), keys_json()).unwrap();
+    let zip = config.path().join("agent-config.zip");
+    std::fs::write(&zip, export_zip()).unwrap();
+    (dir, config, zip)
+}
+
+fn files_under(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(
+                    p.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn install_conflict_writes_nothing() {
+    let (dir, config, zip) = install_world();
+    let hand = dir.path().join(".claude/hooks/fmt.js");
+    std::fs::create_dir_all(hand.parent().unwrap()).unwrap();
+    std::fs::write(&hand, "// my own hook\n").unwrap();
+    let before = files_under(dir.path());
+    let zip_arg = zip.to_string_lossy().into_owned();
+    let out = gstn(
+        dir.path(),
+        config.path(),
+        &["agent", "install", "--zip", &zip_arg, "--json"],
+    );
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    let v = out.json();
+    assert_eq!(v["installed"], false);
+    assert_eq!(v["problems"][0]["error_code"], "FG-AGENT-0022", "{v}");
+    assert_eq!(v["problems"][0]["reason"], "unmanaged_target");
+    assert_eq!(v["problems"][0]["subject"], ".claude/hooks/fmt.js");
+    assert!(out.stderr.contains("FG-AGENT-0022"), "{}", out.stderr);
+    // Nothing at all was written: not CLAUDE.md, not the lock, and the
+    // person's own hook is as it was.
+    assert_eq!(files_under(dir.path()), before);
+    assert_eq!(std::fs::read_to_string(&hand).unwrap(), "// my own hook\n");
+}
+
+#[test]
+fn install_writes_a_verified_configuration_and_is_idempotent() {
+    let (dir, config, zip) = install_world();
+    let zip_arg = zip.to_string_lossy().into_owned();
+    let out = gstn(
+        dir.path(),
+        config.path(),
+        &["agent", "install", "--zip", &zip_arg, "--json"],
+    );
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    assert_eq!(out.json()["installed"], true);
+    assert_eq!(
+        files_under(dir.path()),
+        [
+            ".claude/hooks/fmt.js",
+            ".gitstation/agent.lock.json",
+            "CLAUDE.md"
+        ]
+    );
+    let verified = gstn(dir.path(), config.path(), &["agent", "verify", "--json"]);
+    assert_eq!(verified.code, 0, "{}", verified.stdout);
+    // Again: everything is already there.
+    let again = gstn(
+        dir.path(),
+        config.path(),
+        &["agent", "install", "--zip", &zip_arg, "--json"],
+    );
+    assert_eq!(again.code, 0, "{}", again.stdout);
+    assert_eq!(again.json()["unchanged"], 3);
+    // An edited managed file is never overwritten.
+    std::fs::write(dir.path().join("CLAUDE.md"), "# edited\n").unwrap();
+    let edited = gstn(
+        dir.path(),
+        config.path(),
+        &["agent", "install", "--zip", &zip_arg, "--json"],
+    );
+    assert_ne!(edited.code, 0);
+    assert_eq!(edited.json()["problems"][0]["reason"], "locally_modified");
+}
+
+#[test]
+fn install_without_keys_writes_nothing() {
+    let (dir, config, zip) = install_world();
+    std::fs::remove_file(config.path().join("agent-keys.json")).unwrap();
+    let zip_arg = zip.to_string_lossy().into_owned();
+    let out = gstn(
+        dir.path(),
+        config.path(),
+        &["agent", "install", "--zip", &zip_arg, "--json"],
+    );
+    assert_ne!(out.code, 0);
+    assert_eq!(out.json()["problems"][0]["error_code"], "FG-AGENT-0003");
+    assert!(files_under(dir.path()).is_empty());
 }

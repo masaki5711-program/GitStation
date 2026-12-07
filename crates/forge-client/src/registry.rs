@@ -1506,6 +1506,50 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         output: r#"{"type":"object","required":["parts"]}"#,
     },
+    // Plan 16 §11.3 P2 (ADR-0032 Amendment 2026-12-07 P2): the ZIP and its install.
+    CommandSpec {
+        name: "agent export",
+        summary: "Save an agent configuration as a ZIP file: a saved version of one of your agent models (--model ID[@VERSION], default its newest), a published base with slot choices (--base, --slot, --add) or exact versions (--select). Every part is verified by the server; the same versions give the same bytes. An existing file is never overwritten.",
+        args: &[
+            arg("--model", "option", false, "One of your agent models, ID or ID@VERSION."),
+            arg("--base", "option", false, "A published base, slug@version."),
+            ArgSpec { name: "--slot", kind: "option", required: false, repeatable: true, description: "A slot choice of the base, NAME=SLUG[@RANGE] (NAME= leaves an optional slot empty)." },
+            ArgSpec { name: "--add", kind: "option", required: false, repeatable: true, description: "A part added beyond the base, SLUG[@RANGE]." },
+            ArgSpec { name: "--select", kind: "option", required: false, repeatable: true, description: "A part version, slug@version (exactly one adapter)." },
+            arg("--output", "option", true, "The ZIP file to create (never overwritten)."),
+        ],
+        examples: &[
+            "gstn agent export --model 12 --output agent-config.zip",
+            "gstn agent export --base claude-code-v2-standard@1.0.0 --slot reviewer=go-reviewer@^1 --output agent-config.zip",
+        ],
+        scopes: &["read_api"],
+        routes: &[
+            "POST /api/v1/agent-builder/export.zip",
+            "GET /api/v1/user/agent-models/{id}",
+            "GET /api/v1/user/agent-models/{id}/versions/{version}/export.zip",
+        ],
+        output: r#"{"type":"object","required":["output","bytes","files","parts"]}"#,
+    },
+    CommandSpec {
+        name: "agent install",
+        summary: "Install an agent configuration into a working tree: every part's digest and signature is checked with the local public keys before anything is written. A file the local agent.lock.json does not manage, or one edited since it was installed, is never overwritten: FG-AGENT-0022 and nothing is written at all. The lock is written last.",
+        args: &[
+            arg("--model", "option", false, "One of your agent models, ID or ID@VERSION (default its newest)."),
+            arg("--zip", "option", false, "A ZIP file from gstn agent export or the builder's download."),
+            arg("--dir", "option", false, "The working tree (default: the repository found upward)."),
+            arg("--keys", "option", false, "The public key list (default: agent-keys.json in the gstn configuration directory)."),
+        ],
+        examples: &[
+            "gstn agent install --model 12",
+            "gstn agent install --zip agent-config.zip --json",
+        ],
+        scopes: &["read_api"],
+        routes: &[
+            "GET /api/v1/user/agent-models/{id}",
+            "GET /api/v1/user/agent-models/{id}/versions/{version}/export.zip",
+        ],
+        output: r#"{"type":"object","required":["installed","problems"]}"#,
+    },
     CommandSpec {
         name: "part list",
         summary: "The agent parts catalog (plan 16): each part with its newest version that is not revoked (slug, version, channel, state, digest, capabilities). Every signed-in account.",
