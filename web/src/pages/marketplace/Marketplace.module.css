@@ -251,3 +251,12 @@
   margin-bottom: var(--gs-space-1);
   font-weight: var(--gs-font-weight-semibold);
 }
+
+/* Plan 16 §10.1: a community (unreviewed) part's mark beside its channel. */
+.community {
+  padding: 0 var(--gs-space-2);
+  border: 1px solid var(--gs-color-warning-text);
+  border-radius: var(--gs-radius-sm);
+  color: var(--gs-color-warning-text);
+  font-size: var(--gs-font-size-sm);
+}

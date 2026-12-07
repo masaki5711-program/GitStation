@@ -22,7 +22,12 @@ use crate::http::Method;
 
 /// The marketplace page of a part (plan 16 §6, A8).
 fn page(slug: &str) -> String {
-    format!("/-/marketplace/{slug}")
+    format!("{}/{slug}", page_root())
+}
+
+/// The marketplace catalog page.
+fn page_root() -> &'static str {
+    "/-/marketplace"
 }
 
 fn version_line(v: &Value) -> String {
@@ -121,15 +126,22 @@ pub fn part(cli: &Cli, cmd: &PartCommand, env: EnvFn<'_>, io: &mut Io<'_>) -> Re
             emit(io, cli, out, &human)
         }
         PartCommand::View { slug, version } => {
-            let slug = path_word(slug)?;
+            // Plan 16 §10.1 B4: a community part `@<user>/<name>` has its own routes.
+            let base = match slug.strip_prefix('@').and_then(|r| r.split_once('/')) {
+                Some((user, name)) => format!(
+                    "/api/v1/community-parts/{}/{}",
+                    path_word(user)?,
+                    path_word(name)?
+                ),
+                None => format!("/api/v1/agent-parts/{}", path_word(slug)?),
+            };
             if let Some(v) = version {
                 path_word(v)?;
             }
             let c = client(cli, env, io)?;
             match version {
                 None => {
-                    let path = format!("/api/v1/agent-parts/{slug}");
-                    let out = call(&c, Method::Get, &path, &[], None)?;
+                    let out = call(&c, Method::Get, &base, &[], None)?;
                     let human = out
                         .get("versions")
                         .and_then(Value::as_array)
@@ -138,7 +150,7 @@ pub fn part(cli: &Cli, cmd: &PartCommand, env: EnvFn<'_>, io: &mut Io<'_>) -> Re
                     emit(io, cli, out, &human)
                 }
                 Some(v) => {
-                    let path = format!("/api/v1/agent-parts/{slug}/versions/{v}");
+                    let path = format!("{base}/versions/{v}");
                     let out = call(&c, Method::Get, &path, &[], None)?;
                     let mut human = out.get("version").map(version_line).unwrap_or_default();
                     let files = out.get("files").and_then(Value::as_array);
@@ -150,7 +162,26 @@ pub fn part(cli: &Cli, cmd: &PartCommand, env: EnvFn<'_>, io: &mut Io<'_>) -> Re
                 }
             }
         }
-        PartCommand::Publish { slug }
+        PartCommand::Publish {
+            slug,
+            community: true,
+        } => {
+            // Plan 16 §10.1 B4: the community publish form of the catalog;
+            // decided only in the owner's web session, like the official path.
+            let name = path_word(slug)?;
+            let path = format!("{}?publish=community&name={name}", page_root());
+            let human = format!(
+                "publish (community) is decided only in your own web session (a token is refused): open {path} on the server"
+            );
+            let out = json!({
+                "action": "publish",
+                "tier": "community",
+                "web_session_only": true,
+                "page": path,
+            });
+            emit(io, cli, out, &human)
+        }
+        PartCommand::Publish { slug, .. }
         | PartCommand::Promote { slug }
         | PartCommand::Revoke { slug } => {
             let what = match cmd {

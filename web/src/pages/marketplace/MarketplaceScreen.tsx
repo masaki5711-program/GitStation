@@ -3,7 +3,10 @@
 // (`?q=`), each part with its newest live version, its channel and its
 // capability marks in words. "Publish a part" is shown only to a Maintainer
 // of the publishing group or an administrator (decided from the group's
-// role the API exposes; the server decides again).
+// role the API exposes; the server decides again). "Publish my own part"
+// (the community tier, plan 16 §10.1 B4) is shown to every signed-in
+// person; `?publish=community&name=<name>` opens it (`gstn part publish
+// --community` prints that address).
 import { useState, type SyntheticEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router';
@@ -20,6 +23,7 @@ import { EmptyState } from '../../ui/EmptyState';
 import { PageHeader } from '../../ui/PageHeader';
 import tabStyles from '../settings/Settings.module.css';
 import styles from './Marketplace.module.css';
+import { CommunityPublishDialog } from './CommunityPublishDialog';
 import { PublishDialog } from './PublishDialog';
 
 export const MARKETPLACE_PATH = '/-/marketplace';
@@ -48,12 +52,24 @@ export function MarketplaceScreen() {
   const q = (params.get('q') ?? '').trim().slice(0, 64);
   const [draft, setDraft] = useState(q);
   const list = useParts(kind, channel, q);
-  // Every part comes from the one parts project: any part names it.
+  // Every official part comes from the one parts project: any names it.
   const all = useParts(null, null, '');
-  const source = all.data?.parts.find((p) => p.latest !== null)?.latest?.source_project_id ?? null;
+  const source =
+    all.data?.parts.find((p) => p.latest !== null && p.latest.tier === 'official')?.latest?.source_project_id ?? null;
   const { role } = usePublishingGroupRole(source);
   const canPublish = mayManageParts(role, session.user.is_admin);
   const [publishing, setPublishing] = useState(false);
+  const community = params.get('publish') === 'community';
+  const communityName = (params.get('name') ?? '').trim().slice(0, 64);
+  const setCommunity = (open: boolean) => {
+    const next = new URLSearchParams(params);
+    if (open) next.set('publish', 'community');
+    else {
+      next.delete('publish');
+      next.delete('name');
+    }
+    setParams(next);
+  };
   useDocumentTitle(t('market.title'));
 
   const tabs: { id: string; label: string; to: string; current: boolean }[] = [
@@ -75,17 +91,28 @@ export function MarketplaceScreen() {
         title={t('market.title')}
         subtitle={t('market.subtitle')}
         actions={
-          canPublish ? (
+          <>
             <button
               type="button"
-              className={controls.primary}
+              className={canPublish ? controls.button : controls.primary}
               onClick={() => {
-                setPublishing(true);
+                setCommunity(true);
               }}
             >
-              {t('market.publish.open')}
+              {t('market.community.open')}
             </button>
-          ) : undefined
+            {canPublish && (
+              <button
+                type="button"
+                className={controls.primary}
+                onClick={() => {
+                  setPublishing(true);
+                }}
+              >
+                {t('market.publish.open')}
+              </button>
+            )}
+          </>
         }
       />
       <nav aria-label={t('market.kinds')}>
@@ -173,6 +200,15 @@ export function MarketplaceScreen() {
             ))}
           </ul>
         ))}
+      <CommunityPublishDialog
+        key={community ? `open-${communityName}` : 'closed'}
+        open={community}
+        username={session.user.username}
+        initialName={communityName}
+        onClose={() => {
+          setCommunity(false);
+        }}
+      />
       <PublishDialog
         open={publishing}
         parts={all.data?.parts ?? []}
@@ -196,7 +232,11 @@ function PartCard({ part }: { part: PartSummary }) {
           </Link>
         </h2>
         {v !== null && <ChannelBadge channel={v.channel} />}
+        {v?.tier === 'community' && <span className={styles.community}>{t('market.community.badge')}</span>}
       </div>
+      {v?.tier === 'community' && v.owner_username !== null && (
+        <p className={styles.meta}>{t('market.community.owner', { user: v.owner_username })}</p>
+      )}
       <p className={styles.meta}>
         {v === null
           ? t('market.noLive', { kind: kindLabel(t, part.kind) })

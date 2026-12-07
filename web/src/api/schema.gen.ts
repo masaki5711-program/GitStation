@@ -1200,6 +1200,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/community-parts/{user}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One community agent part @<user>/<name>: every published version, newest first; 404 FG-REPO-0005 without the part (every signed-in account) */
+        get: operations["get_api_v1_community_parts_user_name"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/community-parts/{user}/{name}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish a community part @<user>/<name> alone ({"project", "tag"}): the tag <name>/v<version> of a project you maintain is read with git at the commit it names, must be Markdown only (422 FG-AGENT-0018: kinds skill, agent, command, rule, base; no capability, no scan finding, the strict front matter), is signed with the community tier and frozen as an unreviewed version (201); 409 FG-AGENT-0012 when the version exists. The namespace's owner in a web session only; another person's namespace 404 */
+        post: operations["post_api_v1_community_parts_user_name_versions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/community-parts/{user}/{name}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One published community agent part version with its files; 404 FG-REPO-0005 without it (every signed-in account) */
+        get: operations["get_api_v1_community_parts_user_name_versions_version"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/community-parts/{user}/{name}/versions/{version}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke a community version ({"reason"}, 1..=500 characters): final, 409 FG-AGENT-0006 when it was revoked already (its owner or an administrator, a person in a web session; anyone else 404) */
+        post: operations["post_api_v1_community_parts_user_name_versions_version_revoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/device-connections": {
         parameters: {
             query?: never;
@@ -4605,9 +4673,10 @@ export interface components {
             channel: string;
             /**
              * Format: int64
-             * @description The pipeline that succeeded on the commit.
+             * @description The pipeline that succeeded on the commit (official); `null` for a
+             *     community version.
              */
-            ci_pipeline_id: number;
+            ci_pipeline_id: number | null;
             /** @description UTC, RFC 3339. */
             created_at: string;
             /** @description `sha256:<hex>` (ADR-0032 §3). */
@@ -4621,6 +4690,16 @@ export interface components {
              *     capabilities, files).
              */
             manifest: Record<string, never>;
+            /**
+             * Format: int64
+             * @description The owner of a community part's namespace; `null` for official.
+             */
+            owner_user_id: number | null;
+            /**
+             * @description The owner's current username (a rename after publishing shows
+             *     here; the slug keeps the namespace it was published in).
+             */
+            owner_username: string | null;
             /** Format: int64 */
             published_by: number;
             /** @description UTC, RFC 3339. */
@@ -4639,6 +4718,11 @@ export interface components {
             state: string;
             /** @description The tag it was published from (`<slug>/v<version>`). */
             tag: string;
+            /**
+             * @description `official` (two-person reviewed) or `community` (published by its
+             *     owner alone, unreviewed); covered by the signature.
+             */
+            tier: string;
             version: string;
         };
         /** @description One version with its files. */
@@ -5920,6 +6004,16 @@ export interface components {
             next_cursor: string | null;
             path: string;
             ref: components["schemas"]["RevBody"];
+        };
+        /** @description `POST /api/v1/community-parts/{user}/{name}/versions`. */
+        CommunityPublishBody: {
+            /** @description The project the tag is in (`<group>/<project>`), one you maintain. */
+            project: string;
+            /**
+             * @description The tag to publish: `<name>/v<version>`; the part is `<name>/` of
+             *     the tagged tree.
+             */
+            tag: string;
         };
         /** @description Two revisions compared. */
         CompareBody: {
@@ -13344,7 +13438,7 @@ export interface operations {
     get_api_v1_agent_parts: {
         parameters: {
             query?: {
-                /** @description Only parts of this kind: skill, agent, rule, hook, command, mcp or adapter */
+                /** @description Only parts of this kind: skill, agent, rule, hook, command, mcp, adapter or base */
                 kind?: string;
                 /** @description Only parts whose newest live version is on this channel: beta or stable */
                 channel?: string;
@@ -13612,6 +13706,144 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_community_parts_user_name: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPartBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_community_parts_user_name_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommunityPublishBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPartVersionDetailBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_community_parts_user_name_versions_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                user: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPartVersionDetailBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_community_parts_user_name_versions_version_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                user: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevokeBody"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPartVersionDetailBody"];
+                };
+            };
             /** @description Error: registered code, localized message, request id */
             default: {
                 headers: {

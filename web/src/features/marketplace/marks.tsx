@@ -40,6 +40,8 @@ export function kindLabel(t: TFunction, kind: string): string {
       return t('market.kind.mcp');
     case 'adapter':
       return t('market.kind.adapter');
+    case 'base':
+      return t('market.kind.base');
     default:
       return kind;
   }

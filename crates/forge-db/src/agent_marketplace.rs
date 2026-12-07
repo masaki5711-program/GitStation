@@ -210,7 +210,10 @@ pub struct NewPartVersion {
     /// The tag's short name (`<slug>/v<version>`).
     pub tag: String,
     pub tag_object: String,
-    pub tag_pusher: UserId,
+    /// Who pushed the tag (the push audit). Always known for an official
+    /// version (the two-person rule fails closed without it); for a
+    /// community version only recorded (`None`: not known).
+    pub tag_pusher: Option<UserId>,
     pub tag_authors: Vec<UserId>,
     pub manifest: serde_json::Value,
     /// `sha256:<hex>`.
@@ -219,7 +222,13 @@ pub struct NewPartVersion {
     pub key_id: String,
     pub capabilities: Vec<String>,
     pub published_by: UserId,
-    pub ci_pipeline_id: i64,
+    /// The pipeline that succeeded on the commit (official); `None` for a
+    /// community version (plan 16 B2: no pipeline gates it).
+    pub ci_pipeline_id: Option<i64>,
+    /// `official` or `community` (plan 16 B2; covered by the signature).
+    pub tier: &'static str,
+    /// The namespace's owner of a community part (`None` for official).
+    pub owner: Option<UserId>,
     /// A5b: the passed hook test's pipeline (kept in the audit row's
     /// details; `None` only for rows written before A5b and test fixtures).
     pub hook_test_pipeline_id: Option<i64>,
@@ -243,7 +252,7 @@ fn unique_violation(e: &sqlx::Error) -> bool {
         .is_some_and(|c| c == "23505")
 }
 
-type PartRow = (i64, String, i64);
+type PartRow = (i64, String, i64, String, Option<i64>);
 
 async fn part_for_publish(
     conn: &mut PgConnection,
@@ -251,21 +260,24 @@ async fn part_for_publish(
 ) -> Result<i64, ForgeError> {
     const QUERY: &str = "agent_marketplace.part_for_publish";
     let found: Option<PartRow> = sqlx::query_as(
-        "SELECT id, kind, source_project_id FROM forge.agent_parts WHERE slug = $1 FOR SHARE",
+        "SELECT id, kind, source_project_id, tier, owner_user_id FROM forge.agent_parts \
+         WHERE slug = $1 FOR SHARE",
     )
     .bind(&new.slug)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|e| query_error(QUERY, e))?;
-    let Some((id, kind, source)) = found else {
+    let Some((id, kind, source, tier, owner)) = found else {
         let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
-            "INSERT INTO forge.agent_parts (slug, kind, source_project_id, created_by) \
-             VALUES ($1, $2, $3, $4) RETURNING id",
+            "INSERT INTO forge.agent_parts (slug, kind, source_project_id, created_by, tier, \
+             owner_user_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
         .bind(&new.slug)
         .bind(&new.kind)
         .bind(new.source_project.get())
         .bind(new.published_by.get())
+        .bind(new.tier)
+        .bind(new.owner.map(|u| u.get()))
         .fetch_one(&mut *conn)
         .await;
         return match inserted {
@@ -281,6 +293,10 @@ async fn part_for_publish(
     }
     if source != new.source_project.get() {
         return Err(exists("source_changed"));
+    }
+    // Plan 16 B2: a part keeps its tier and its owner.
+    if tier != new.tier || owner != new.owner.map(|u| u.get()) {
+        return Err(exists("tier_changed").with_context("published_tier", tier));
     }
     Ok(id)
 }
@@ -371,12 +387,14 @@ fn published_record(new: &NewPartVersion, at: Published) -> ChangeRecord {
             "source_sha": new.source_sha,
             "tag": new.tag,
             "tag_object": new.tag_object,
-            "tag_pusher": new.tag_pusher.get(),
+            "tag_pusher": new.tag_pusher.map(|u| u.get()),
             "tag_authors": user_ids(&new.tag_authors),
             "digest": new.digest,
             "key_id": new.key_id,
             "capabilities": new.capabilities,
             "ci_pipeline_id": new.ci_pipeline_id,
+            "tier": new.tier,
+            "owner_user_id": new.owner.map(|u| u.get()),
             "hook_test_pipeline_id": new.hook_test_pipeline_id,
             "files": new.files.len(),
         }),
@@ -431,7 +449,15 @@ pub struct StoredVersion {
     pub key_id: String,
     pub capabilities: Vec<String>,
     pub published_by: i64,
-    pub ci_pipeline_id: i64,
+    /// `None` for a community version (plan 16 B2).
+    pub ci_pipeline_id: Option<i64>,
+    /// `official` or `community` (plan 16 B2).
+    pub tier: String,
+    /// The namespace's owner of a community part.
+    pub owner_user_id: Option<i64>,
+    /// The owner's current username (after a rename it differs from the
+    /// slug's namespace, which never changes).
+    pub owner_username: Option<String>,
     pub revoked_reason: Option<String>,
     pub revoked_by: Option<i64>,
     /// UTC, RFC 3339.
@@ -446,10 +472,12 @@ pub(crate) fn version_sql(filter: &str) -> String {
     format!(
         "SELECT v.id, v.part_id, p.slug, p.kind, p.source_project_id, v.version, v.channel, \
          v.state, v.source_sha, v.tag, v.manifest, v.digest, v.signature, v.key_id, \
-         v.capabilities, v.published_by, v.ci_pipeline_id, v.revoked_reason, v.revoked_by, \
+         v.capabilities, v.published_by, v.ci_pipeline_id, p.tier, p.owner_user_id, \
+         o.username AS owner_username, v.revoked_reason, v.revoked_by, \
          to_char(v.revoked_at AT TIME ZONE 'UTC', {TS}) AS revoked_at, \
          to_char(v.created_at AT TIME ZONE 'UTC', {TS}) AS created_at \
          FROM forge.agent_part_versions AS v JOIN forge.agent_parts AS p ON p.id = v.part_id \
+         LEFT JOIN forge.users AS o ON o.id = p.owner_user_id \
          WHERE {filter}"
     )
 }
@@ -704,6 +732,41 @@ pub async fn users_by_email(db: &Db, emails: &[String]) -> Result<Vec<UserId>, F
         })
         .await?;
     Ok(ids.into_iter().map(UserId::new).collect())
+}
+
+/// The project at `path` (`group/…/project` or `user/project`; `None`:
+/// no project there). Plan 16 B4: a community part's source project.
+pub async fn project_at(db: &Db, path: &str) -> Result<Option<ProjectId>, ForgeError> {
+    const QUERY: &str = "agent_marketplace.project_at";
+    let id: Option<i64> = db
+        .within(QUERY, async {
+            sqlx::query_scalar(
+                "SELECT owner_id FROM forge.namespaces WHERE kind = 'project' AND full_path = $1",
+            )
+            .bind(path)
+            .fetch_optional(db.pool().executor())
+            .await
+            .map_err(|e| read_query_error(QUERY, e))
+        })
+        .await?;
+    Ok(id.map(ProjectId::new))
+}
+
+/// The person whose username is `name` (`None`: no such person; a bot or
+/// a service account has no community namespace). Plan 16 B4: the owner of
+/// the namespace `@<name>/…`.
+pub async fn person_named(db: &Db, name: &str) -> Result<Option<UserId>, ForgeError> {
+    const QUERY: &str = "agent_marketplace.person_named";
+    let id: Option<i64> = db
+        .within(QUERY, async {
+            sqlx::query_scalar("SELECT id FROM forge.users WHERE kind = 'human' AND username = $1")
+                .bind(name)
+                .fetch_optional(db.pool().executor())
+                .await
+                .map_err(|e| read_query_error(QUERY, e))
+        })
+        .await?;
+    Ok(id.map(UserId::new))
 }
 
 /// The parts project at `path` (`group/…/project`) and the group it is in

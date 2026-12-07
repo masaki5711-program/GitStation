@@ -864,6 +864,42 @@
     "word": "fixed"
   },
   {
+    "action": "AgentPartRead",
+    "method": "GET",
+    "path": "/api/v1/community-parts/{user}/{name}",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentPartPublishCommunity",
+    "method": "POST",
+    "path": "/api/v1/community-parts/{user}/{name}/versions",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentPartRead",
+    "method": "GET",
+    "path": "/api/v1/community-parts/{user}/{name}/versions/{version}",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentPartRevokeCommunity",
+    "method": "POST",
+    "path": "/api/v1/community-parts/{user}/{name}/versions/{version}/revoke",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "DeviceConnectStart",
     "method": "POST",
     "path": "/api/v1/device-connections",

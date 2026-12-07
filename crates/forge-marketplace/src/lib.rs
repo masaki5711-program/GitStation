@@ -53,8 +53,8 @@ use std::time::Duration;
 
 use forge_agent::hook_test;
 use forge_agent::{
-    parse_part, scan, worst, Capability, EntryKind, KeyRing, Part, Problem, ScanPolicy, TreeEntry,
-    MAX_PART_BYTES, MAX_PART_FILES,
+    parse_part, scan, worst, Capability, EntryKind, KeyRing, Part, Problem, ScanPolicy, Tier,
+    TreeEntry, MAX_PART_BYTES, MAX_PART_FILES,
 };
 use forge_auth::{
     AccountKind, Action, AgentPartCtx, AgentPartTarget, AgentPartView, AgentResource, Authorized,
@@ -80,6 +80,8 @@ pub use builder::{
 };
 // Plan 16 A9: update merge requests (asked, and after a revocation).
 pub mod updates;
+// Plan 16 §10.1 B4: community parts (the owner publishes alone).
+mod community;
 // Plan 16 A11: the LLM's reasons for the recommendation.
 pub mod reasons;
 pub use forge_agent::{Recommendation, Recommended};
@@ -453,6 +455,10 @@ impl Marketplace {
         let Some(stored) = db::version(&self.db, slug, version).await? else {
             return Ok(None);
         };
+        // Plan 16 B4: a community version has its own routes.
+        if stored.tier != Tier::Official.as_str() {
+            return Ok(None);
+        }
         let Some(source) = self.source().await? else {
             return Ok(None);
         };
@@ -563,7 +569,7 @@ impl Marketplace {
         let hook_test = self
             .hook_test_passed(request, proof, user, source.project, branch)
             .await?;
-        let (kid, signature) = self.sign(&part).await?;
+        let (kid, signature) = self.sign(&part, Tier::Official).await?;
         let new = NewPartVersion {
             slug: m.slug.clone(), // clone: the row owns it
             kind: m.kind.as_str().to_owned(),
@@ -572,7 +578,7 @@ impl Marketplace {
             source_sha: target.source_sha.clone(), // clone: as slug
             tag: format!("{}/v{}", m.slug, m.version),
             tag_object: target.tag_object.clone(), // clone: as slug
-            tag_pusher: pusher,
+            tag_pusher: Some(pusher),
             tag_authors: view.tag_authors.clone(), // clone: as slug
             manifest: manifest_json(&part),
             digest: part.digest.to_string(),
@@ -584,7 +590,9 @@ impl Marketplace {
                 .map(|c| c.as_str().to_owned())
                 .collect(),
             published_by: user,
-            ci_pipeline_id: pipeline,
+            ci_pipeline_id: Some(pipeline),
+            tier: Tier::Official.as_str(),
+            owner: None,
             hook_test_pipeline_id: Some(hook_test),
             files: part
                 .files
@@ -612,7 +620,7 @@ impl Marketplace {
             source_sha = %new.source_sha,
             digest = %new.digest,
             key_id = %new.key_id,
-            ci_pipeline_id = new.ci_pipeline_id,
+            ci_pipeline_id = pipeline,
             hook_test_pipeline_id = hook_test,
             files = new.files.len(),
             published_by = user.get(),
@@ -734,10 +742,12 @@ impl Marketplace {
         }
     }
 
-    /// Sign the part's digest with the file's highest kid (registered,
+    /// Sign the part's digest and `tier` (the v2 statement, ADR-0032
+    /// Amendment 2026-12-04: plan 16 B4 switched every publish to it before
+    /// the first community row) with the file's highest kid (registered,
     /// neither retired nor revoked, the same public key), then verify the
-    /// signature with the registered key: `(kid, signature)`.
-    async fn sign(&self, part: &Part) -> Result<(String, String), ForgeError> {
+    /// signature with the registered key for that tier: `(kid, signature)`.
+    async fn sign(&self, part: &Part, tier: Tier) -> Result<(String, String), ForgeError> {
         let Some(path) = self.config.signing_keys_file.as_deref() else {
             return Err(key_file("not_configured"));
         };
@@ -752,10 +762,10 @@ impl Marketplace {
         let ring = current_key(&keys, &kid, &public_key)?;
         // The one signing step of agent parts (clippy.toml).
         #[allow(clippy::disallowed_methods)]
-        let signature = forge_agent::sign_digest(signer.seed(), &part.digest)
+        let signature = forge_agent::sign_part(signer.seed(), &part.digest, tier)
             .map_err(|p| problems_error(&[p]))?;
         drop(signer);
-        forge_agent::verify_signature(&ring, &kid, &part.digest, &signature)
+        forge_agent::verify_part_signature(&ring, &kid, &part.digest, tier, &signature)
             .map_err(|p| problems_error(&[p]))?;
         Ok((kid, signature))
     }
@@ -799,6 +809,21 @@ impl Marketplace {
     ) -> Result<VersionDetail, ForgeError> {
         require(proof.action(), Action::AgentPartRevoke)?;
         let user = caller(proof.principal(), Action::AgentPartRevoke)?;
+        let target = proof.ctx().target();
+        let ctx = change_context(request, proof.principal(), user);
+        self.revoke_target(request, &ctx, target, user, reason)
+            .await
+    }
+
+    /// Revoke `target` for `reason` (the authorized revocation's body).
+    async fn revoke_target(
+        &self,
+        request: &MarketplaceRequest,
+        ctx: &ChangeContext,
+        target: &AgentPartTarget,
+        user: UserId,
+        reason: &str,
+    ) -> Result<VersionDetail, ForgeError> {
         let reason = reason.trim();
         let length = reason.chars().count();
         if !(1..=500).contains(&length) || reason.chars().any(char::is_control) {
@@ -806,10 +831,8 @@ impl Marketplace {
                 .with_context("param", "reason")
                 .with_context("reason", "length_or_characters"));
         }
-        let target = proof.ctx().target();
-        let ctx = change_context(request, proof.principal(), user);
         let update_jobs =
-            db::revoke_version(&self.db, &ctx, &target.slug, &target.version, user, reason).await?;
+            db::revoke_version(&self.db, ctx, &target.slug, &target.version, user, reason).await?;
         tracing::warn!(
             target: "forge_marketplace",
             event = "forge.agent.part_revoked",

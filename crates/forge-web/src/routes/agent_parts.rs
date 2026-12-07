@@ -18,13 +18,25 @@
 //! - `GET /api/v1/agent-keys` (`AgentKeyRead`): the registered public keys
 //!   in the shape gstn keeps (`agent-keys.json`).
 //!
+//! Community parts (plan 16 §10.1 B4, slug `@<user>/<name>`):
+//!
+//! - `GET /api/v1/community-parts/{user}/{name}` and
+//!   `…/versions/{version}` (`AgentPartRead`): as the official reads.
+//! - `POST /api/v1/community-parts/{user}/{name}/versions`
+//!   `{"project": "<group>/<project>", "tag": "<name>/v<x.y.z>"}`
+//!   (`AgentPartPublishCommunity`: the namespace's owner alone, a person in
+//!   a web session, a Maintainer of the project): `201` the version. Markdown
+//!   only (`FG-AGENT-0018`); no pipeline, no hook test.
+//! - `POST …/versions/{version}/revoke` `{"reason"}`
+//!   (`AgentPartRevokeCommunity`: the owner or an administrator).
+//!
 //! A part, version, tag or parts project that is not there is the same
 //! `FG-REPO-0005` as everywhere else.
 
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use forge_auth::{AgentPartCtx, InstanceCtx};
+use forge_auth::{AgentPartCtx, CommunityPartCtx, InstanceCtx};
 use forge_core::UserId;
 use forge_errors::{ErrorCode, ForgeError};
 use forge_marketplace::{
@@ -53,8 +65,18 @@ pub const PROMOTE: &str = "/api/v1/agent-parts/{slug}/versions/{version}/promote
 pub const REVOKE: &str = "/api/v1/agent-parts/{slug}/versions/{version}/revoke";
 /// `GET` the public keys.
 pub const KEYS: &str = "/api/v1/agent-keys";
+/// `GET` one community part.
+pub const COMMUNITY_ONE: &str = "/api/v1/community-parts/{user}/{name}";
+/// `POST` (publish) a community version.
+pub const COMMUNITY_VERSIONS: &str = "/api/v1/community-parts/{user}/{name}/versions";
+/// `GET` one community version.
+pub const COMMUNITY_VERSION: &str = "/api/v1/community-parts/{user}/{name}/versions/{version}";
+/// `POST` revoke a community version.
+pub const COMMUNITY_REVOKE: &str =
+    "/api/v1/community-parts/{user}/{name}/versions/{version}/revoke";
 
 const PREFIX: &str = "/api/v1/agent-parts/";
+const COMMUNITY_PREFIX: &str = "/api/v1/community-parts/";
 
 /// The body cap (a tag or a reason).
 pub const MAX_BODY: usize = 4096;
@@ -63,7 +85,8 @@ pub const MAX_BODY: usize = 4096;
 pub const LIST_QUERY: &[QueryParam] = &[
     QueryParam {
         name: "kind",
-        description: "Only parts of this kind: skill, agent, rule, hook, command, mcp or adapter",
+        description:
+            "Only parts of this kind: skill, agent, rule, hook, command, mcp, adapter or base",
         integer_range: None,
     },
     QueryParam {
@@ -83,6 +106,17 @@ pub const LIST_QUERY: &[QueryParam] = &[
 #[serde(deny_unknown_fields)]
 pub struct PublishBody {
     /// The tag to publish: `<slug>/v<version>` in the parts repository.
+    pub tag: String,
+}
+
+/// `POST /api/v1/community-parts/{user}/{name}/versions`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommunityPublishBody {
+    /// The project the tag is in (`<group>/<project>`), one you maintain.
+    pub project: String,
+    /// The tag to publish: `<name>/v<version>`; the part is `<name>/` of
+    /// the tagged tree.
     pub tag: String,
 }
 
@@ -126,9 +160,20 @@ pub struct AgentPartVersionBody {
     pub manifest: Value,
     #[schema(minimum = 1)]
     pub published_by: i64,
-    /// The pipeline that succeeded on the commit.
-    #[schema(minimum = 1)]
-    pub ci_pipeline_id: i64,
+    /// The pipeline that succeeded on the commit (official); `null` for a
+    /// community version.
+    #[schema(required = true, minimum = 1)]
+    pub ci_pipeline_id: Option<i64>,
+    /// `official` (two-person reviewed) or `community` (published by its
+    /// owner alone, unreviewed); covered by the signature.
+    pub tier: String,
+    /// The owner of a community part's namespace; `null` for official.
+    #[schema(required = true, minimum = 1)]
+    pub owner_user_id: Option<i64>,
+    /// The owner's current username (a rename after publishing shows
+    /// here; the slug keeps the namespace it was published in).
+    #[schema(required = true)]
+    pub owner_username: Option<String>,
     #[schema(required = true)]
     pub revoked_reason: Option<String>,
     #[schema(required = true, minimum = 1)]
@@ -389,6 +434,116 @@ impl BodyLoader<AppState, RevokeBody> for PublishedVersion {
     }
 }
 
+/// `@{user}/{name}` of a community path with `tail` after it, and the
+/// `{version}` when `tail` starts with `versions/{version}`.
+fn community_of<'p>(
+    raw_path: &'p str,
+    tail: &[&str],
+    with_version: bool,
+) -> Result<(String, Option<&'p str>), ForgeError> {
+    let segments: Vec<&str> = raw_path
+        .strip_prefix(COMMUNITY_PREFIX)
+        .map(|rest| rest.split('/').collect())
+        .unwrap_or_default();
+    let (user, name, rest) = match segments.as_slice() {
+        [user, name, rest @ ..] => (*user, *name, rest),
+        _ => return Err(param_invalid("slug", "invalid")),
+    };
+    if !valid_slug(user) || !valid_slug(name) {
+        return Err(param_invalid("slug", "invalid"));
+    }
+    let slug = format!("@{user}/{name}");
+    if !with_version {
+        return if rest == tail {
+            Ok((slug, None))
+        } else {
+            Err(param_invalid("slug", "invalid"))
+        };
+    }
+    match rest {
+        ["versions", version, after @ ..] if after == tail => {
+            if !valid_version(version) {
+                return Err(param_invalid("version", "invalid"));
+            }
+            Ok((slug, Some(version)))
+        }
+        _ => Err(param_invalid("version", "invalid")),
+    }
+}
+
+fn community_lookup(ctx: Option<CommunityPartCtx>) -> Lookup<CommunityPartCtx> {
+    match ctx {
+        Some(ctx) => found(ctx),
+        None => absent(),
+    }
+}
+
+/// `POST /api/v1/community-parts/{user}/{name}/versions`: the project's
+/// facts and the tag's commit pinned (for the owner only).
+pub struct ToPublishCommunity;
+
+impl BodyLoader<AppState, CommunityPublishBody> for ToPublishCommunity {
+    type Ctx = CommunityPartCtx;
+    fn load<'a>(
+        &'a self,
+        state: &'a AppState,
+        parts: &'a Parts,
+        body: &'a CommunityPublishBody,
+        viewer: Option<UserId>,
+    ) -> LoadFuture<'a, CommunityPartCtx> {
+        Box::pin(async move {
+            let (slug, _) = community_of(parts.uri.path(), &["versions"], false)?;
+            if body.tag.len() > 255 || body.tag.chars().any(char::is_control) {
+                return Err(param_invalid("tag", "invalid"));
+            }
+            if body.project.is_empty()
+                || body.project.len() > 255
+                || body.project.chars().any(char::is_control)
+            {
+                return Err(param_invalid("project", "invalid"));
+            }
+            let loaded = bounded(
+                state,
+                "agent_part_publish_community_load",
+                marketplace(state)?.load_for_community_publish(
+                    &slug,
+                    body.project.trim_matches('/'),
+                    &body.tag,
+                    viewer,
+                ),
+            )
+            .await?;
+            Ok(community_lookup(loaded))
+        })
+    }
+}
+
+/// `POST …/versions/{version}/revoke` of a community part.
+pub struct ToRevokeCommunity;
+
+impl BodyLoader<AppState, RevokeBody> for ToRevokeCommunity {
+    type Ctx = CommunityPartCtx;
+    fn load<'a>(
+        &'a self,
+        state: &'a AppState,
+        parts: &'a Parts,
+        _: &'a RevokeBody,
+        _: Option<UserId>,
+    ) -> LoadFuture<'a, CommunityPartCtx> {
+        Box::pin(async move {
+            let (slug, version) = community_of(parts.uri.path(), &["revoke"], true)?;
+            let version = version.ok_or_else(|| param_invalid("version", "invalid"))?;
+            let loaded = bounded(
+                state,
+                "agent_part_community_version_load",
+                marketplace(state)?.load_community_version(&slug, version),
+            )
+            .await?;
+            Ok(community_lookup(loaded))
+        })
+    }
+}
+
 fn version_body(v: StoredVersion) -> AgentPartVersionBody {
     AgentPartVersionBody {
         slug: v.slug,
@@ -406,6 +561,9 @@ fn version_body(v: StoredVersion) -> AgentPartVersionBody {
         manifest: v.manifest,
         published_by: v.published_by,
         ci_pipeline_id: v.ci_pipeline_id,
+        tier: v.tier,
+        owner_user_id: v.owner_user_id,
+        owner_username: v.owner_username,
         revoked_reason: v.revoked_reason,
         revoked_by: v.revoked_by,
         revoked_at: v.revoked_at,
@@ -480,7 +638,7 @@ fn list_query(query: Option<&str>) -> Result<Filters, ForgeError> {
                 &mut kind,
                 "kind",
                 [
-                    "skill", "agent", "rule", "hook", "command", "mcp", "adapter",
+                    "skill", "agent", "rule", "hook", "command", "mcp", "adapter", "base",
                 ]
                 .contains(&value.as_str()),
             ),
@@ -609,6 +767,76 @@ pub async fn revoke(state: AppState, request: Dispatched<AgentPartCtx, RevokeBod
     respond(&w.ctx, StatusCode::OK, built)
 }
 
+/// `GET /api/v1/community-parts/{user}/{name}` → `200`.
+pub async fn read_community(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
+    let path = request.raw_path().to_owned();
+    let w = request.into_write();
+    let built = async {
+        let (slug, _) = community_of(&path, &[], false)?;
+        let versions = bounded(&state, "agent_part_read", marketplace(&state)?.part(&slug))
+            .await?
+            .ok_or_else(not_found)?;
+        json(AgentPartBody {
+            slug,
+            versions: versions.into_iter().map(version_body).collect(),
+        })
+    }
+    .await;
+    respond(&w.ctx, StatusCode::OK, built)
+}
+
+/// `GET /api/v1/community-parts/{user}/{name}/versions/{version}` → `200`.
+pub async fn read_community_version(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
+    let path = request.raw_path().to_owned();
+    let w = request.into_write();
+    let built = async {
+        let (slug, version) = community_of(&path, &[], true)?;
+        let version = version.ok_or_else(|| param_invalid("version", "invalid"))?;
+        let detail = bounded(
+            &state,
+            "agent_part_version_read",
+            marketplace(&state)?.version(&slug, version),
+        )
+        .await?
+        .ok_or_else(not_found)?;
+        json(detail_body(detail))
+    }
+    .await;
+    respond(&w.ctx, StatusCode::OK, built)
+}
+
+/// `POST /api/v1/community-parts/{user}/{name}/versions` → `201`.
+pub async fn publish_community(
+    state: AppState,
+    request: Dispatched<CommunityPartCtx, CommunityPublishBody>,
+) -> Response {
+    let w = request.into_write();
+    let built = async {
+        let detail = marketplace(&state)?
+            .publish_community(&request_of(&w), &w.proof)
+            .await?;
+        json(detail_body(detail))
+    }
+    .await;
+    respond(&w.ctx, StatusCode::CREATED, built)
+}
+
+/// `POST …/versions/{version}/revoke` of a community part → `200`.
+pub async fn revoke_community(
+    state: AppState,
+    request: Dispatched<CommunityPartCtx, RevokeBody>,
+) -> Response {
+    let w = request.into_write();
+    let built = async {
+        let detail = marketplace(&state)?
+            .revoke_community(&request_of(&w), &w.proof, &w.input.reason)
+            .await?;
+        json(detail_body(detail))
+    }
+    .await;
+    respond(&w.ctx, StatusCode::OK, built)
+}
+
 /// `GET /api/v1/agent-keys` → `200`.
 pub async fn keys(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
     let w = request.into_write();
@@ -655,5 +883,36 @@ mod tests {
         assert!(list_query(Some("kind=virus")).is_err());
         assert!(list_query(Some("kind=hook&kind=rule")).is_err());
         assert!(list_query(Some("limit=5")).is_err());
+    }
+
+    #[test]
+    fn the_community_path_names_one_namespaced_slug() {
+        assert_eq!(
+            community_of(
+                "/api/v1/community-parts/alice/notes/versions",
+                &["versions"],
+                false
+            )
+            .ok(),
+            Some(("@alice/notes".to_owned(), None))
+        );
+        assert_eq!(
+            community_of(
+                "/api/v1/community-parts/alice/notes/versions/1.0.0/revoke",
+                &["revoke"],
+                true
+            )
+            .ok(),
+            Some(("@alice/notes".to_owned(), Some("1.0.0")))
+        );
+        for bad in [
+            "/api/v1/community-parts/Alice/notes",
+            "/api/v1/community-parts/@alice/notes",
+            "/api/v1/community-parts/alice.b/notes",
+            "/api/v1/community-parts/alice",
+            "/api/v1/community-parts/alice/notes/x",
+        ] {
+            assert!(community_of(bad, &[], false).is_err(), "{bad}");
+        }
     }
 }

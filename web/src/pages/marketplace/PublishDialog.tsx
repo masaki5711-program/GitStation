@@ -122,7 +122,9 @@ function Published({ result, before }: { result: PartVersionDetail; before: { ve
   const v = result.version;
   const project = useQuery(projectQuery(api, v.source_project_id));
   const diff = capabilityDiff(before?.caps ?? [], v.capabilities);
-  const ci = t('market.publish.ci', { id: v.ci_pipeline_id });
+  // An official version always names its pipeline (null: community only).
+  const pipeline = v.ci_pipeline_id;
+  const ci = t('market.publish.ci', { id: pipeline ?? '-' });
   // The form (and its focused button) is gone: the result takes the focus.
   const title = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
@@ -135,7 +137,7 @@ function Published({ result, before }: { result: PartVersionDetail; before: { ve
           {t('market.publish.done', { version: v.version, channel: v.channel })}
         </p>
         <p>
-          {project.isSuccess ? <Link to={pipelineUrl(project.data.path, v.ci_pipeline_id)}>{ci}</Link> : ci}
+          {project.isSuccess && pipeline !== null ? <Link to={pipelineUrl(project.data.path, pipeline)}>{ci}</Link> : ci}
         </p>
       </div>
       <div className={styles.block}>

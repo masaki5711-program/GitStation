@@ -2362,7 +2362,8 @@
       "hook": "Hooks",
       "command": "Commands",
       "mcp": "MCP",
-      "adapter": "Adapters"
+      "adapter": "Adapters",
+      "base": "Base models"
     },
     "channel": "Channel",
     "channelAll": "All",
@@ -2436,6 +2437,27 @@
       "reason": "Reason",
       "reasonEmpty": "Enter why it is revoked.",
       "reasonLong": "The reason is at most 500 characters."
+    },
+    "community": {
+      "open": "Publish my own part",
+      "title": "Publish my own part (community)",
+      "explain": "Publish the tag <name>/v<version> of a project you maintain, on your own. Markdown-only parts (skill, agent, command, rule, base) without capabilities (exec, network and so on). It is published as an unreviewed part and is never merged automatically.",
+      "project": "Project",
+      "projectHelp": "The path of the project with the tag. Example: alice/notes",
+      "projectEmpty": "Enter the project path.",
+      "projectInvalid": "Enter the project path as group/project.",
+      "name": "Part name",
+      "nameHelp": "The name of the tag and the folder. Example: notes (published as @you/notes)",
+      "nameEmpty": "Enter the part name.",
+      "nameInvalid": "The part name is lowercase letters, digits and hyphens, up to 64 characters (starting and ending with a letter or digit).",
+      "target": "Part to publish: {{slug}} · tag: {{tag}}",
+      "after": "A published version can be revoked, but the same version cannot be made again.",
+      "done": "Published {{slug}} {{version}} as a community (unreviewed) part.",
+      "view": "Open the part page",
+      "badge": "Community",
+      "unreviewed": "This is a community part: its author published it alone and nobody reviewed it. Check its contents before you use it.",
+      "noNamespace": "The username {{user}} cannot publish community parts (names with \".\" or \"_\", and forge, admin, official, gitstation and system, cannot be used). Ask an administrator.",
+      "owner": "Owner: {{user}}"
     }
   },
   "agentBuilder": {

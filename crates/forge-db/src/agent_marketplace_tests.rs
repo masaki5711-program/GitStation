@@ -515,3 +515,131 @@ async fn keys_retire_and_revoke_once_and_sign_only_while_current() {
     );
     w.t.drop_now().await;
 }
+
+/// Plan 16 B2: the tier of a part, its owner and its slug's shape agree,
+/// and a community version names no pipeline and no capability.
+#[tokio::test]
+async fn community_parts_are_namespaced_owned_and_capability_free() {
+    let w = world().await;
+    let community = |slug: &str, owner: &str| {
+        format!(
+            "INSERT INTO forge.agent_parts (slug, kind, source_project_id, created_by, tier, \
+             owner_user_id) VALUES ('{slug}', 'skill', 1, {}, 'community', {owner})",
+            w.alice
+        )
+    };
+    let version = |slug: &str, v: &str, caps: &str, pipeline: &str| {
+        format!(
+            "INSERT INTO forge.agent_part_versions (part_id, version, channel, source_sha, tag, \
+             manifest, digest, signature, key_id, capabilities, published_by, ci_pipeline_id, \
+             state) VALUES ((SELECT id FROM forge.agent_parts WHERE slug = '{slug}'), '{v}', \
+             'beta', '{SHA}', 'x/v{v}', '{{}}', '{DIGEST}', '{SIGNATURE}', '1', '{caps}', {}, \
+             {pipeline}, 'published')",
+            w.alice
+        )
+    };
+    let of = |slug: &str| format!("(SELECT id FROM forge.agent_parts WHERE slug = '{slug}')");
+    let alice = w.alice.to_string();
+
+    // A namespaced community part of its owner, version without pipeline.
+    audited(
+        &w.t,
+        (PART_RESOURCE, &of("@alice/notes")),
+        &[
+            community("@alice/notes", &alice),
+            version("@alice/notes", "1.0.0", "{}", "NULL"),
+        ],
+    )
+    .await
+    .expect("community part");
+
+    // The shapes that never exist (CHECK: 23514).
+    for sql in [
+        community("@alice/no-owner", "NULL"),
+        community("plain-slug", &alice),
+        insert_part("@alice/official", w.alice),
+        format!(
+            "INSERT INTO forge.agent_parts (slug, kind, source_project_id, created_by, \
+             owner_user_id) VALUES ('owned-official', 'skill', 1, {alice}, {alice})"
+        ),
+    ] {
+        let err = audited(&w.t, (PART_RESOURCE, "1"), std::slice::from_ref(&sql))
+            .await
+            .expect_err("shape");
+        assert_eq!(sqlstate(&err), "23514", "{sql}: {err}");
+    }
+
+    // The insert guard (review c9ac0364, defence in depth): a community
+    // slug's namespace is its owner's username, never a reserved word, and
+    // its kind is a Markdown one (XF001).
+    for (sql, message) in [
+        (community("@bob/notes", &alice), "username"),
+        (community("@admin/notes", &alice), "reserved"),
+        (
+            format!(
+                "INSERT INTO forge.agent_parts (slug, kind, source_project_id, created_by, tier, \
+                 owner_user_id) VALUES ('@alice/fmt', 'hook', 1, {alice}, 'community', {alice})"
+            ),
+            "Markdown",
+        ),
+    ] {
+        let err = audited(&w.t, (PART_RESOURCE, "1"), std::slice::from_ref(&sql))
+            .await
+            .expect_err("insert guard");
+        assert_eq!(sqlstate(&err), "XF001", "{sql}: {err}");
+        assert!(err.to_string().contains(message), "{sql}: {err}");
+    }
+
+    // A base is a kind now.
+    audited(
+        &w.t,
+        (PART_RESOURCE, &of("base-standard")),
+        &[format!(
+            "INSERT INTO forge.agent_parts (slug, kind, source_project_id, created_by) \
+             VALUES ('base-standard', 'base', 1, {alice})"
+        )],
+    )
+    .await
+    .expect("base kind");
+
+    // The insert guard: a community version with a pipeline or a
+    // capability, an official one without its pipeline (XF001).
+    for sql in [
+        version("@alice/notes", "1.1.0", "{}", "7"),
+        version("@alice/notes", "1.2.0", "{exec}", "NULL"),
+        version("guard-hook", "2.0.0", "{}", "NULL"),
+    ] {
+        let err = audited(&w.t, (PART_RESOURCE, "1"), std::slice::from_ref(&sql))
+            .await
+            .expect_err("guard");
+        assert_eq!(sqlstate(&err), "XF001", "{sql}: {err}");
+    }
+
+    // The tier and the owner never change (no privilege for forge_app).
+    for sql in [
+        "UPDATE forge.agent_parts SET tier = 'official' WHERE slug = '@alice/notes'",
+        "UPDATE forge.agent_parts SET owner_user_id = NULL WHERE slug = '@alice/notes'",
+    ] {
+        let err = audited(&w.t, (PART_RESOURCE, "1"), &[sql.to_owned()])
+            .await
+            .expect_err("immutable");
+        assert_eq!(sqlstate(&err), "42501", "{sql}: {err}");
+    }
+
+    // The stored version carries the tier and the owner.
+    let stored = super::version(&w.t.db, "@alice/notes", "1.0.0")
+        .await
+        .expect("read")
+        .expect("version");
+    assert_eq!(stored.tier, "community");
+    assert_eq!(stored.owner_user_id, Some(w.alice));
+    assert_eq!(stored.owner_username.as_deref(), Some("alice"));
+    assert_eq!(stored.ci_pipeline_id, None);
+    let official = super::version(&w.t.db, "guard-hook", "1.0.0")
+        .await
+        .expect("read")
+        .expect("version");
+    assert_eq!(official.tier, "official");
+    assert_eq!(official.owner_user_id, None);
+    assert_eq!(official.ci_pipeline_id, Some(7));
+}

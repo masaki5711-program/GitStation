@@ -844,6 +844,16 @@ actions! {
     /// Revoke a published version: a Maintainer of the publishing group or
     /// an administrator, a person, in a web session only (no token).
     AgentPartRevoke,
+    /// Publish a version of a community part (plan 16 §10.1, B3): the
+    /// owner of the slug's namespace (`@<user>/<name>`) alone, a person in
+    /// a web session only, a Maintainer of the project the tag is in.
+    /// Another person's namespace is the invisible part's 404. What may be
+    /// published at this tier (Markdown only) is decided by
+    /// `forge_agent::check_tier` (`FG-AGENT-0018`).
+    AgentPartPublishCommunity,
+    /// Revoke a community part version: its owner or an administrator, a
+    /// person in a web session only; anyone else 404.
+    AgentPartRevokeCommunity,
     /// `GET /api/v1/agent-keys`: the public signing keys, every signed-in
     /// account, `read_api`, on the instance. Managing the keys is never an
     /// HTTP action (`forge admin agent-key` only).
@@ -939,6 +949,8 @@ impl Action {
                 | Action::AgentPartPublish
                 | Action::AgentPartPromote
                 | Action::AgentPartRevoke
+                | Action::AgentPartPublishCommunity
+                | Action::AgentPartRevokeCommunity
         )
     }
 
@@ -1045,6 +1057,8 @@ impl Action {
                 | Action::AgentPartPublish
                 | Action::AgentPartPromote
                 | Action::AgentPartRevoke
+                | Action::AgentPartPublishCommunity
+                | Action::AgentPartRevokeCommunity
                 | Action::AgentBuilderCompile
         )
     }
@@ -1111,6 +1125,8 @@ impl Action {
             | Action::AgentPartPublish
             | Action::AgentPartPromote
             | Action::AgentPartRevoke
+            | Action::AgentPartPublishCommunity
+            | Action::AgentPartRevokeCommunity
             | Action::OidcBackchannelLogout => None,
             // M3 S2: the claim needs the act-as scope itself.
             Action::ActAsAssertionClaim => Some(Scope::ActAs),
@@ -1476,6 +1492,8 @@ impl Action {
             | Action::AgentPartPublish
             | Action::AgentPartPromote
             | Action::AgentPartRevoke
+            | Action::AgentPartPublishCommunity
+            | Action::AgentPartRevokeCommunity
             | Action::AgentKeyRead
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun
@@ -1680,6 +1698,8 @@ impl Action {
             | Action::AgentPartPublish
             | Action::AgentPartPromote
             | Action::AgentPartRevoke
+            | Action::AgentPartPublishCommunity
+            | Action::AgentPartRevokeCommunity
             | Action::AgentKeyRead
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun
