@@ -15,7 +15,7 @@ SQL は `forge_db::agent_marketplace`、判定は `forge_auth::authorize()`、�
 | `plan_update` / `ask_update` / `AgentUpdater`（A9） | 更新の MR（`updates`）: lock の各部品を取り消していない最新の stable へ（下げない。取り消した版で置き換えが無ければ外す）、`adapter` でベースモデルを移す（世代の移行）。`AgentUpdater::run` はジョブ `agent.update_merge_request`（`forge serve`）の中身で、頼んだ人か最後にビルドを頼んだ人の今の権限で判定し、A7 の枝 `agent-builder/<要約>` にボットのコミットを書いて MR を 1 回だけ開く。取り消しは同じトランザクションで、その版を選んだビルドのある各プロジェクトにジョブを入れる |
 | `revoked_at_tip`（A12） | 既定の枝の先端の lock のうち、もう公開されていない（取り消した）版の `slug@version`（lock が無ければ `None`）。読むだけ、計画と同じ上限。`forge doctor` の `agent.revoked_in_use` が使う |
 | `ModelSource::parse` / `resolve_model` / `build_model` / `preview_model`（計画 16 §11.3 P2、`models`） | プロジェクトなしのビルダー: ベース（`slug@version` と枠の入れ替え・追加）を公開済みの stable の版から `forge_agent::resolve_base` で全部固定した選択にし（ベースの行の `manifest` の `adapter`・`parts`・`slots` を使う。無い古い行は FG-AGENT-0008 `base_spec_missing`）、`NO_PROJECT` で compile。`ModelBuild::zip` は決まったバイト列の ZIP |
-| `create_model` / `save_model_version` / `archive_model` / `load_model` / `models` / `model_versions` / `model_version`（P2） | マイモデル（`forge_db::agent_models`）: 書くのは `AgentModelSave`・`AgentModelArchive` の証明だけ（持ち主は証明の `AgentModelCtx`）。新しい版は CAS（FG-AGENT-0023）。適用はこの選択を `plan_build` に渡す（forge-web） |
+| `create_model` / `save_model_version` / `archive_model` / `load_model` / `models` / `model_versions` / `model_version`（P2） | マイモデル（`forge_db::agent_models`）: `load_model` は持ち主だけを返し（判定用）、読みは判定済みの `Authorized<AgentModelCtx>` を受けて持ち主で絞る。書くのは `AgentModelSave`・`AgentModelArchive` の証明だけ（持ち主は証明の `AgentModelCtx`）。新しい版は CAS（FG-AGENT-0023）。適用はこの選択を `plan_build` に渡す（forge-web） |
 | `list` / `part` / `version` / `keys` | 目録（`AgentPartList`）、部品（`AgentPartRead`）、公開鍵（`AgentKeyRead`、`gstn` の `agent-keys.json` の形） |
 
 **フックの試験（A5b、ADR-0032 Amendment A5b）**: 定義は `forge_agent::hook_test::definition(agent.hook_test_image)`（部品のリポジトリの
@@ -24,7 +24,7 @@ SQL は `forge_db::agent_marketplace`、判定は `forge_auth::authorize()`、�
 バイト列を作って hash を確かめ、作業ツリーを読み取り専用で、ネットワークなしで動かす。成功だけが通る（`not_configured`・`started`・
 `running`・`failed` は断る）。
 
-**エラーコード**: FG-AGENT-0001・0004・0005・0006・0008・0012・0013・0014・0015・0016・0017・0023（`errors.toml`）。**runbook**: `agent-signing-key`、`agent-supply-chain`。
+**エラーコード**: FG-AGENT-0001・0004・0005・0006・0008・0012・0013・0014・0015・0016・0017・0023・0025（`errors.toml`）。**runbook**: `agent-signing-key`、`agent-supply-chain`。
 
 **落とし穴**
 - 公開した版は変わらない。tag を動かしても公開済みには効かず、同じ版の再公開は FG-AGENT-0012（`moved_tag_after_publish_has_no_effect`）。

@@ -400,16 +400,19 @@ impl Marketplace {
         self.build_model(&selection).await
     }
 
-    /// The model `id` with its owner as decided on (`None`: no such model).
-    pub async fn load_model(
+    /// The model `id` as decided on: its owner (`None`: no such model).
+    pub async fn load_model(&self, id: i64) -> Result<Option<AgentModelCtx>, ForgeError> {
+        Ok(db::owner_of(&self.db, id)
+            .await?
+            .map(|owner| AgentModelCtx::new(id, owner)))
+    }
+
+    /// The decided model with its newest version (`None`: gone meanwhile).
+    pub async fn model(
         &self,
-        id: i64,
-    ) -> Result<Option<(AgentModelCtx, StoredModel)>, ForgeError> {
-        let Some(m) = db::model(&self.db, id).await? else {
-            return Ok(None);
-        };
-        let owner = UserId::new(m.owner_user_id);
-        Ok(Some((AgentModelCtx::new(m.id, owner), m)))
+        proof: &Authorized<AgentModelCtx>,
+    ) -> Result<Option<StoredModel>, ForgeError> {
+        db::model(&self.db, proof.ctx().owner(), *proof.id()).await
     }
 
     /// `owner`'s models (archived ones with `archived`).
@@ -421,18 +424,21 @@ impl Marketplace {
         db::list(&self.db, owner, archived).await
     }
 
-    /// The versions of model `id`, newest first.
-    pub async fn model_versions(&self, id: i64) -> Result<Vec<StoredModelVersion>, ForgeError> {
-        db::versions(&self.db, id).await
+    /// The versions of the decided model, newest first.
+    pub async fn model_versions(
+        &self,
+        proof: &Authorized<AgentModelCtx>,
+    ) -> Result<Vec<StoredModelVersion>, ForgeError> {
+        db::versions(&self.db, proof.ctx().owner(), *proof.id()).await
     }
 
-    /// Version `version` of model `id`.
+    /// Version `version` of the decided model.
     pub async fn model_version(
         &self,
-        id: i64,
+        proof: &Authorized<AgentModelCtx>,
         version: i32,
     ) -> Result<Option<StoredModelVersion>, ForgeError> {
-        db::version(&self.db, id, version).await
+        db::version(&self.db, proof.ctx().owner(), *proof.id(), version).await
     }
 
     /// A new model `name` of the caller with `source` as its first version

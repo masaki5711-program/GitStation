@@ -367,6 +367,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::PartAuthoringLimitReached
         | ErrorCode::InstallTargetConflict
         | ErrorCode::AgentModelVersionConflict
+        | ErrorCode::AgentModelLimitReached
         | ErrorCode::DuplicateOpenMergeRequest
         | ErrorCode::PurgePreconditionFailed
         | ErrorCode::MergeabilityNotChecked

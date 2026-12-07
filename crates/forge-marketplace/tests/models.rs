@@ -282,12 +282,14 @@ async fn a_model_is_saved_versioned_and_archived_by_its_owner_only() {
         .await
         .expect("create");
     assert_eq!(saved.version, 1);
-    let (model_ctx, stored) = w
+    let model_ctx = w
         .market
         .load_model(saved.model_id)
         .await
         .expect("load")
         .expect("there");
+    let read = prove(&session(w.olga), Action::AgentModelRead, model_ctx.clone()).expect("read");
+    let stored = w.market.model(&read).await.expect("model").expect("there");
     assert_eq!(
         stored.latest_lock_digest.as_deref(),
         Some(saved.lock_digest.as_str())
@@ -344,7 +346,7 @@ async fn a_model_is_saved_versioned_and_archived_by_its_owner_only() {
     // The saved version rebuilds to the lock it saved.
     let v1 = w
         .market
-        .model_version(saved.model_id, 1)
+        .model_version(&read, 1)
         .await
         .expect("read")
         .expect("v1");

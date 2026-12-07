@@ -6,8 +6,13 @@
 //! its first version), `agent_model.version_saved`, `agent_model.archived`.
 //!
 //! Who may read or change a model is decided by forge-auth on its owner
-//! (`AgentModelCtx`); these functions also filter by the owner, so a
-//! caller that forgot cannot reach another person's model.
+//! (`AgentModelCtx`, loaded with [`owner_of`]); every other read and write
+//! also filters by the owner, so a caller that forgot cannot reach another
+//! person's model.
+//!
+//! A person has at most [`MAX_MODELS`] models, archived ones included (a
+//! model is never deleted): one more is `FG-AGENT-0025`, and the list
+//! returns them all.
 //!
 //! A new version is a compare-and-swap on the newest version the caller
 //! saw ([`save_version`]): another save first is `FG-AGENT-0023`
@@ -23,8 +28,10 @@ use crate::{query_error, read_query_error, Db};
 
 /// The audit resource of both tables.
 pub const RESOURCE: &str = "agent_model";
-/// Most models one person lists (archived ones included on request).
-pub const MAX_LISTED: i64 = 500;
+/// Most models one person has, archived ones included (`FG-AGENT-0025`).
+pub const MAX_MODELS: i64 = 200;
+/// Most models one person lists: all of them (the cap), so none is dropped.
+pub const MAX_LISTED: i64 = MAX_MODELS;
 /// Most versions one read lists.
 pub const MAX_VERSIONS_LISTED: i64 = 1000;
 /// The unique key two saves of the same version race on.
@@ -144,6 +151,30 @@ pub async fn create(
 ) -> Result<i64, ForgeError> {
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
+        // Counted under the owner's lock: two creates cannot both pass.
+        let count: i64 = tx
+            .step(|c| async move {
+                sqlx::query(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('agent_model_owner:' || $1::text, 0))",
+                )
+                .bind(owner.get())
+                .execute(&mut *c)
+                .await
+                .map_err(|e| query_error("agent_models.create.lock", e))?;
+                sqlx::query_scalar("SELECT count(*) FROM forge.agent_models WHERE owner_user_id = $1")
+                    .bind(owner.get())
+                    .fetch_one(&mut *c)
+                    .await
+                    .map_err(|e| query_error("agent_models.create.count", e))
+            })
+            .await?;
+        if count >= MAX_MODELS {
+            return Err(ForgeError::new(ErrorCode::AgentModelLimitReached)
+                .with_context("reason", "models")
+                .with_context("count", count)
+                .with_context("limit", MAX_MODELS)
+                .with_context("user_id", owner.get()));
+        }
         let id: i64 = tx
             .step(|c| async move {
                 sqlx::query_scalar(
@@ -312,13 +343,30 @@ pub async fn archive(
     tx.settle("agent_model.archived", outcome).await
 }
 
-/// One model with its newest version (`None`: no such model). The owner is
-/// not filtered here: the route decides on it (`AgentModelCtx`).
-pub async fn model(db: &Db, model: i64) -> Result<Option<StoredModel>, ForgeError> {
+/// The owner of `model` (`None`: no such model): what forge-auth decides
+/// on (`AgentModelCtx`). The one read not filtered by an owner.
+pub async fn owner_of(db: &Db, model: i64) -> Result<Option<UserId>, ForgeError> {
+    const QUERY: &str = "agent_models.owner_of";
+    let owner: Option<i64> = db
+        .within(QUERY, async {
+            sqlx::query_scalar("SELECT owner_user_id FROM forge.agent_models WHERE id = $1")
+                .bind(model)
+                .fetch_optional(db.pool().executor())
+                .await
+                .map_err(|e| read_query_error(QUERY, e))
+        })
+        .await?;
+    Ok(owner.map(UserId::new))
+}
+
+/// `owner`'s model `model` with its newest version (`None`: no such model
+/// of `owner`).
+pub async fn model(db: &Db, owner: UserId, model: i64) -> Result<Option<StoredModel>, ForgeError> {
     const QUERY: &str = "agent_models.model";
     db.within(QUERY, async {
-        sqlx::query_as(&model_sql("m.id = $1"))
+        sqlx::query_as(&model_sql("m.id = $1 AND m.owner_user_id = $2"))
             .bind(model)
+            .bind(owner.get())
             .fetch_optional(db.pool().executor())
             .await
             .map_err(|e| read_query_error(QUERY, e))
@@ -344,15 +392,23 @@ pub async fn list(db: &Db, owner: UserId, archived: bool) -> Result<Vec<StoredMo
     .await
 }
 
-/// The versions of `model`, newest first, at most [`MAX_VERSIONS_LISTED`].
-pub async fn versions(db: &Db, model: i64) -> Result<Vec<StoredModelVersion>, ForgeError> {
+/// The versions of `owner`'s model `model`, newest first, at most
+/// [`MAX_VERSIONS_LISTED`] (empty: no such model of `owner`).
+pub async fn versions(
+    db: &Db,
+    owner: UserId,
+    model: i64,
+) -> Result<Vec<StoredModelVersion>, ForgeError> {
     const QUERY: &str = "agent_models.versions";
     db.within(QUERY, async {
         sqlx::query_as(&version_sql(
-            "v.model_id = $1 ORDER BY v.version DESC LIMIT $2",
+            "v.model_id = $1 AND EXISTS (SELECT 1 FROM forge.agent_models AS m \
+             WHERE m.id = v.model_id AND m.owner_user_id = $3) \
+             ORDER BY v.version DESC LIMIT $2",
         ))
         .bind(model)
         .bind(MAX_VERSIONS_LISTED)
+        .bind(owner.get())
         .fetch_all(db.pool().executor())
         .await
         .map_err(|e| read_query_error(QUERY, e))
@@ -360,20 +416,26 @@ pub async fn versions(db: &Db, model: i64) -> Result<Vec<StoredModelVersion>, Fo
     .await
 }
 
-/// Version `version` of `model` (`None`: no such version).
+/// Version `version` of `owner`'s model `model` (`None`: no such version
+/// of a model of `owner`).
 pub async fn version(
     db: &Db,
+    owner: UserId,
     model: i64,
     version: i32,
 ) -> Result<Option<StoredModelVersion>, ForgeError> {
     const QUERY: &str = "agent_models.version";
     db.within(QUERY, async {
-        sqlx::query_as(&version_sql("v.model_id = $1 AND v.version = $2"))
-            .bind(model)
-            .bind(version)
-            .fetch_optional(db.pool().executor())
-            .await
-            .map_err(|e| read_query_error(QUERY, e))
+        sqlx::query_as(&version_sql(
+            "v.model_id = $1 AND v.version = $2 AND EXISTS (SELECT 1 FROM forge.agent_models \
+             AS m WHERE m.id = v.model_id AND m.owner_user_id = $3)",
+        ))
+        .bind(model)
+        .bind(version)
+        .bind(owner.get())
+        .fetch_optional(db.pool().executor())
+        .await
+        .map_err(|e| read_query_error(QUERY, e))
     })
     .await
 }

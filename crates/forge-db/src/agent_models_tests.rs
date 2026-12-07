@@ -76,7 +76,7 @@ async fn a_model_is_created_with_its_first_version_and_audited() {
     )
     .await
     .expect("create");
-    let m = model(&t.db, id).await.expect("read").expect("there");
+    let m = model(&t.db, olga, id).await.expect("read").expect("there");
     assert_eq!(m.owner_user_id, olga.get());
     assert_eq!(m.latest_version, 1);
     assert_eq!(m.latest_lock_digest.as_deref(), Some(DIGEST));
@@ -109,21 +109,52 @@ async fn concurrent_save_of_same_version_conflicts() {
         lock_digest: DIGEST_2,
         ..v
     };
-    // Two saves that both saw version 1: one is version 2, the other a
-    // conflict (stale or raced, whichever lost) — never two versions 2.
-    let (ctx_a, ctx_b) = (ctx(olga, "req-save-a"), ctx(olga, "req-save-b"));
-    let (a, b) = tokio::join!(
-        save_version(&t.db, &ctx_a, olga, id, 1, &next),
+    // Two saves that both saw version 1, on two real connections: the
+    // first (a raw transaction) holds version 2 uncommitted while the
+    // second passes its check and waits on the unique key; the first
+    // commits, the second is `raced` — never two versions 2.
+    let mut first = t.db.write_pool().begin().await.expect("begin");
+    sqlx::raw_sql(&format!(
+        "INSERT INTO forge.agent_model_versions (model_id, version, source, selection, \
+         lock_digest) VALUES ({id}, 2, '{{}}', '{sel}', '{DIGEST_2}'); \
+         INSERT INTO forge.audit_log (actor_kind, action, outcome, resource_type, resource_id, \
+         request_id) VALUES ('system', 'probe.saved', 'succeeded', 'agent_model', {id}, 'r-first')"
+    ))
+    .execute(&mut *first)
+    .await
+    .expect("first save");
+    let ctx_b = ctx(olga, "req-save-b");
+    let commit_when_blocked = async {
+        let mut su = t.superuser().await;
+        for _ in 0..500 {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                 AND wait_event_type = 'Lock' \
+                 AND query LIKE 'INSERT INTO forge.agent_model_versions%'",
+            )
+            .fetch_one(&mut su)
+            .await
+            .expect("activity");
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        first.commit().await
+    };
+    let (second, committed) = tokio::join!(
         save_version(&t.db, &ctx_b, olga, id, 1, &next),
+        commit_when_blocked,
     );
-    let results = [a, b];
-    let saved: Vec<&i32> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
-    assert_eq!(saved, [&2], "{results:?}");
-    let lost = results
-        .iter()
-        .find_map(|r| r.as_ref().err())
-        .expect("one conflict");
+    committed.expect("first commits");
+    let lost = second.expect_err("the second save loses");
     assert_eq!(lost.code(), ErrorCode::AgentModelVersionConflict);
+    assert!(
+        lost.context()
+            .iter()
+            .any(|(k, v)| *k == "reason" && v == "raced"),
+        "{lost:?}"
+    );
     // A save from an older view is stale.
     let err = save_version(&t.db, &ctx(olga, "req-save-c"), olga, id, 1, &next)
         .await
@@ -133,7 +164,7 @@ async fn concurrent_save_of_same_version_conflicts() {
         .context()
         .iter()
         .any(|(k, v)| *k == "reason" && v == "stale"));
-    assert_eq!(versions(&t.db, id).await.expect("versions").len(), 2);
+    assert_eq!(versions(&t.db, olga, id).await.expect("versions").len(), 2);
     t.drop_now().await;
 }
 
@@ -159,6 +190,12 @@ async fn another_persons_model_is_not_found_and_archive_is_final() {
         .await
         .expect_err("not dave's");
     assert_eq!(err.code(), ErrorCode::NotFound);
+    // Every read is the owner's: dave sees nothing of olga's model.
+    assert_eq!(owner_of(&t.db, id).await.expect("owner"), Some(olga));
+    assert_eq!(model(&t.db, dave, id).await.expect("read"), None);
+    assert!(versions(&t.db, dave, id).await.expect("read").is_empty());
+    assert_eq!(version(&t.db, dave, id, 1).await.expect("read"), None);
+    assert!(version(&t.db, olga, id, 1).await.expect("read").is_some());
     assert!(archive(&t.db, &ctx(olga, "req-archive"), olga, id)
         .await
         .expect("archive"));
@@ -224,5 +261,48 @@ async fn agent_model_versions_update_and_delete_refused() {
     .await
     .expect_err("set once");
     assert_eq!(sqlstate(&err), "XF001", "{err}");
+    t.drop_now().await;
+}
+
+#[tokio::test]
+async fn the_models_per_owner_are_capped_and_all_listed() {
+    let t = FreshDb::migrated().await;
+    let olga = person(&t, "olga").await;
+    // The cap is reached by rows written directly (one audited statement);
+    // the next create through the module is refused.
+    let mut su = t.superuser().await;
+    sqlx::raw_sql(&format!(
+        "WITH m AS (INSERT INTO forge.agent_models (owner_user_id, name) \
+         SELECT {}, 'm' || g FROM generate_series(1, {MAX_MODELS}) AS g RETURNING id) \
+         INSERT INTO forge.audit_log (actor_kind, action, outcome, resource_type, \
+         resource_id, request_id) \
+         SELECT 'system', 'probe.filled', 'succeeded', 'agent_model', id, 'r-fill' FROM m",
+        olga.get()
+    ))
+    .execute(&mut su)
+    .await
+    .expect("fill");
+    let (source, sel) = (json!({}), selection());
+    let v = NewModelVersion {
+        source: &source,
+        selection: &sel,
+        lock_digest: DIGEST,
+    };
+    let err = create(&t.db, &ctx(olga, "req-over"), olga, "one more", &v)
+        .await
+        .expect_err("capped");
+    assert_eq!(err.code(), ErrorCode::AgentModelLimitReached);
+    assert!(err
+        .context()
+        .iter()
+        .any(|(k, v)| *k == "limit" && v == &MAX_MODELS.to_string()));
+    // Nothing is dropped from the list: every model is in it.
+    let listed = list(&t.db, olga, true).await.expect("list");
+    assert_eq!(listed.len(), usize::try_from(MAX_MODELS).expect("fits"));
+    // Another person is not affected.
+    let dave = person(&t, "dave").await;
+    create(&t.db, &ctx(dave, "req-dave"), dave, "m", &v)
+        .await
+        .expect("dave creates");
     t.drop_now().await;
 }

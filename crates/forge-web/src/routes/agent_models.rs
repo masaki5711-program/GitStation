@@ -45,7 +45,7 @@ use axum::http::header;
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use forge_auth::{prove, Action, AgentModelCtx, InstanceCtx, ProjectCtx};
+use forge_auth::{prove, Action, AgentModelCtx, Authorized, InstanceCtx, ProjectCtx};
 use forge_core::{parse_positive_id, ProjectId, UserId};
 use forge_errors::{ErrorCode, ForgeError};
 use forge_marketplace::models::stored_selection;
@@ -486,7 +486,7 @@ async fn model_lookup(
     )
     .await?;
     Ok(match loaded {
-        Some((ctx, _)) => found(ctx),
+        Some(ctx) => found(ctx),
         None => absent::<AgentModelCtx>(),
     })
 }
@@ -643,10 +643,10 @@ pub async fn read(state: AppState, request: Dispatched<AgentModelCtx>) -> Respon
         let loaded = bounded(
             &state,
             "agent_model_read",
-            marketplace(&state)?.load_model(*w.proof.id()),
+            marketplace(&state)?.model(&w.proof),
         )
         .await?;
-        let (_, model) = loaded.ok_or_else(not_found)?;
+        let model = loaded.ok_or_else(not_found)?;
         json(model_body(model))
     }
     .await;
@@ -660,7 +660,7 @@ pub async fn versions(state: AppState, request: Dispatched<AgentModelCtx>) -> Re
         let versions = bounded(
             &state,
             "agent_model_versions",
-            marketplace(&state)?.model_versions(*w.proof.id()),
+            marketplace(&state)?.model_versions(&w.proof),
         )
         .await?;
         json(AgentModelVersionListBody {
@@ -673,7 +673,7 @@ pub async fn versions(state: AppState, request: Dispatched<AgentModelCtx>) -> Re
 
 async fn stored_version(
     state: &AppState,
-    model: i64,
+    model: &Authorized<AgentModelCtx>,
     raw_path: &str,
 ) -> Result<StoredModelVersion, ForgeError> {
     let version = model_path(raw_path)?
@@ -693,7 +693,7 @@ pub async fn version(state: AppState, request: Dispatched<AgentModelCtx>) -> Res
     let path = request.raw_path().to_owned();
     let w = request.into_write();
     let built = async {
-        let v = stored_version(&state, *w.proof.id(), &path).await?;
+        let v = stored_version(&state, &w.proof, &path).await?;
         json(version_body(v))
     }
     .await;
@@ -706,7 +706,7 @@ pub async fn version_export(state: AppState, request: Dispatched<AgentModelCtx>)
     let w = request.into_write();
     let built = async {
         let user = caller(w.proof.principal().user())?;
-        let v = stored_version(&state, *w.proof.id(), &path).await?;
+        let v = stored_version(&state, &w.proof, &path).await?;
         charge(&state.agent_model_build_limiter, user)?;
         let b = marketplace(&state)?
             .build_model(&stored_selection(&v.selection)?)
@@ -795,7 +795,7 @@ async fn apply_inner(
     let user = caller(request.principal().user())?;
     let market = marketplace(state)?;
     // The model is the caller's own, or it does not exist for them.
-    let (model_ctx, _) = bounded(state, "agent_model_load", market.load_model(path.model))
+    let model_ctx = bounded(state, "agent_model_load", market.load_model(path.model))
         .await?
         .ok_or_else(not_found)?;
     let model = prove(request.principal(), Action::AgentModelRead, model_ctx)?;
@@ -805,7 +805,7 @@ async fn apply_inner(
     let stored = bounded(
         state,
         "agent_model_version",
-        market.model_version(*model.id(), version),
+        market.model_version(&model, version),
     )
     .await?
     .ok_or_else(not_found)?;

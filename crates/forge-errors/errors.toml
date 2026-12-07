@@ -3405,7 +3405,7 @@ severity = "info"
 user_message_ja = "入れる先に、今の agent.lock.json が管理していないファイルか、入れた後に手で変えたファイルがあります。何も書いていません。そのファイルを移すか消してから、もう一度実行してください。"
 user_message_en = "The target holds a file the current agent.lock.json does not manage, or a managed file edited since it was installed. Nothing was written. Move or delete that file, then run the command again."
 user_message_id = "Tujuan berisi berkas yang tidak dikelola agent.lock.json saat ini, atau berkas terkelola yang diubah setelah dipasang. Tidak ada yang ditulis. Pindahkan atau hapus berkas itu, lalu jalankan perintah lagi."
-cause = "Plan 16 §10.2 / §11.3 P2: `gstn agent install --model <id[@version]> | --zip <file>` verified the export (its lock against its files and the local public keys, `forge_agent::verify_lock`) and planned the install with `forge_agent::plan_install` before writing anything. A target already exists and may not be overwritten. `reason`: `unmanaged_target` (a file at an export path that no part of the current `.gitstation/agent.lock.json` installs — a hand-made file, a `custom` file of the lock, or any file when there is no lock), `locally_modified` (a file the current lock installs whose bytes no longer match it; also for a file the export drops), `lock_unreadable` (the current lock does not parse, so nothing it lists counts as managed), `not_a_regular_file` (a symlink or directory at a target or on its way). A target that already holds the export's bytes is no conflict. Every conflict is listed; the plan is refused as a whole and not one byte is written."
+cause = "Plan 16 §10.2 / §11.3 P2: `gstn agent install --model <id[@version]> | --zip <file>` verified the export (its lock against its files and the local public keys, `forge_agent::verify_lock`) and planned the install with `forge_agent::plan_install` before writing anything. A target already exists and may not be overwritten. `reason`: `unmanaged_target` (a file at an export path that no part of the current `.gitstation/agent.lock.json` installs — a hand-made file, a `custom` file of the lock, or any file when there is no lock), `locally_modified` (a file the current lock installs whose bytes no longer match it; also for a file the export drops), `lock_unreadable` (the current lock does not parse, so nothing it lists counts as managed; or one of its entries names a path outside the install area — `.claude/**`, `CLAUDE.md`, `.mcp.json` — or a digest that cannot be checked: a committed lock is input, not proof, so such an entry is never written over or removed), `not_a_regular_file` (a symlink or directory at a target or on its way). A target that already holds the export's bytes is no conflict. Every conflict is listed; the plan is refused as a whole and not one byte is written."
 diagnosis = "gstn lists every conflict with its path and reason (`--json`: `problems`). `gstn agent verify` in the same directory shows how the working tree differs from its lock; `git status` / `git diff -- .claude CLAUDE.md .mcp.json` shows the hand edits."
 fix = "Keep what you need from the listed files (commit or copy them elsewhere), then delete or move them and run the install again. A file you want to keep beside the configuration belongs under another path, or as a part of your agent model."
 test = "install_conflict_writes_nothing"
@@ -3422,6 +3422,19 @@ cause = "Plan 16 §10.2 / §11.3 P2: `POST /api/v1/user/agent-models/{id}/versio
 diagnosis = "The log event carries `reason`, `model_id`, `expected`, `latest` and `request_id`. `SELECT version, created_at FROM forge.agent_model_versions WHERE model_id = <model_id> ORDER BY version DESC LIMIT 5` shows the versions saved."
 fix = "Nothing is broken: two tabs or two saves raced. Read the model again (`GET /api/v1/user/agent-models/{id}`) and save with `expected_version` set to its `latest_version`. An archived model stays archived: save the selection as a new model instead."
 test = "concurrent_save_of_same_version_conflicts"
+
+[[error]]
+code = "FG-AGENT-0025"
+name = "AgentModelLimitReached"
+http_status = 409
+severity = "info"
+user_message_ja = "保存できるエージェントモデルの上限（ひとり 200 個、アーカイブ済みを含む）に達しました。続けるには管理者に相談してください。"
+user_message_en = "You reached the limit of saved agent models (200 per person, archived ones included). Ask an administrator to continue."
+user_message_id = "Anda mencapai batas model agen yang disimpan (200 per orang, termasuk yang diarsipkan). Hubungi administrator untuk melanjutkan."
+cause = "Plan 16 §11.3 P2 (review of P2): `POST /api/v1/user/agent-models` creates a model for the caller; a model is never deleted (only archived), so a cap per person bounds the table and keeps the person's list complete (the list returns at most the cap, so no model is ever dropped from it). `reason=models`: the caller already has `count` models (archived ones included), `limit` (`forge_db::agent_models::MAX_MODELS`, 200). Counted under a per-owner advisory lock in the create transaction; nothing was written."
+diagnosis = "The log event carries `reason`, `count`, `limit`, `user_id` and `request_id`. Count them: SELECT count(*), count(archived_at) FROM forge.agent_models WHERE owner_user_id = <user_id>."
+fix = "Nothing is broken: the person saves new versions of an existing model instead of new models. The limit is fixed in code (`agent_models::MAX_MODELS`); raising it is a code change. Archived models still count (a model is never deleted)."
+test = "the_models_per_owner_are_capped_and_all_listed"
 
 [[error]]
 code = "FG-AGENT-0006"
