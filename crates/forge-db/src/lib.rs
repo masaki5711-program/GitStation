@@ -187,6 +187,8 @@ pub mod ai_assets;
 pub mod agent_marketplace;
 // Plan 16 A7 (ADR-0032 Amendment A7): the builder's reads and records.
 pub mod agent_builder;
+// Plan 16 §11.3 P2: a person's agent models and their versions.
+pub mod agent_models;
 // Plan 19 L5-2 (ADR-0039): the local LLM's requests, advice and feedback.
 pub mod llm;
 // Plan 20 W1 (ADR-0040 §5): a project's wiki link.

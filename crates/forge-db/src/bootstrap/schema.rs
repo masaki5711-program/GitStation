@@ -87,6 +87,9 @@ pub(crate) const GUARD_FUNCTIONS: &[&str] = &[
     "forge.devices_guard()",
     "forge.device_authorizations_guard()",
     "forge.tokens_device_guard()",
+    // ── Plan 16 §11.3 P2: agent models and their versions (20270123100000) ──
+    "forge.agent_models_guard()",
+    "forge.agent_model_versions_guard()",
 ];
 
 /// Guard triggers of state tables (table, trigger, `pg_get_triggerdef`):
@@ -162,6 +165,18 @@ const STATE_GUARD_TRIGGERS: &[(&str, &str, &str)] = &[
         "tokens",
         "tokens_device_guard",
         "CREATE TRIGGER tokens_device_guard BEFORE INSERT OR UPDATE OF device_id, replaces_token_id ON forge.tokens FOR EACH ROW EXECUTE FUNCTION forge.tokens_device_guard()",
+    ),
+    // ── Plan 16 §11.3 P2: an agent model changes only its archive; its
+    // versions are append-only (20270123100000) ──
+    (
+        "agent_models",
+        "agent_models_forward",
+        "CREATE TRIGGER agent_models_forward BEFORE DELETE OR UPDATE ON forge.agent_models FOR EACH ROW EXECUTE FUNCTION forge.agent_models_guard()",
+    ),
+    (
+        "agent_model_versions",
+        "agent_model_versions_forward",
+        "CREATE TRIGGER agent_model_versions_forward BEFORE INSERT OR DELETE OR UPDATE ON forge.agent_model_versions FOR EACH ROW EXECUTE FUNCTION forge.agent_model_versions_guard()",
     ),
     // ── M4 C11: a deployment only moves forward (20261214100000) ──
     (
@@ -1344,6 +1359,31 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             ]
             .concat(),
         ),
+        // ── Plan 16 §11.3 P2: agent models (no DELETE; archived_at the only
+        // update) and their append-only versions (20270123100000) ──
+        (
+            "forge.agent_models",
+            [
+                plain(&["forge_app:SELECT"]),
+                columns("forge_app", "INSERT", &["owner_user_id", "name"]),
+                columns("forge_app", "UPDATE", &["archived_at"]),
+                ro("agent_models")?,
+            ]
+            .concat(),
+        ),
+        (
+            "forge.agent_model_versions",
+            [
+                plain(&["forge_app:SELECT"]),
+                columns(
+                    "forge_app",
+                    "INSERT",
+                    &["model_id", "version", "source", "selection", "lock_digest"],
+                ),
+                ro("agent_model_versions")?,
+            ]
+            .concat(),
+        ),
     ])
 }
 
@@ -1687,6 +1727,9 @@ const LATER_TABLES: &[&str] = &[
     // ── Plan 24 P1: connected PCs (20270121100000) ──
     "devices",
     "device_authorizations",
+    // ── Plan 16 §11.3 P2: agent models (20270123100000) ──
+    "agent_models",
+    "agent_model_versions",
 ];
 
 /// Every table the first migration creates.
