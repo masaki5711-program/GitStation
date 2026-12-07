@@ -1506,8 +1506,8 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
         "plan 16 A1: checks the working tree's agent configuration against agent.lock.json and the part signatures with forge-agent and local keys; nothing is sent",
     ),
     (
-        "part publish",
-        "plan 16 A5: publishing is a web session's (a token is refused); prints the page, nothing is sent",
+        "part check",
+        "ADR-0032 Amendment 2026-12-07: the publish checks (part.toml, scan, the tier's rules, community destructive instructions) on a part directory with forge-agent; nothing is sent",
     ),
     (
         "part promote",

@@ -358,6 +358,112 @@ describe('marketplace: a community part', () => {
     expect(within(dialog).getByText('req-md-1')).toBeTruthy();
   });
 
+  // ADR-0032 Amendment 2026-12-07: `gstn part publish --community notes
+  // --project taro/notes --version 1.0.0` checks the tag, then names this
+  // address; the form is filled, and only a person's click publishes.
+  it('the address with a project and a version pre-fills the form; nothing is sent until the click', async () => {
+    const { server } = await openCatalog(
+      'developer',
+      {
+        [`POST ${COMMUNITY}/versions`]: () => json(201, { version: mine, files: [] }),
+      },
+      '/-/marketplace?publish=community&name=notes&project=taro/notes&version=1.0.0',
+    );
+    const dialog = await screen.findByRole('dialog', { name: '自分の部品を公開（コミュニティ）' });
+    expect(within(dialog).getByLabelText<HTMLInputElement>('プロジェクト').value).toBe('taro/notes');
+    expect(within(dialog).getByLabelText<HTMLInputElement>('部品の名前').value).toBe('notes');
+    expect(within(dialog).getByLabelText<HTMLInputElement>('版').value).toBe('1.0.0');
+    expect(within(dialog).getByText('公開する部品: @taro/notes · タグ: notes/v1.0.0')).toBeTruthy();
+    expect(server.to('POST', `${COMMUNITY}/versions`)).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    await waitFor(() => {
+      expect(server.to('POST', `${COMMUNITY}/versions`)).toHaveLength(1);
+    });
+    expect(server.to('POST', `${COMMUNITY}/versions`)[0]?.body).toEqual({ project: 'taro/notes', tag: 'notes/v1.0.0' });
+  });
+
+  // Review of 82a050e5 (LOW): gstn adds the commit it checked; the form shows
+  // it and the files at that commit before the button, and sends it back so
+  // the server refuses a tag moved since (FG-AGENT-0019).
+  it('the address with a commit shows the commit and the files, and sends the commit back', async () => {
+    const SHA = '0123456789abcdef0123456789abcdef01234567';
+    const { server } = await openCatalog(
+      'developer',
+      {
+        'GET /api/v1/namespaces/resolve': (c) =>
+          c.query.get('path') === 'taro/notes'
+            ? json(200, { namespace_id: 9, kind: 'project', canonical_path: 'taro/notes', moved: false, project_id: 42 })
+            : json(404, { error_code: 'FG-REPO-0005', user_message: 'x', request_id: 'r' }),
+        'GET /api/v1/projects/42/repository/tree': (c) => {
+          const at = c.query.get('path');
+          const entries =
+            at === 'notes'
+              ? [
+                  { name: '.claude', path: 'notes/.claude', type: 'tree', mode: '040000', oid: 'a', size: null },
+                  { name: 'part.toml', path: 'notes/part.toml', type: 'blob', mode: '100644', oid: 'b', size: 90 },
+                ]
+              : at === 'notes/.claude'
+                ? [{ name: 'SKILL.md', path: 'notes/.claude/SKILL.md', type: 'blob', mode: '100644', oid: 'c', size: 40 }]
+                : [];
+          expect(c.query.get('ref')).toBe(SHA);
+          return json(200, {
+            ref: { type: 'commit', name: SHA, full_name: null, commit: SHA },
+            path: at,
+            oid: 't',
+            entries,
+            truncated: false,
+          });
+        },
+        [`POST ${COMMUNITY}/versions`]: () =>
+          apiError(409, 'タグが別のコミットに動きました。', 'req-moved-1', 'FG-AGENT-0019'),
+      },
+      `/-/marketplace?publish=community&name=notes&project=taro/notes&version=1.0.0&commit=${SHA}`,
+    );
+    const dialog = await screen.findByRole('dialog', { name: '自分の部品を公開（コミュニティ）' });
+    expect(within(dialog).getByText('確かめたコミット: 0123456789ab')).toBeTruthy();
+    const files = await within(dialog).findByRole('list', { name: '公開するファイル' });
+    expect(within(files).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['.claude/SKILL.md', 'part.toml']);
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    await waitFor(() => {
+      expect(server.to('POST', `${COMMUNITY}/versions`)).toHaveLength(1);
+    });
+    expect(server.to('POST', `${COMMUNITY}/versions`)[0]?.body).toEqual({
+      project: 'taro/notes',
+      tag: 'notes/v1.0.0',
+      expected_commit: SHA,
+    });
+    expect(await within(dialog).findByText('タグが別のコミットに動きました。')).toBeTruthy();
+    // A changed field no longer matches what gstn checked: the commit is dropped.
+    fireEvent.change(within(dialog).getByLabelText('版'), { target: { value: '1.0.1' } });
+    expect(within(dialog).queryByText('確かめたコミット: 0123456789ab')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    await waitFor(() => {
+      expect(server.to('POST', `${COMMUNITY}/versions`)).toHaveLength(2);
+    });
+    expect(server.to('POST', `${COMMUNITY}/versions`)[1]?.body).toEqual({ project: 'taro/notes', tag: 'notes/v1.0.1' });
+  });
+
+  it('a commit in the address that is not a commit id is ignored', async () => {
+    const { server } = await openCatalog(
+      null,
+      {},
+      '/-/marketplace?publish=community&name=notes&project=taro/notes&version=1.0.0&commit=main',
+    );
+    const dialog = await screen.findByRole('dialog', { name: '自分の部品を公開（コミュニティ）' });
+    expect(within(dialog).queryByText(/確かめたコミット/)).toBeNull();
+    expect(server.to('GET', '/api/v1/projects/42/repository/tree')).toHaveLength(0);
+  });
+
+  it('an over-long or odd project or version in the address is cut, not trusted', async () => {
+    await openCatalog(null, {}, `/-/marketplace?publish=community&name=notes&project=${'a'.repeat(300)}&version=%201.0.0%20`);
+    const dialog = await screen.findByRole('dialog', { name: '自分の部品を公開（コミュニティ）' });
+    expect(within(dialog).getByLabelText<HTMLInputElement>('プロジェクト').value).toHaveLength(255);
+    expect(within(dialog).getByLabelText<HTMLInputElement>('版').value).toBe('1.0.0');
+    // The form's own checks still decide: one segment is not group/project.
+    fireEvent.click(within(dialog).getByRole('button', { name: '公開する' }));
+    expect(await within(dialog).findAllByText('プロジェクトのパスは グループ/プロジェクト の形で入れてください。')).not.toHaveLength(0);
+  });
+
   it('its page reads the community API, says it is unreviewed and offers no official actions', async () => {
     const server = mockServer(
       marketRoutes('maintainer', {

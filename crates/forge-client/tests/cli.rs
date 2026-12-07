@@ -1002,6 +1002,7 @@ fn help_json_lists_every_command_with_args_examples_and_scopes() {
             "part list",
             "part view",
             "part publish",
+            "part check",
             "part promote",
             "part revoke",
             "part import",

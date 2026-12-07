@@ -241,17 +241,70 @@ export function usePublish() {
   });
 }
 
+/** A full commit id (SHA-1 or SHA-256), as gstn puts it in the address. */
+export const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** At most this many tree reads and files for the pre-publish file list. */
+const TAG_TREE_READS = 20;
+const TAG_FILES = 200;
+
+/** The files of `<name>/` at `commit` in the project at `projectPath`
+ * (ADR-0032 Amendment 2026-12-07): what the community form shows before
+ * the button. `null` when the path is not a project. Read-only. */
+export function useTagFiles(projectPath: string, commit: string, name: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ['tag-files', projectPath, commit, name],
+    enabled: projectPath !== '' && commit !== '' && name !== '',
+    queryFn: async ({ signal }) => {
+      const r = await call(() =>
+        api.GET('/api/v1/namespaces/resolve', { signal, params: { query: { path: projectPath } } }),
+      );
+      const id = r.project_id;
+      if (r.kind !== 'project' || id === null || id === undefined) return null;
+      const files: string[] = [];
+      let truncated = false;
+      const queue = [name];
+      for (let reads = 0; queue.length > 0; reads += 1) {
+        const at = queue.shift();
+        if (at === undefined) break;
+        if (reads >= TAG_TREE_READS || files.length >= TAG_FILES) {
+          truncated = true;
+          break;
+        }
+        const tree = await call(() =>
+          api.GET('/api/v1/projects/{id}/repository/tree', {
+            signal,
+            params: { path: { id }, query: { ref: commit, path: at } },
+          }),
+        );
+        truncated ||= tree.truncated;
+        for (const e of tree.entries) {
+          if (e.type === 'tree') queue.push(e.path);
+          else files.push(e.path.slice(name.length + 1));
+        }
+      }
+      files.sort();
+      return { files: files.slice(0, TAG_FILES), truncated: truncated || files.length > TAG_FILES };
+    },
+  });
+}
+
 /** Publish `@<user>/<name>` from the tag `<name>/v<version>` of
  * `project` (plan 16 §10.1 B4). */
 export function useCommunityPublish() {
   const api = useApi();
   const invalidate = useInvalidateParts();
   return useMutation({
-    mutationFn: (v: { user: string; name: string; project: string; tag: string }) =>
+    mutationFn: (v: { user: string; name: string; project: string; tag: string; expectedCommit?: string }) =>
       call(() =>
         api.POST('/api/v1/community-parts/{user}/{name}/versions', {
           params: { path: { user: v.user, name: v.name } },
-          body: { project: v.project, tag: v.tag },
+          body: {
+            project: v.project,
+            tag: v.tag,
+            ...(v.expectedCommit === undefined ? {} : { expected_commit: v.expectedCommit }),
+          },
         }),
       ),
     onSuccess: async () => {

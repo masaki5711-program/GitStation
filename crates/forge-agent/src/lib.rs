@@ -36,6 +36,7 @@ mod base;
 pub mod bundle;
 mod community;
 mod compile;
+mod destructive;
 mod digest;
 mod export;
 pub mod hook_test;
@@ -192,3 +193,7 @@ mod tier_lock_tests;
 #[cfg(test)]
 #[path = "community_tests.rs"]
 mod community_tests;
+
+#[cfg(test)]
+#[path = "destructive_tests.rs"]
+mod destructive_tests;

@@ -1075,6 +1075,7 @@ dependencies = [
  "base64 0.22.1",
  "forge-errors",
  "proptest",
+ "regex",
  "ring",
  "serde",
  "serde_json",

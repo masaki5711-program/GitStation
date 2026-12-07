@@ -2457,7 +2457,12 @@
       "badge": "Komunitas",
       "unreviewed": "Ini bagian komunitas: pembuatnya menerbitkannya sendiri dan belum ada yang meninjaunya. Periksa isinya sebelum digunakan.",
       "noNamespace": "Nama pengguna {{user}} tidak dapat menerbitkan bagian komunitas (nama dengan \".\" atau \"_\", serta forge, admin, official, gitstation, dan system, tidak dapat dipakai). Hubungi administrator.",
-      "owner": "Pemilik: {{user}}"
+      "owner": "Pemilik: {{user}}",
+      "commit": "Commit yang diperiksa: {{commit}}",
+      "filesLabel": "Berkas yang akan diterbitkan",
+      "filesLoading": "Membaca berkas…",
+      "filesUnavailable": "Berkas pada commit ini tidak dapat dibaca. Server memeriksa lagi saat Anda menerbitkan.",
+      "filesTruncated": "Berkasnya banyak: hanya sebagian yang ditampilkan."
     }
   },
   "agentBuilder": {

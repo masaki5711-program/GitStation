@@ -75,7 +75,10 @@ impl ClientError {
             ErrorCode::CliServerUnreachable | ErrorCode::CliWaitTimedOut
         ) {
             Exit::Retryable
-        } else if code == ErrorCode::CliKanflowNotLinked {
+        } else if matches!(
+            code,
+            ErrorCode::CliKanflowNotLinked | ErrorCode::CliPublishTargetMissing
+        ) {
             Exit::NotFound
         } else {
             Exit::Other

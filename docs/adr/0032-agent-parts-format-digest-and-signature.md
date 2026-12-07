@@ -814,6 +814,36 @@ DB・権限・公開のルート・画面まで通す。マイモデル（`agent
    gitstation・system は予約（FG-AGENT-0001 `community_namespace_reserved`、画面も）。版の答えに持ち主の今のログイン名
    `owner_username` を足し、画面は slug の横に出す（改名の後も持ち主が分かる）。
 
+7. **Claude Code から出す（2026-12-07、利用者の決定、`feat/cross-community-publish-from-claude`）**: Claude は最後の押す手前まで全部やる。
+   公開は今までどおり web のセッションの人だけ（トークン・API で公開する道は作らない）。
+   (a) **壊す指示は自動で断る**: `check_tier_content` が、コミュニティの部品の各ファイルの各行（前書き・本文・コードブロックとも、大文字小文字を
+   区別しない）を `forge-agent/src/destructive.rs` の 1 つの規則表に照らす。当たれば FG-AGENT-0018 `community_destructive_instruction`、
+   `subject` は `<規則> <パス>:<行>`。公開・生成（`compile`）・`verify_lock` が同じ関数を通るので、公開の後に規則を足しても使う側で効く。
+   規則: `rm -rf` を `/`・`~`・`$HOME`・`*`・`..` に、main・master への force push（`--force`・`-f`・`--force-with-lease`）と `+refspec`、
+   `--no-verify`、`git reset --hard origin/main`、`git clean -fdx`、`DROP DATABASE|SCHEMA|TABLE`・`TRUNCATE`・WHERE の無い `DELETE FROM`、
+   ダウンロードを `sh`・`bash`・`pwsh`・`iex` に流す・`Invoke-Expression`、`chmod -R 777`、`mkfs`・`dd of=/dev/`・`format c:`、
+   ドライブの根や home への `Remove-Item -Recurse -Force`、`--dangerously-skip-permissions`・`bypassPermissions`・`ECC_DISABLED_HOOKS`、
+   秘密を読む（`~/.ssh/`・`id_rsa` など・`.env` を cat / type / Get-Content・`/etc/shadow`）、`sudo`。意図は読まない: 「使うな」と書いた
+   行も当たる（書き手はコマンドそのものを書かずに注意する）。照合は `regex`（有限オートマトン、入力に比例する時間）で、行を小文字にしてから
+   照らす（regex の大文字小文字の畳み込みは crate の feature が要り、gstn の単独のビルドで欠けたため）。表が組めないときはすべて断る（閉じる側）。
+   `forge-agent` の依存に `regex` を足した（純粋な計算、`forge-doc` と同じ。`tests/purity.rs` の許す表も）。
+   (b) **`gstn part check <dir> [--community]`**: `parse_part` → `scan` → `check_tier` → `check_tier_content` を手元・オフラインで。問題ごとに
+   コード・理由・`subject` を出し、1 つでもあれば終了コード 1。
+   (c) **`gstn part publish --community <name> --project <path> --version <v> [--open]`**: 読む API（`GET /api/v1/namespaces/resolve`、
+   `GET …/repository/resolve?spec=refs/tags/<name>/v<v>`）でプロジェクトとタグがちょうどそれであることを確かめ（無ければ
+   FG-CLI-0019 `CliPublishTargetMissing`、終了コード 4）、`/-/marketplace?publish=community&name=…&project=…&version=…` を出す。
+   `--open` は `gstn setup` と同じ `open_browser` で開く。公開のルートは決して呼ばない。
+   (d) **画面**: その `project`・`version` でフォームを埋める（埋めるだけ。フォームの検査とサーバーの検査はそのまま。押すのは人）。
+   (e) **独立レビュー（82a050e5、CRITICAL・HIGH なし）での直し**: 規則表を `RULES_VERSION = 2` とし、`subject` に `rules=v<N>` を足した。
+   除外（`.env.example`・`id_rsa.pub`）は行全体ではなくその語だけを消す（`scrub`。`DELETE FROM users; -- where` も当たる）。
+   `\`・PowerShell の `` ` `` の継続行をつなぎ、隣り合う 2 行・3 行を空白を詰めて照らす（`DROP⏎TABLE`）。ファイル全体を 1 つにして照らすのは、
+   コマンドの部分が関係のない段落から集まって誤検出になるので採らなかった。`--no-ver…` の略と `git commit -n`（`-an` など）、引用符付きの
+   `rm -rf "/"`、`bash <(curl …)`・`sh -c "$(curl …)"`・`iex(iwr …)`・ダウンロードと同じ行の `iex` を足した。`sudo`・`~/.ssh`・`id_rsa`・
+   `.env` はコマンドの形（行頭・リストの印・プロンプト・`` ` ``・区切りの後の、読む・写すコマンド）のときだけ当てる（散文の注意は通す）。
+   gstn はタグのコミットをアドレスに入れ（`commit=`）、画面はそのコミットとファイルの一覧をボタンの前に出し、`expected_commit` として送る。
+   公開のルートは任意の `expected_commit` を受け、タグが別のコミットに動いていれば FG-AGENT-0019 `PartTagMoved`（`tag_moved`、409）で断る
+   （git を読むのは持ち主の Maintainer のときだけなので、ほかの人には分からない）。
+
 ### 残すこと
 
 - コミュニティの版を画面から取り消す（ルートと権限はある）。マイモデル・ZIP・`gstn agent install|export`（B5）。レビューされていない
