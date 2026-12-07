@@ -1671,3 +1671,26 @@ I1d の Amendment 3 の MR の欄に 2 つを **足した**（schema_version 1 �
 テスト: forge-web `dev_status_names_who_opened_and_who_merged`（作成者、開いた MR の `merged_by` が `null`、マージ後に設定、スコープの
 有無で社員番号の有無、ページの経路も同じ）、単体の `a_merge_request_has_the_golden_fields`・`what_the_allowlist_leaves_out_is_null`。
 拒否の試験（`dev_status_principal_must_be_the_integrations_service_account`）は変えていない。文書: `docs/api/dev-status.md`、例の JSON。
+
+## Amendment（2026-12-07、`feat/db-shared-bindings-beside-code`: 共有の結びつけはコードの結びつけと並んでよい）
+
+- **きっかけ**: Kanflow は、仕様のリポジトリ（例: `iot-platform/03-platform-spec/platforms-specification`）を複数の Kanflow のプロジェクトで
+  「AI の参照資料（共有の仕様）」として読みたい。今までは、そのリポジトリを別のプロジェクトがコード（`resolves_work_items = true`）として
+  結んでいると共有として結べず、逆に共有の結びつけがあるとコードとして結べなかった（`shared_bindings_present`）。
+- **決定**: forge のプロジェクトごとに、**PBI を解決する結びつけは 1 つだけ**（変えない。2 つ目は `FG-INT-0016`）。**解決しない結びつけ
+  （共有の仕様）は、解決する結びつけと並んでよい**。共有 → コード（`PATCH` で `false` → `true`）は、ほかに解決する結びつけが無ければ通る。
+  変えないもの: (integration, project, external project) の一意（`integration_bindings_one_per_external_project`）、`true` → `false` の禁止
+  （`resolution_fixed`）、部分一意索引 `integration_bindings_one_resolving_per_project`。
+- **理由**: 計画 03 §7.1・02 §2 がコードを 1 つに限るのは「`PBI-123` の解決が曖昧になる」からだけ。共有の結びつけは PBI を解決しない
+  （作業項目の検出 `work_items::binding_of`・`LINKED_SQL`、`work_items.relink`、開発状況 `feed/dev_status` はどれも `resolves_work_items` の
+  結びつけだけを読む）ので、並べても曖昧にならない。
+- **スキーマ**: migration `20270122150000_shared_bindings_beside_resolving` が遅延の制約トリガー `integration_bindings_resolving_alone` の
+  関数を置き換え、「解決する行が 2 つ」だけを断る（名前・時機・列は同じ。`20261129100000` は編集しない）。
+- **エラー**: 新しいコードは足さない。`FG-INT-0016` の reason `shared_bindings_present` は出なくなる（引退）。残る reason は
+  `bound_to_other_integration`・`bound_to_other_external_project`（2 つ目の解決する結びつけ、または共有 → コードの変更でほかに解決する結びつけがある）、
+  `bound_with_other_setting`、`resolution_fixed`。
+- **影響**: API の形は変えない。同じ連携の結びつけが増えるとイベントのフィードの見える集合の要約（結びつけの世代）が変わり、カーソルは 410
+  `visible_set_changed` で読み直しになる（共有どうしを足したときと同じ）。サービスアカウントの Reporter は最初の結びつけが付け、解除では残る
+  結びつけへ移る（今までどおり）。共有の結びつけでも、その連携のサービスアカウントは Reporter としてプロジェクトを読み、そのフィードに
+  プロジェクトのイベントが出る。別の連携の共有の結びつけがコードのプロジェクトに並ぶと、その連携にもコードのプロジェクトのイベントが見える
+  （結べるのは Maintainer だけ。runbook `integrations` に注意を書いた）。

@@ -5,8 +5,17 @@
 - 連携（`forge.integrations`）は、つなぐ先の種類（今は `kanflow` だけ）と、連携が使う **サービスアカウント**（1 つの連携に 1 つ。後から変えられない）、
   有効か、イベントの種類の許可リスト（`event_types`。既定は `*` = 連携向けのすべて）でできている。秘密の値はまだ持たない（受信の署名の鍵は後の MR）。
 - 結びつけ（`forge.integration_bindings`）は、forge のプロジェクト 1 つと、連携先のプロジェクト（`external_project_id`）の組。
-  - **1 つのプロジェクトは 1 つの結びつけだけ**（`integration_bindings_one_per_project`。2 つの kanflow のプロジェクトに結ぶと `PBI-123` が
-    どちらのものか決まらないため。02 §2）。逆に 1 つの kanflow のプロジェクトに forge のプロジェクトを複数結ぶのはよい。
+  - **PBI を解決する結びつけ（`resolves_work_items = true`、コード）は 1 つのプロジェクトに 1 つだけ**（`integration_bindings_one_per_project`
+    の後継 `integration_bindings_one_resolving_per_project` と遅延トリガー `integration_bindings_resolving_alone`。2 つの kanflow のプロジェクトで
+    解決すると `PBI-123` がどちらのものか決まらないため。02 §2）。2 つ目は `FG-INT-0016`（`bound_to_other_integration` /
+    `bound_to_other_external_project`）。
+  - **解決しない結びつけ（共有の仕様、`false`）は何個でもよく、2026-12-07 からはコードの結びつけと並んでもよい**（PBI を解決しないため）。
+    共有 → コード（PATCH で `false` → `true`）は、ほかに解決する結びつけが無ければ通る（共有の結びつけを先に消さなくてよい）。`true` → `false` は
+    `resolution_fixed`。同じ kanflow のプロジェクトを別の設定で結ぶと `bound_with_other_setting`。
+  - 逆に 1 つの kanflow のプロジェクトに forge のプロジェクトを複数結ぶのはよい。
+  - **注意（2026-12-07）**: 共有の結びつけでも、その連携のサービスアカウントはプロジェクトの Reporter になり、連携のイベントのフィードに
+    そのプロジェクトのイベントが出る（コードの結びつけと並んだ共有の結びつけでも同じ）。別の連携（別の Kanflow）に共有として結ぶのは、
+    そのプロジェクトを読ませてよいときだけにする（結べるのはそのプロジェクトの Maintainer だけ）。
   - **1 つの連携に最大 200**（`FG-INT-0012`）。
   - 結びつけると、連携のサービスアカウントが **そのプロジェクトの Reporter** になる（まだメンバーでないとき。`granted_membership = true`）。
     解除すると、その結びつけが付けたメンバーで、まだ Reporter のままなら外す。手で付けた・手でロールを変えたメンバーは残す。

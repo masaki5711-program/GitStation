@@ -169,7 +169,8 @@ impl Hosting {
     }
 
     /// The binding of a project the caller may read (`ProjectRead` on the
-    /// project route, decided by the registry); none or one.
+    /// project route, decided by the registry): none, or several — at most
+    /// one resolves work items; shared ones may sit beside it (2026-12-07).
     pub async fn project_integration_bindings(
         &self,
         proof: &Authorized<forge_auth::ProjectCtx>,

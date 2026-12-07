@@ -894,11 +894,11 @@ a project's binding; the member removals and role changes clear `granted_members
 
 **Multi-repository bindings (M3 X3, migration `20261129100000`, ADR-0016
 Amendment X3)**: a binding has an id (`generation`, the primary key) and a
-setting `resolves_work_items`. A resolving binding (a repository with code) is
-its project's only one; shared bindings (a spec repository, `false`) may be
-several, to several kanflow projects (FG-INT-0016 reasons
-`bound_to_other_*`, `shared_bindings_present`, `bound_with_other_setting`,
-`resolution_fixed`). `bind_as_decided` / `update_binding_decided` (false →
+setting `resolves_work_items`. A project has at most one resolving binding (a
+repository with code); shared bindings (a spec repository, `false`) may be
+several, to several kanflow projects, and since 2026-12-07 (migration
+`20270122150000`) also next to the resolving one (FG-INT-0016 reasons
+`bound_to_other_*`, `bound_with_other_setting`, `resolution_fixed`). `bind_as_decided` / `update_binding_decided` (false →
 true only) / `unbind_binding_decided` take the act-as assertion and consume it
 in the same transaction; unbinding moves a granted membership to the
 integration's next binding of the project. Reads `binding`,
