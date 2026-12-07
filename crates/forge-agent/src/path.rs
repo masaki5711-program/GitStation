@@ -24,14 +24,17 @@ const PER_CHECKOUT: [&str; 2] = [".claude/settings.local.json", ".claude/worktre
 
 /// Device names Windows opens instead of a file, in any case and with any
 /// extension (`nul.md` is the null device too).
-const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
+const RESERVED: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
 
-/// Whether `segment` names a Windows device (`CON`, `com1.json`, …).
+/// Whether `segment` names a Windows device (`CON`, `com1.json`, `nul .md`,
+/// …): the part before the first dot, trailing spaces and dots dropped as
+/// Windows drops them.
 fn is_reserved_name(segment: &str) -> bool {
     let stem = segment
         .split('.')
         .next()
         .unwrap_or(segment)
+        .trim_end_matches([' ', '.'])
         .to_ascii_lowercase();
     if RESERVED.contains(&stem.as_str()) {
         return true;

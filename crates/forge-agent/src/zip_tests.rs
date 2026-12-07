@@ -297,6 +297,11 @@ fn windows_reserved_names_are_not_install_paths() {
         ".claude/com1",
         ".claude/LPT9.md",
         ".claude/com¹.md",
+        ".claude/conin$",
+        ".claude/CONOUT$.md",
+        ".claude/nul .md",
+        ".claude/con .json",
+        ".claude/aux..md",
     ] {
         assert!(check_install_path(bad).is_err(), "{bad}");
     }
