@@ -91,10 +91,13 @@ export function GroupViews({ groupId, word }: { groupId: number; word: 'settings
           </Section>
           <Section id="group-visibility-title" title={t('settings.groupVisibility.title')}>
             <GroupVisibilityForm
+              key={g.visibility}
               group={g}
               onSaved={(next) => {
                 queryClient.setQueryData(['group', groupId], next);
+                // What applies below changes too (the narrowest on the chain).
                 void queryClient.invalidateQueries({ queryKey: ['groups'] });
+                void queryClient.invalidateQueries({ queryKey: ['projects'] });
               }}
             />
           </Section>
@@ -167,7 +170,10 @@ function GroupVisibilityForm({ group, onSaved }: { group: Group; onSaved: (g: Gr
         legend={t('form.visibility')}
         name="group-visibility"
         value={value}
-        onChange={setValue}
+        onChange={(v) => {
+          change.reset();
+          setValue(v);
+        }}
         choices={[
           { value: 'private', label: t('visibility.private'), help: t('settings.groupVisibility.privateHelp') },
           { value: 'internal', label: t('visibility.internal'), help: t('settings.groupVisibility.internalHelp') },

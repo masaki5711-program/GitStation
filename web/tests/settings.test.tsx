@@ -358,7 +358,7 @@ describe('group visibility', () => {
     fireEvent.click(within(form).getByRole('radio', { name: /Private/ }));
     click('Save visibility');
     const dialog = await screen.findByTestId('confirm');
-    expect(within(dialog).getByText(/4 projects/)).toBeTruthy();
+    expect(within(dialog).getByText(/Projects affected: 4\./)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Make private' }));
     await screen.findByText('Saved.');
     expect(server.to('PATCH', '/api/v1/groups/3/visibility').map((c: Call) => c.body)).toEqual([

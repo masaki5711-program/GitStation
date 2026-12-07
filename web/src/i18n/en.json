@@ -761,7 +761,7 @@
     },
     "groupVisibility": {
       "confirm": "Make private",
-      "confirmMessage": "Making this group private hides {{count}} projects below it from everyone who is not a member.",
+      "confirmMessage": "Making this group private hides the projects below it from everyone who is not a member. Projects affected: {{count}}.",
       "confirmTitle": "Make it private?",
       "inherited": "This group is treated as private because a parent group is private.",
       "internalHelp": "Everyone signed in inside the company can see and open this group. Its subgroups and projects keep their own visibility.",
