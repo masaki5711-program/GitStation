@@ -1049,13 +1049,61 @@ impl Git {
         change: &TreeChange<'_>,
         timeout: Duration,
     ) -> Result<ObjectId, ForgeError> {
+        let commit = self
+            .write_tree_change(
+                storage,
+                id,
+                &ObjectsChange {
+                    parent: Some(change.parent),
+                    writes: change.writes,
+                    removes: change.removes,
+                    message: change.message,
+                    author: change.author,
+                    committer: change.committer,
+                },
+                timeout,
+            )
+            .await?;
+        self.update_refs(
+            storage,
+            id,
+            &[RefChange::Create {
+                name: change.branch.clone(), // clone: the change owns its name
+                new: commit.clone(),         // clone: as above
+            }],
+            timeout,
+        )
+        .await
+        .map_err(|e| e.with_context("repo_id", id.get()))?;
+        Ok(commit)
+    }
+
+    /// The objects of `change` only — blobs, tree and commit, **no ref is
+    /// written** (plan 16 §11.2 P1: the browser authoring moves `main` and
+    /// creates its tag in one `update-ref` transaction of its own). The
+    /// same plumbing and checks as [`Git::commit_tree_change`]; without a
+    /// parent the index starts empty (a root commit; nothing to remove).
+    /// The objects are unreachable until a ref names them (`git gc`
+    /// prunes them after its grace period).
+    pub async fn write_tree_change(
+        &self,
+        storage: &StorageRoot,
+        id: RepoId,
+        change: &ObjectsChange<'_>,
+        timeout: Duration,
+    ) -> Result<ObjectId, ForgeError> {
         let count = change.writes.len() + change.removes.len();
         if count == 0 || count > MAX_TREE_CHANGE_FILES {
             return Err(ForgeError::new(ErrorCode::Internal)
                 .with_context("reason", "tree_change_count")
                 .with_context("count", count));
         }
-        let zero = "0".repeat(change.parent.as_str().len());
+        if change.parent.is_none() && !change.removes.is_empty() {
+            return Err(ForgeError::new(ErrorCode::Internal)
+                .with_context("reason", "removal_without_parent"));
+        }
+        let zero_len = change.parent.map_or(40, |p| p.as_str().len());
+        let zero = "0".repeat(zero_len);
         let mut lines = String::new();
         let mut entries = Vec::with_capacity(change.writes.len());
         for (path, content) in change.writes {
@@ -1093,11 +1141,14 @@ impl Git {
                 .timeout(timeout)
         };
         let fail = |e: ForgeError| e.with_context("repo_id", id.get());
-        with_index("read-tree")
-            .revision(Revision::object_id(change.parent.as_str())?)
-            .output()
-            .await
-            .map_err(fail)?;
+        // A new index starts empty: `read-tree` only over a parent.
+        if let Some(parent) = change.parent {
+            with_index("read-tree")
+                .revision(Revision::object_id(parent.as_str())?)
+                .output()
+                .await
+                .map_err(fail)?;
+        }
         with_index("update-index")
             .arg("--add")
             .arg("--remove")
@@ -1141,33 +1192,36 @@ impl Git {
                 return Err(path_invalid("removal_refused").with_context("repo_id", id.get()));
             }
         }
-        let commit = self
-            .commit_tree(
-                storage,
-                id,
-                &NewCommit {
-                    tree: &tree,
-                    parents: std::slice::from_ref(change.parent),
-                    message: change.message,
-                    author: change.author,
-                    committer: change.committer,
-                },
-                timeout,
-            )
-            .await?;
-        self.update_refs(
+        let parents: Vec<ObjectId> = change.parent.into_iter().cloned().collect(); // clone: the commit lists its parent
+        self.commit_tree(
             storage,
             id,
-            &[RefChange::Create {
-                name: change.branch.clone(), // clone: the change owns its name
-                new: commit.clone(),         // clone: as above
-            }],
+            &NewCommit {
+                tree: &tree,
+                parents: &parents,
+                message: change.message,
+                author: change.author,
+                committer: change.committer,
+            },
             timeout,
         )
         .await
-        .map_err(fail)?;
-        Ok(commit)
     }
+}
+
+/// Several files written and removed as ONE commit whose objects only are
+/// written ([`Git::write_tree_change`]): no ref moves.
+#[derive(Debug, Clone)]
+pub struct ObjectsChange<'a> {
+    /// The commit the change is built on (`None`: a root commit).
+    pub parent: Option<&'a ObjectId>,
+    /// (path, content), each checked like the editor's: text only.
+    pub writes: &'a [(FilePath, &'a [u8])],
+    /// Paths removed (only with a parent).
+    pub removes: &'a [FilePath],
+    pub message: &'a str,
+    pub author: &'a CommitIdentity,
+    pub committer: &'a CommitIdentity,
 }
 
 #[cfg(test)]
