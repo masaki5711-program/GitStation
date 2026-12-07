@@ -120,6 +120,8 @@ mod matrix_rows_wiki;
 mod matrix_rows_notes;
 // Plan 16 §11.2 P1: browser part authoring.
 mod matrix_rows_authoring;
+// Plan 16 §11.3 P2: the builder without a project and a person's models.
+mod matrix_rows_agent_models;
 // The CLI distribution (`gstn` downloads).
 mod matrix_rows_clients;
 mod spec_ref;
@@ -128,7 +130,7 @@ mod spec_ref;
 pub use act_as::{act_as_admission, act_as_route};
 pub use act_as_ctx::{ActAsBindingConfirmCtx, ActAsConfirmCtx, LoadedConfirmIntegration};
 pub use action::{ActAsRule, Action, CiRule};
-pub use agent_ctx::{AgentPartCtx, AgentPartTarget, CommunityPartCtx};
+pub use agent_ctx::{AgentModelCtx, AgentPartCtx, AgentPartTarget, CommunityPartCtx};
 pub use asset_draft::{asset_draft_may, AssetDraftCtx};
 pub use authorize::{authorize, group_seen, GroupSeen};
 pub use auto_merge::{auto_merge_may, AutoMergeCtx};

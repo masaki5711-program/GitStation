@@ -5,9 +5,9 @@
 //! Sealed like every [`ResourceCtx`]: one constructor, so the target the
 //! proof carries and the facts it was decided on come from one load.
 
-use forge_core::ProjectId;
+use forge_core::{ProjectId, UserId};
 
-use crate::model::{AgentPartView, AgentResource, CommunityPartView, Resource};
+use crate::model::{AccountKind, AgentPartView, AgentResource, CommunityPartView, Resource};
 use crate::prove::{sealed, ResourceCtx};
 
 /// What a publishing route acts on: one version of one part, pinned to the
@@ -98,6 +98,44 @@ impl ResourceCtx for CommunityPartCtx {
     }
     fn id(&self) -> AgentPartTarget {
         self.target.clone() // clone: the proof carries its own target
+    }
+}
+
+/// One agent model of a person (plan 16 §11.3 P2: `AgentModelRead`,
+/// `…Export`, `…Save`, `…Archive`), as the route loaded it: decided on its
+/// owner's namespace (another person's is 404, administrators included).
+/// The proof's id is the model's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentModelCtx {
+    model: i64,
+    owner: UserId,
+}
+
+impl AgentModelCtx {
+    pub fn new(model: i64, owner: UserId) -> Self {
+        Self { model, owner }
+    }
+
+    /// The model's owner (the person it was decided on).
+    pub fn owner(&self) -> UserId {
+        self.owner
+    }
+}
+
+impl sealed::Sealed for AgentModelCtx {}
+
+impl ResourceCtx for AgentModelCtx {
+    type Id = i64;
+    fn resource(&self) -> Resource {
+        // A model is only ever a person's (`forge.agent_models.owner_user_id`
+        // is written from a person's session).
+        Resource::Namespace {
+            owner: self.owner,
+            owner_kind: AccountKind::Human,
+        }
+    }
+    fn id(&self) -> i64 {
+        self.model
     }
 }
 

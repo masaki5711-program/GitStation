@@ -883,6 +883,34 @@ actions! {
     /// request: a Developer, a person only — an agent never rewrites its
     /// own guard rails — `api`.
     AgentBuilderCompile,
+    /// `POST /api/v1/agent-builder/preview` and `…/export.zip` (plan 16
+    /// §11.3 P2): build a base and its slot choices (or a pinned selection)
+    /// for no project — the Dry-Run and the deterministic ZIP. Writes
+    /// nothing. Every signed-in account, `read_api`, on the instance.
+    AgentBuilderPreview,
+    /// `GET /api/v1/user/agent-models`: the caller's own agent models
+    /// (only the caller's rows are read), every signed-in account,
+    /// `read_api`, on the instance.
+    AgentModelList,
+    /// `GET /api/v1/user/agent-models/{id}[/versions[/{v}]]`: one model of
+    /// the caller's own (`AgentModelCtx`), `read_api`. Another person's
+    /// model is 404, administrators included.
+    AgentModelRead,
+    /// `GET …/agent-models/{id}/versions/{v}/export.zip`: a saved version
+    /// as the deterministic ZIP; as `AgentModelRead`.
+    AgentModelExport,
+    /// `POST /api/v1/user/agent-models` (on the instance: a new model) and
+    /// `POST …/{id}/versions` (on the model: the next version): the
+    /// model's owner, a person in a web session only (plan 16 §10.1-3:
+    /// 人だけ); another person's model 404, administrators included.
+    AgentModelSave,
+    /// `POST …/agent-models/{id}/archive`: as `AgentModelSave`.
+    AgentModelArchive,
+    /// `POST …/agent-models/{id}/versions/{v}/apply` `{project_id}`: the
+    /// builder's merge request of a saved version in a project — decided
+    /// on the project like `AgentBuilderCompile` (a Developer, a person);
+    /// the route also proves `AgentModelRead` on the model.
+    AgentModelApply,
     /// `POST /api/v1/repos/{id}/rules/inject-lesson`: only kanflow acting
     /// for a person (ADR-0025, `ActAsRule::ProposeWithoutAssertion`), the
     /// person a Developer, the lesson confirmed (`FG-AGENT-0010`); any
@@ -966,6 +994,10 @@ impl Action {
                 | Action::AgentPartPublishCommunity
                 | Action::AgentPartRevokeCommunity
                 | Action::AgentPartAuthorPublish
+                // Plan 16 §11.3 P2: a person's model is saved and archived
+                // by that person in the browser.
+                | Action::AgentModelSave
+                | Action::AgentModelArchive
         )
     }
 
@@ -1076,6 +1108,9 @@ impl Action {
                 | Action::AgentPartRevokeCommunity
                 | Action::AgentPartAuthorPublish
                 | Action::AgentBuilderCompile
+                | Action::AgentModelSave
+                | Action::AgentModelArchive
+                | Action::AgentModelApply
         )
     }
 
@@ -1145,6 +1180,8 @@ impl Action {
             | Action::AgentPartPublishCommunity
             | Action::AgentPartRevokeCommunity
             | Action::AgentPartAuthorPublish
+            | Action::AgentModelSave
+            | Action::AgentModelArchive
             | Action::OidcBackchannelLogout => None,
             // M3 S2: the claim needs the act-as scope itself.
             Action::ActAsAssertionClaim => Some(Scope::ActAs),
@@ -1206,6 +1243,10 @@ impl Action {
             | Action::AgentKeyRead
             | Action::AgentBuilderRecommend
             | Action::AgentPartAuthorCheck
+            | Action::AgentBuilderPreview
+            | Action::AgentModelList
+            | Action::AgentModelRead
+            | Action::AgentModelExport
             | Action::Metrics => Some(Scope::ReadApi),
             Action::ProjectCreate
             | Action::ProjectUpdate
@@ -1278,6 +1319,7 @@ impl Action {
             // Plan 16 §4: the builder and the lesson's merge request.
             | Action::AgentBuilderDryRun
             | Action::AgentBuilderCompile
+            | Action::AgentModelApply
             | Action::RuleInjectLesson
             | Action::WorkItemLink => Some(Scope::Api),
             // M3 R4 (ADR-0024 §8.5): satisfied by `merge_execute` alone.
@@ -1518,6 +1560,13 @@ impl Action {
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun
             | Action::AgentBuilderCompile
+            | Action::AgentBuilderPreview
+            | Action::AgentModelList
+            | Action::AgentModelRead
+            | Action::AgentModelExport
+            | Action::AgentModelSave
+            | Action::AgentModelArchive
+            | Action::AgentModelApply
             // ADR-0036: the portal's widgets are no act-as action.
             | Action::PortalWidgetRead => ActAsRule::Denied,
         }
@@ -1726,6 +1775,13 @@ impl Action {
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun
             | Action::AgentBuilderCompile
+            | Action::AgentBuilderPreview
+            | Action::AgentModelList
+            | Action::AgentModelRead
+            | Action::AgentModelExport
+            | Action::AgentModelSave
+            | Action::AgentModelArchive
+            | Action::AgentModelApply
             | Action::RuleInjectLesson
             // ADR-0036: nor the portal's widgets.
             | Action::PortalWidgetRead => CiRule::Denied,
