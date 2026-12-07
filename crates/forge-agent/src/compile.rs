@@ -43,6 +43,14 @@ use crate::{
 pub const MERGED_PATHS: [&str; 2] = [".claude/settings.json", ".mcp.json"];
 /// The most parts one build selects.
 pub const MAX_SELECTED_PARTS: usize = 200;
+/// The `project_id` of a build for no project (plan 16 §11.3 P2: the
+/// builder's preview, a download, a person's agent model): its lock has no
+/// `project_id`. A project's id is never 0.
+pub const NO_PROJECT: i64 = 0;
+
+fn is_no_project(id: &i64) -> bool {
+    *id == NO_PROJECT
+}
 
 /// One selected, published part version with its files' contents (from
 /// the database).
@@ -78,6 +86,7 @@ pub struct CustomFile {
 /// What a build is for.
 #[derive(Debug, Clone, Copy)]
 pub struct CompileInput<'a> {
+    /// The project the build is for, or [`NO_PROJECT`].
     pub project_id: i64,
     pub parts: &'a [SourcePart],
     pub custom: &'a [CustomFile],
@@ -113,6 +122,7 @@ fn unresolved(reason: &'static str, subject: impl Into<String>) -> Problem {
 #[derive(Serialize)]
 struct OutLock<'a> {
     schema_version: u32,
+    #[serde(skip_serializing_if = "is_no_project")]
     project_id: i64,
     parts: Vec<OutPart<'a>>,
     custom: &'a [CustomFile],
