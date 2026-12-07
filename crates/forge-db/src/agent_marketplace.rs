@@ -752,6 +752,24 @@ pub async fn project_at(db: &Db, path: &str) -> Result<Option<ProjectId>, ForgeE
     Ok(id.map(ProjectId::new))
 }
 
+/// How many community versions `owner` has published (every state; plan 16
+/// §11.2 P1: the browser authoring's per-person cap, review of 091ddffc).
+pub async fn community_versions_of(db: &Db, owner: UserId) -> Result<i64, ForgeError> {
+    const QUERY: &str = "agent_marketplace.community_versions_of";
+    db.within(QUERY, async {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM forge.agent_part_versions AS v \
+             JOIN forge.agent_parts AS p ON p.id = v.part_id \
+             WHERE p.tier = 'community' AND p.owner_user_id = $1",
+        )
+        .bind(owner.get())
+        .fetch_one(db.pool().executor())
+        .await
+        .map_err(|e| read_query_error(QUERY, e))
+    })
+    .await
+}
+
 /// The person whose username is `name` (`None`: no such person; a bot or
 /// a service account has no community namespace). Plan 16 B4: the owner of
 /// the namespace `@<name>/…`.

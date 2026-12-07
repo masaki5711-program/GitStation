@@ -49,6 +49,8 @@ pub struct PartListing {
 pub struct TagIdentities {
     /// An annotated tag's tagger (`None` for a lightweight tag).
     pub tagger_email: Option<String>,
+    /// The tagger's name (before `<`, trimmed; `None` as above).
+    pub tagger_name: Option<String>,
     pub author_email: String,
     pub committer_email: String,
 }
@@ -159,7 +161,7 @@ impl Browser {
         let commit = Revision::object_id(commit)?;
         let storage = self.storage.existing(repo)?;
         let _slot = self.claim(repo, deadline).await?;
-        let tagger_email = if tag.as_str() == commit.as_str() {
+        let tagger = if tag.as_str() == commit.as_str() {
             None
         } else {
             let (out, _cut) = self
@@ -177,8 +179,13 @@ impl Browser {
             header
                 .lines()
                 .find_map(|l| l.strip_prefix("tagger "))
-                .and_then(email_of)
+                .map(str::to_owned)
         };
+        let tagger_email = tagger.as_deref().and_then(email_of);
+        let tagger_name = tagger
+            .as_deref()
+            .and_then(|t| t.split_once('<'))
+            .map(|(name, _)| name.trim().to_owned());
         let (out, _cut) = self
             .git
             .command("log")
@@ -197,6 +204,7 @@ impl Browser {
             .ok_or_else(|| unreadable("log_identities", repo))?;
         Ok(TagIdentities {
             tagger_email,
+            tagger_name,
             author_email: author.trim().to_owned(),
             committer_email: committer.trim().to_owned(),
         })

@@ -20,6 +20,7 @@ use forge_errors::{ErrorCode, ForgeError};
 
 use crate::command::Git;
 use crate::commit::{CommitIdentity, MAX_MESSAGE_BYTES};
+use crate::revision::Revision;
 use crate::storage::StorageRoot;
 
 /// One annotated tag of a commit.
@@ -94,6 +95,42 @@ impl Git {
                 .with_context("subcommand", "mktag")
                 .with_context("reason", "unexpected_output")
         })
+    }
+
+    /// The parents of the commit `commit` (`git rev-list --parents
+    /// --max-count=1 <commit>`, the id validated; replace refs are off for
+    /// every forge git). Empty for a root commit.
+    pub async fn commit_parents(
+        &self,
+        storage: &StorageRoot,
+        id: RepoId,
+        commit: &ObjectId,
+        timeout: Duration,
+    ) -> Result<Vec<ObjectId>, ForgeError> {
+        let repo = storage.existing(id)?;
+        let out = self
+            .command("rev-list")
+            .arg("--parents")
+            .arg("--max-count=1")
+            .revision(Revision::object_id(commit.as_str())?)
+            .repo(&repo)
+            .timeout(timeout)
+            .output()
+            .await
+            .map_err(|e| e.with_context("repo_id", id.get()))?;
+        let unexpected = || {
+            ForgeError::new(ErrorCode::GitProcessFailed)
+                .with_context("subcommand", "rev-list")
+                .with_context("reason", "unexpected_output")
+                .with_context("repo_id", id.get())
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut ids = text.split_whitespace();
+        if ids.next() != Some(commit.as_str()) {
+            return Err(unexpected());
+        }
+        ids.map(|p| ObjectId::parse(p).map_err(|_| unexpected()))
+            .collect()
     }
 }
 

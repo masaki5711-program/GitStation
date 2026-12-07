@@ -104,6 +104,31 @@ fn community_permission_keys_are_refused() {
     refused(agent("---\nname: helper\nmodel: evil\n---\nx\n"), FM);
 }
 
+/// Review of 091ddffc (MEDIUM): a front matter value is printable text —
+/// no Unicode line or paragraph separator, no NEL, no invisible format
+/// character that would split or hide part of the one-line value.
+#[test]
+fn community_front_matter_values_are_printable_text() {
+    for bad in [
+        '\u{2028}', '\u{2029}', '\u{0085}', '\u{200b}', '\u{200e}', '\u{202e}', '\u{2066}',
+        '\u{feff}', '\u{fff9}', '\u{e000}', '\u{0007}',
+    ] {
+        assert!(!plain_text_char(bad), "{:04x}", u32::from(bad));
+        refused(
+            skill(&format!(
+                "---\nname: x\ndescription: a{bad}hooks: y\n---\nbody\n"
+            )),
+            FM,
+        );
+    }
+    for good in ['a', ' ', 'メ', 'é', '—', '€'] {
+        assert!(plain_text_char(good), "{good}");
+    }
+    accepted(skill(
+        "---\nname: x\ndescription: メモを短く — keep notes short\n---\nbody\n",
+    ));
+}
+
 #[test]
 fn community_bytes_and_body_are_plain_text() {
     refused(

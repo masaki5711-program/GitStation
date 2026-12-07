@@ -242,3 +242,43 @@ fn the_tag_object_refuses_what_git_would_misread() {
     let ok = String::from_utf8(tag_object(&base("refs/tags/x", "m")).expect("ok")).expect("utf8");
     assert!(ok.ends_with("\n\nm\n"), "{ok}");
 }
+
+/// Review of 091ddffc: a resumed authoring records `main` from the
+/// commit's parent.
+#[tokio::test]
+async fn commit_parents_names_the_parent_or_none() {
+    let f = fixture().await;
+    let root = root_commit(&f, "a\n").await;
+    assert!(f
+        .git
+        .commit_parents(&f.root, f.id, &root, T)
+        .await
+        .expect("root")
+        .is_empty());
+    let path = FilePath::parse("notes/part.toml").expect("path");
+    let alice = ident("alice");
+    let child = f
+        .git
+        .write_tree_change(
+            &f.root,
+            f.id,
+            &ObjectsChange {
+                parent: Some(&root),
+                writes: &[(path, b"b\n".as_slice())],
+                removes: &[],
+                message: "second",
+                author: &alice,
+                committer: &alice,
+            },
+            T,
+        )
+        .await
+        .expect("child");
+    assert_eq!(
+        f.git
+            .commit_parents(&f.root, f.id, &child, T)
+            .await
+            .expect("child"),
+        vec![root]
+    );
+}

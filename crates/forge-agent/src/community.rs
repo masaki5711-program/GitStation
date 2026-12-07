@@ -27,6 +27,29 @@ pub const MODELS: [&str; 4] = ["sonnet", "opus", "haiku", "inherit"];
 const VALUE_FIRST: &str = "{[&*!|>'\"?@%`#-:,";
 const MAX_VALUE: usize = 1024;
 
+/// Whether `c` may stand in one line of plain text (a front matter value,
+/// a browser-authored description): printable characters only — no
+/// control character (C0, DEL, C1 with NEL U+0085), no Unicode line or
+/// paragraph separator (U+2028, U+2029), no invisible format character
+/// that could split or hide part of a line (zero-width U+200B–U+200F,
+/// bidirectional embeddings and isolates U+202A–U+202E, U+2060–U+206F,
+/// the byte-order mark U+FEFF, interlinear annotations U+FFF9–U+FFFB), no
+/// private-use, surrogate-free non-character or unassigned-plane code
+/// point (U+E000–U+F8FF, U+FDD0–U+FDEF, `…FFFE`/`…FFFF`, planes 15–16).
+pub fn plain_text_char(c: char) -> bool {
+    let u = u32::from(c);
+    !(c.is_control()
+        || matches!(u, 0x2028 | 0x2029 | 0xFEFF)
+        || (0x200B..=0x200F).contains(&u)
+        || (0x202A..=0x202E).contains(&u)
+        || (0x2060..=0x206F).contains(&u)
+        || (0xFFF9..=0xFFFB).contains(&u)
+        || (0xE000..=0xF8FF).contains(&u)
+        || (0xFDD0..=0xFDEF).contains(&u)
+        || (u & 0xFFFE) == 0xFFFE
+        || u >= 0xF_0000)
+}
+
 fn refused(reason: &'static str, path: &str) -> Problem {
     Problem::about(ErrorCode::CommunityCapabilityNotAllowed, reason, path)
 }
@@ -74,7 +97,7 @@ fn line_allowed(kind: Kind, line: &str, seen: &mut Vec<String>) -> bool {
         .next()
         .is_some_and(|c| !c.is_whitespace() && !c.is_control() && !VALUE_FIRST.contains(c))
         && value.len() <= MAX_VALUE
-        && !value.chars().any(char::is_control)
+        && value.chars().all(plain_text_char)
         && !value.contains(" #")
         && !value.contains(": ")
         && !value.ends_with(char::is_whitespace);
