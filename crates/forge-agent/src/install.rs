@@ -19,13 +19,17 @@
 //! current lock's parts install that the export no longer has is removed
 //! under the same rule (an edited one is a conflict too). `custom` files
 //! stay where they are.
+//!
+//! A committed lock is input, not proof: an entry outside the install area
+//! (`check_install_path`) or whose digest cannot be checked is
+//! `lock_unreadable` and is never written over or removed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use forge_errors::ErrorCode;
 
 use crate::lock::LOCK_PATH;
-use crate::{case_key, verify_lock, KeyRing, Lock, Problem};
+use crate::{case_key, check_install_path, verify_lock, KeyRing, Lock, Problem};
 
 /// What an install writes and removes (each by the export's spelling).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -55,25 +59,39 @@ pub fn plan_install(
     let current = present.get(LOCK_PATH).map(|b| Lock::parse(b));
     let (managed, changed): (BTreeSet<String>, BTreeSet<String>) = match &current {
         Some(Ok(lock)) => {
-            let managed = lock
-                .parts
-                .iter()
-                .flat_map(|p| p.files.iter().map(|f| case_key(&f.path)))
-                .collect();
+            // A committed lock is input, not proof: an entry outside the
+            // install area is never managed (never written over, never
+            // removed) and refuses the plan.
+            let mut managed = BTreeSet::new();
+            for f in lock.parts.iter().flat_map(|p| p.files.iter()) {
+                if check_install_path(&f.path).is_ok() {
+                    managed.insert(case_key(&f.path));
+                } else {
+                    problems.push(conflict("lock_unreadable", &f.path));
+                }
+            }
             // Only the files' bytes matter here (the signatures were the
-            // previous install's to check): an empty ring, and only the
-            // `file_changed` findings are read.
+            // previous install's to check): an empty ring. Fail closed: any
+            // finding about a managed file but `file_missing` — edited bytes,
+            // a digest that is not hex, a path listed twice — means the file
+            // cannot be shown unchanged.
             let tree: BTreeMap<String, Vec<u8>> = present
                 .iter()
                 .filter(|(p, _)| p.as_str() != LOCK_PATH)
                 .map(|(p, b)| (p.clone(), b.clone())) // clone: the check reads its own tree
                 .collect();
-            let changed = verify_lock(lock, &KeyRing::default(), &tree)
-                .problems
-                .into_iter()
-                .filter(|p| p.reason == "file_changed")
-                .filter_map(|p| p.subject.map(|s| case_key(&s)))
-                .collect();
+            let mut changed = BTreeSet::new();
+            for p in verify_lock(lock, &KeyRing::default(), &tree).problems {
+                let Some(subject) = p.subject else { continue };
+                let key = case_key(&subject);
+                if p.reason == "file_missing" || !managed.contains(&key) {
+                    continue;
+                }
+                if p.reason != "file_changed" {
+                    problems.push(conflict("lock_unreadable", &subject));
+                }
+                changed.insert(key);
+            }
             (managed, changed)
         }
         Some(Err(_)) => {

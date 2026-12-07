@@ -223,3 +223,88 @@ fn install_over_its_own_lock_replaces_and_removes_unchanged_files() {
     let problems = plan_install(&export_files(), &broken).unwrap_err();
     assert!(problems.iter().any(|p| p.reason == "lock_unreadable"));
 }
+
+/// The old build's tree with one lock entry rewritten (review of P2: a
+/// committed lock is input, not proof).
+fn tampered_lock(from: &str, to: &str) -> BTreeMap<String, Vec<u8>> {
+    let old = build(
+        &[
+            parts()[0].clone(),
+            part(
+                "old-skill",
+                "skill",
+                &[],
+                &[(".claude/skills/old/SKILL.md", "# Old\n")],
+            ),
+        ],
+        NO_PROJECT,
+    );
+    let mut present = old.written();
+    let lock = String::from_utf8(present[LOCK_PATH].clone()).unwrap();
+    assert!(lock.contains(from), "{lock}");
+    present.insert(LOCK_PATH.to_owned(), lock.replace(from, to).into_bytes());
+    present
+}
+
+#[test]
+fn a_lock_entry_outside_the_install_area_is_never_removed() {
+    for outside in ["src/main.rs", ".git/config", "scripts/run.sh"] {
+        let mut present = tampered_lock(".claude/skills/old/SKILL.md", outside);
+        present.remove(".claude/skills/old/SKILL.md");
+        present.insert(outside.to_owned(), b"# Old\n".to_vec());
+        let problems = plan_install(&export_files(), &present).unwrap_err();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.code == ErrorCode::InstallTargetConflict
+                    && p.reason == "lock_unreadable"
+                    && p.subject.as_deref() == Some(outside)),
+            "{outside}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lock_entry_whose_digest_cannot_be_checked_is_a_conflict() {
+    let old = tampered_lock(".claude/skills/old/SKILL.md", ".claude/skills/old/SKILL.md");
+    let lock = String::from_utf8(old[LOCK_PATH].clone()).unwrap();
+    let hex = sha256(b"# Old\n")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    assert!(lock.contains(&hex), "{lock}");
+    let mut present = old.clone();
+    present.insert(
+        LOCK_PATH.to_owned(),
+        lock.replace(&hex, &"z".repeat(64)).into_bytes(),
+    );
+    let problems = plan_install(&export_files(), &present).unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.reason == "lock_unreadable"
+            && p.subject.as_deref() == Some(".claude/skills/old/SKILL.md")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn windows_reserved_names_are_not_install_paths() {
+    for bad in [
+        ".claude/con",
+        ".claude/CON.md",
+        ".claude/skills/nul/SKILL.md",
+        ".claude/Aux.json",
+        ".claude/prn.txt",
+        ".claude/com1",
+        ".claude/LPT9.md",
+        ".claude/com¹.md",
+    ] {
+        assert!(check_install_path(bad).is_err(), "{bad}");
+    }
+    for good in [
+        ".claude/console.md",
+        ".claude/com10.md",
+        ".claude/auxiliary/a.md",
+    ] {
+        assert_eq!(check_install_path(good), Ok(()), "{good}");
+    }
+}
