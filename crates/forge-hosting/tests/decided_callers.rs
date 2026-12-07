@@ -22,6 +22,19 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The one listed exception (plan 16 §11.2 P1): the browser part author
+/// creates the caller's private `<login>/agent-parts` project inside
+/// forge-marketplace, which may not depend on forge-hosting (feature crates
+/// never depend on each other). It may call only the project create command,
+/// and its closure must decide again with `Authorized::reconfirm`.
+fn reconfirmed_exception(krate: &str, file: &Path, text: &str, hits: &[&String]) -> bool {
+    let create = format!("{}{}{}", "create", "_decided", "(");
+    krate == "forge-marketplace"
+        && file.ends_with(Path::new("src").join("authoring.rs"))
+        && hits.iter().all(|h| **h == create)
+        && text.contains(".reconfirm(")
+}
+
 #[test]
 fn only_forge_hosting_calls_the_decided_commands() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -71,9 +84,14 @@ fn only_forge_hosting_calls_the_decided_commands() {
         rust_files(&dir, &mut files);
         for file in files {
             let text = std::fs::read_to_string(&file).expect("read");
-            if needles.iter().any(|n| text.contains(n.as_str())) {
-                offenders.push(file.display().to_string());
+            let hits: Vec<&String> = needles
+                .iter()
+                .filter(|n| text.contains(n.as_str()))
+                .collect();
+            if hits.is_empty() || reconfirmed_exception(&name, &file, &text, &hits) {
+                continue;
             }
+            offenders.push(file.display().to_string());
         }
     }
     assert!(
