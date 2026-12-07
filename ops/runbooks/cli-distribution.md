@@ -5,8 +5,22 @@ GitStation の画面（`/-/cli`。サインインしていなくても開ける�
 で配布する `gstn` の置き場所と、配布できないときの調べ方。
 
 2026-12-07 から（ADR-0042 の Amendment）、2 つの API は**公開**（`ClientDownload`、サインイン不要）。
-クライアントのアドレスごとに 2 つを合わせて 1 分 60 回まで（超えると `429 FG-WEB-0010 route=client_download`）。
+制限（`DownloadGate`、超えると `429 FG-WEB-0010 route=client_download` と warn のログ `forge.clients.download_limited`）:
+クライアントのアドレスごとに 2 つを合わせて 1 分 60 回（`reason=per_client`）、全体で 1 分 600 回（`reason=global`）、
+バイナリの同時ダウンロード 8 本（`reason=in_flight`）。
 インストールはトークンを使わず、サインインは `gstn setup`（Runbook `pc-connection`）だけ。
+
+**プロキシ（nginx）の後ろでは `server.trusted_proxies` を必ず設定する**（手順は Runbook `linux-install`・`connections`）。
+無いと全 PC がプロキシの 1 アドレスに数えられ、`reason=per_client` が `key_class=proxy` で出る。
+
+### 429（`forge.clients.download_limited`）の読み方
+
+| `reason` / `key_class` | 意味と対処 |
+|------------------------|------------|
+| `per_client` / `proxy` | プロキシの後ろで `trusted_proxies` が無い。設定する（承認が要る設定変更） |
+| `per_client` / `client` | 1 台の PC が繰り返している（スクリプトのループなど）。`request_id` から利用者に確かめる |
+| `global` | 全体で 1 分 600 回を超えた。一斉の展開なら時間をずらす。心当たりがなければ大量の取得を疑い、アクセスログで送信元を見る |
+| `in_flight` | バイナリを同時に 8 本流している。遅い回線が枠を持ち続けていないか、`forge.clients.download_incomplete` と合わせて見る |
 
 ## 1 行インストーラー（ADR-0042）
 
@@ -40,7 +54,7 @@ GitStation の画面（`/-/cli`。サインインしていなくても開ける�
 
 | 出たメッセージ | 原因と対処 |
 |----------------|------------|
-| `HTTP 429` | 同じアドレスから 1 分に 60 回を超えた（`FG-WEB-0010 route=client_download`）。1 分待つ。nginx の後ろで多くの PC が同時に入れるなら、`server.trusted_proxies` の設定を確かめる（無いと全員が 1 つのバケツ） |
+| `HTTP 429` | 配布の制限に当たった（`FG-WEB-0010 route=client_download`）。1 分待つ。理由はログ `forge.clients.download_limited` の `reason`（上の表） |
 | 「サインイン（gstn setup）が終わりませんでした」 | gstn は入っている。承認しなかった・時間切れ・ブラウザーなし。`gstn setup`（ブラウザーなしは `gstn setup --device-code`）をやり直す。Runbook `pc-connection` |
 | `HTTP 404` / 「配布していません」 | その対象がイメージに無い（下の FG-WEB-0012 を調べる） |
 | 「SHA-256 が一致しません」 | 途中の書き換えか、ファイルが壊れている。何も置いていない。下の FG-WEB-0013 の手順で置き場所を確かめる。`http://` の試験サーバーなら経路も疑う |

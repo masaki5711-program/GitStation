@@ -143,7 +143,7 @@
   { "action": "RunnerJobComplete", "allow": 2, "deny": 20, "public": false, "git_operation": false },
   { "action": "AuditRead", "allow": 4, "deny": 17, "public": false, "git_operation": false },
   { "action": "UserSelfRead", "allow": 5, "deny": 18, "public": false, "git_operation": false },
-  { "action": "ClientDownload", "allow": 7, "deny": 13, "public": true, "git_operation": false },
+  { "action": "ClientDownload", "allow": 10, "deny": 13, "public": true, "git_operation": false },
   { "action": "SessionRead", "allow": 3, "deny": 20, "public": false, "git_operation": false },
   { "action": "SessionList", "allow": 2, "deny": 19, "public": false, "git_operation": false },
   { "action": "SessionRevoke", "allow": 2, "deny": 23, "public": false, "git_operation": false },

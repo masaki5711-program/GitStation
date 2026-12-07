@@ -48,9 +48,12 @@ pub(crate) const CLIENT_ROWS: &[Row] = &[
     row(W::Anonymous, Allow),
     row(W::Disabled, Allow),
     row(W::Developer, Allow),
+    row(W::DisabledAdmin, Allow),
     row(W::Admin, Allow),
     row(W::DevTokenApi, Allow),
+    row(W::OwnerTokenReadApi, Allow),
     row(W::DevTokenReadRepository, Allow),
+    row(W::DevTokenWriteRepository, Allow),
     row(W::AgentTokenReadApi, Allow),
     // A runner and a job download nothing through the API.
     row(W::Runner, deny(E::Forbidden)),

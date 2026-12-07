@@ -150,10 +150,11 @@ pub struct AppState {
     /// Failed `user_code` lookups (pending / decide) per signed-in person
     /// (`FG-WEB-0010`): a session cannot walk the code space.
     pub device_code_failures: Arc<routes::namespaces::CallerLimiter>,
-    /// The `gstn` distribution's limit per client address (public since
-    /// 2026-12-07, ADR-0042 amendment; `FG-WEB-0010`): the list and the
-    /// binary count together.
-    pub client_download_limiter: Arc<routes::auth::LoginLimiter>,
+    /// The `gstn` distribution's limits (public since 2026-12-07, ADR-0042
+    /// amendment; `FG-WEB-0010 route=client_download`): per client address
+    /// and for everyone (the list and the binary together), and the binary
+    /// bodies streaming at once.
+    pub client_download_gate: Arc<routes::clients::DownloadGate>,
     /// `server.trusted_proxies`: the peers whose `X-Forwarded-For` names
     /// the client (`crate::server::client_addr`). Empty: none.
     pub trusted_proxies: Arc<[forge_core::deploy::IpNet]>,
@@ -260,9 +261,7 @@ impl AppState {
                 routes::devices::TOKEN_LIMIT,
             )),
             device_code_failures: Arc::new(routes::devices::code_failure_limiter()),
-            client_download_limiter: Arc::new(routes::auth::LoginLimiter::new(
-                routes::clients::DOWNLOAD_LIMIT,
-            )),
+            client_download_gate: Arc::default(),
             trusted_proxies: Arc::from(Vec::new()),
             resolve_limiter: Arc::default(),
             search_limiter: Arc::new(routes::directory::search_limiter()),
@@ -291,6 +290,13 @@ impl AppState {
     #[must_use]
     pub fn with_clients(mut self, clients: routes::clients::ClientDist) -> Self {
         self.clients = Some(Arc::new(clients));
+        self
+    }
+
+    /// Other limits of the `gstn` distribution than the defaults (tests).
+    #[must_use]
+    pub fn with_download_gate(mut self, gate: routes::clients::DownloadGate) -> Self {
+        self.client_download_gate = Arc::new(gate);
         self
     }
 

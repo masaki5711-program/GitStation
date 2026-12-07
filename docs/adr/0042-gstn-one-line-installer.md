@@ -99,10 +99,14 @@ git の設定も手作業で、非エンジニアを含む利用者の最初の�
    匿名・無効のアカウント・Developer・Admin・`api` / `read_repository` / エージェントのトークンが Allow。
    ランナーとジョブは今まで通り Deny（それぞれの arm が `CiRule::Denied` で断る）。人の代理は forge-web が
    公開ルートの前で断る（`FG-AUTH-0003`）。
-2. **回数の制限**: 2 つのルートを合わせて、クライアントのアドレスごとに 1 分 60 回（`clients::DOWNLOAD_LIMIT`、
-   超えたら `429 FG-WEB-0010 route=client_download`、`Retry-After` 付き）。クライアントのアドレスは
-   plan 24 と同じ `server.trusted_proxies` を考えた値（`crate::server::client_addr`）。インストール 1 回で 2 回使うので、
-   1 つのアドレスから 1 分に 30 台。`trusted_proxies` を設定していない nginx の後ろでは全員が 1 つのバケツになる。
+2. **回数の制限**（`clients::DownloadGate`。サインインの制限とは別の表）: 超えたら
+   `429 FG-WEB-0010 route=client_download`（`Retry-After` 付き）と warn のログ `forge.clients.download_limited`
+   （`reason`、`key_class`。アドレスそのものは出さない）。
+   - クライアントのアドレスごとに、2 つのルートを合わせて 1 分 60 回（`reason=per_client`）。アドレスは plan 24 と同じ
+     `server.trusted_proxies` を考えた値（`crate::server::client_addr`）。インストール 1 回で 2 回使うので、1 つのアドレスから
+     1 分に 30 台。`trusted_proxies` を設定していない nginx の後ろでは全員が 1 つのバケツになる（`key_class=proxy`）。
+   - 全体で 1 分 600 回（`reason=global`）。アドレスを変え続けて表から古いバケツを追い出しても、ここで止まる。
+   - バイナリの本文を同時に流すのは 8 本まで（`reason=in_flight`、`Retry-After: 5`）。本文が終わるか切れるまで枠を持つ。
 3. **スクリプトはトークンを聞かない**。`Authorization` ヘッダーも `gstn auth login --with-token` も無くなった。
    SHA-256 の照合（一覧・`X-Checksum-Sha256`・ファイル）とリダイレクトを追わないことは変わらない。
    置いて設定を書いたあと、**`gstn setup`（plan 24、ADR-0044）がただ 1 つのサインインの手順**になる。
@@ -122,5 +126,9 @@ git の設定も手作業で、非エンジニアを含む利用者の最初の�
   長く生きる個人のトークンを PC に置く理由がなくなった。サインインの道を 1 本にまとめる。
 
 ### 新しいリスク
-- 誰でも（社内のネットワークから）バイナリを取れる。中身は公開してよいもので、配布の帯域はアドレスごとの
-  回数の制限で抑える。gstn は取っただけでは何もできない（承認が要る）。
+- 誰でも（社内のネットワークから）バイナリを取れる。中身は公開してよいもので、配布の帯域は上の制限で抑える。
+  gstn は取っただけでは何もできない（承認が要る）。
+- 一覧の `version`・`size`・`sha256` も匿名で見える（どの版を配っているかが分かる）。秘密ではないので受け入れる。
+- **SHA-256 が確かめるのは「一覧と同じものが届いた」ことだけ**（壊れた・途中で切れたファイルを止める）。一覧もバイナリも
+  同じ経路で届くので、経路を書き換えられる相手には効かない。改ざんを防ぐのは TLS。`http://` のサーバーはインストーラーが
+  警告して `allow_http = true` を書く今の扱いのままだが、**試験サーバー以外では https が必須**。
