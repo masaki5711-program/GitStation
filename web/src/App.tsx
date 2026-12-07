@@ -17,6 +17,7 @@ import {
   AdminRedirect,
   ConnectDevice,
   ConnectPc,
+  MarketplaceAuthor,
   MarketplacePart,
   MarketplaceScreen,
   NotesScreen,
@@ -77,6 +78,7 @@ export function AppRoutes() {
         <Route path="-/connect/device" element={<ConnectDevice />} />
         <Route path="-/marketplace" element={<MarketplaceScreen />} />
         <Route path="-/marketplace/:slug" element={<MarketplacePart />} />
+        <Route path="-/marketplace/-/author" element={<MarketplaceAuthor />} />
         <Route path="-/*" element={<NotFound />} />
         <Route path="*" element={<NamespaceRoute />} />
       </Route>

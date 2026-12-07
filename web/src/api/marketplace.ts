@@ -21,7 +21,7 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { roleRank } from './fileCommits';
-import { call, type ApiClient } from './client';
+import { ApiFailure, call, type ApiClient } from './client';
 import { useApi } from './context';
 import { projectQuery } from './namespaces';
 import type { components } from './schema.gen';
@@ -37,6 +37,8 @@ export type BuildRecord = S['BuildRecordBody'];
 export type Recommendation = S['RecommendBody'];
 export type SelectionItem = S['SelectionItem'];
 export type SuggestedPart = S['SuggestedBody'];
+export type DraftVerdict = S['DraftVerdictBody'];
+export type Authored = S['AuthoredBody'];
 export type RecommendLlm = S['RecommendLlmBody'];
 export type Updates = S['UpdatesBody'];
 export type UpdatePart = S['UpdatePartBody'];
@@ -116,7 +118,7 @@ export function communitySlug(slug: string): { user: string; name: string } | nu
 export const COMMUNITY_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
 /** Namespaces nobody publishes into (the server and the database refuse them too). */
-export const RESERVED_NAMESPACES: readonly string[] = ['forge', 'admin', 'official', 'gitstation', 'system'];
+export const RESERVED_NAMESPACES: readonly string[] = ['forge', 'admin', 'official', 'gitstation', 'system', 'drafts'];
 
 /** May `username` own a community namespace? (`.`, `_` and the reserved names cannot.) */
 export function hasCommunityNamespace(username: string): boolean {
@@ -484,4 +486,138 @@ export function useAskUpdate(project: number) {
 export function updateChanges(parts: readonly UpdatePart[]): UpdatePart[] {
   const changed = parts.filter((p) => p.locked_revoked || p.locked_version !== p.next_version);
   return [...changed.filter((p) => p.locked_revoked), ...changed.filter((p) => !p.locked_revoked)];
+}
+
+// Plan 16 §11.2 P1: writing a part in the browser.
+
+/** The kinds a part written in the browser may have. */
+export const AUTHOR_KINDS = ['skill', 'command', 'agent', 'rule'] as const;
+export type AuthorKind = (typeof AUTHOR_KINDS)[number];
+
+export function parseAuthorKind(value: string | null | undefined): AuthorKind | null {
+  return AUTHOR_KINDS.find((k) => k === value) ?? null;
+}
+
+/** What the person writes (the server adds the front matter and part.toml). */
+export interface PartDraft {
+  kind: AuthorKind;
+  name: string;
+  description: string;
+  body: string;
+  version: string;
+}
+
+/** The Markdown file of a part of `kind` named `name`, inside the part. */
+export function authorFile(kind: AuthorKind, name: string): string {
+  switch (kind) {
+    case 'skill':
+      return `.claude/skills/${name}/SKILL.md`;
+    case 'command':
+      return `.claude/commands/${name}.md`;
+    case 'agent':
+      return `.claude/agents/${name}.md`;
+    case 'rule':
+      return `.claude/rules/${name}.md`;
+  }
+}
+
+/** The description and the body of a Markdown file the server wrote
+ * (its narrow front matter: `name:` and `description:` lines only). */
+export function splitFrontMatter(text: string): { description: string; body: string } {
+  const plain = text.replace(/\r\n/g, '\n');
+  const m = /^---\n([\s\S]*?)\n---\n?/.exec(plain);
+  if (m === null) return { description: '', body: plain };
+  const line = (m[1] ?? '').split('\n').find((l) => l.startsWith('description:'));
+  return {
+    description: line === undefined ? '' : line.slice('description:'.length).trim(),
+    body: plain.slice(m[0].length),
+  };
+}
+
+/** The next patch version of `x.y.z` (`null` for anything else). */
+export function bumpPatch(version: string): string | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (m === null) return null;
+  return `${m[1] ?? '0'}.${m[2] ?? '0'}.${String(Number(m[3] ?? '0') + 1)}`;
+}
+
+/** The server's verdict on a draft (writes nothing). `null` keeps it idle. */
+export function useDraftCheck(draft: PartDraft | null) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ['part-draft-check', draft],
+    enabled: draft !== null,
+    staleTime: 30_000,
+    queryFn: ({ signal }) =>
+      call(() =>
+        api.POST('/api/v1/community-parts/drafts/check', {
+          signal,
+          body: {
+            kind: draft?.kind ?? 'skill',
+            name: draft?.name ?? '',
+            description: draft?.description ?? '',
+            body: draft?.body ?? '',
+            version: draft?.version ?? '',
+          },
+        }),
+      ),
+  });
+}
+
+/** The latest version of `@<user>/<name>` as a draft to edit: its kind,
+ * description and body read back from its commit, the version bumped.
+ * `null` when the part does not exist yet. */
+export function useLatestDraft(user: string, name: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ['part-latest-draft', user, name],
+    enabled: user !== '' && name !== '',
+    queryFn: async ({ signal }): Promise<PartDraft | null> => {
+      const part = await call(() =>
+        api.GET('/api/v1/community-parts/{user}/{name}', { signal, params: { path: { user, name } } }),
+      ).catch((e: unknown) => {
+        if (e instanceof ApiFailure && e.failure.kind === 'api' && e.failure.status === 404) return null;
+        throw e;
+      });
+      const latest = part?.versions[0];
+      const kind = parseAuthorKind(latest?.kind);
+      if (latest === undefined || kind === null) return null;
+      const blob = await call(() =>
+        api.GET('/api/v1/projects/{id}/repository/blob', {
+          signal,
+          params: {
+            path: { id: latest.source_project_id },
+            query: { ref: latest.source_sha, path: `${name}/${authorFile(kind, name)}` },
+          },
+        }),
+      );
+      const { description, body } = splitFrontMatter(blob.content ?? '');
+      return { kind, name, description, body, version: bumpPatch(latest.version) ?? latest.version };
+    },
+  });
+}
+
+/** Write `@<user>/<name>` into `<user>/agent-parts` and publish it. */
+export function useAuthor() {
+  const api = useApi();
+  const invalidate = useInvalidateParts();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { user: string; draft: PartDraft }) =>
+      call(() =>
+        api.POST('/api/v1/community-parts/{user}/{name}/author', {
+          params: { path: { user: v.user, name: v.draft.name } },
+          body: {
+            kind: v.draft.kind,
+            description: v.draft.description,
+            body: v.draft.body,
+            version: v.draft.version,
+          },
+        }),
+      ),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['part-latest-draft'] });
+      await invalidate();
+    },
+  });
 }

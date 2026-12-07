@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 
 import {
+  communitySlug,
   mayManageParts,
   mayPromote,
   mayRevoke,
@@ -34,7 +35,7 @@ import { PageHeader } from '../../ui/PageHeader';
 import { Denied } from '../settings/common';
 import settings from '../settings/Settings.module.css';
 import styles from './Marketplace.module.css';
-import { MARKETPLACE_PATH } from './MarketplaceScreen';
+import { MARKETPLACE_PATH, authorUrl } from './MarketplaceScreen';
 
 /** `/-/marketplace/:slug`: the part the address names. */
 export function PartRoute() {
@@ -102,6 +103,13 @@ export function PartScreen({ slug }: { slug: string }) {
         <p className={styles.meta}>{t('market.community.owner', { user: versions[0].owner_username })}</p>
       )}
       {community && <p className={styles.warning}>{t('market.community.unreviewed')}</p>}
+      {community && versions[0]?.owner_username === session.user.username && communitySlug(slug) !== null && (
+        <p>
+          <Link to={authorUrl(communitySlug(slug)?.name)} className={controls.button}>
+            {t('market.author.newVersion')}
+          </Link>
+        </p>
+      )}
 
       <section className={styles.section} aria-labelledby="part-versions">
         <h2 id="part-versions" className={styles.sectionTitle}>
