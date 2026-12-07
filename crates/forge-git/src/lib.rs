@@ -90,6 +90,8 @@ pub mod secret_scan;
 pub mod smart_http;
 pub mod storage;
 mod stream;
+// Plan 16 §11.2 P1: annotated tags (`git mktag`).
+pub mod tag;
 /// A git that never answers, for tests that need a certain timeout (this
 /// crate's and, with `test-support`, other crates' tests).
 #[cfg(any(test, feature = "test-support"))]

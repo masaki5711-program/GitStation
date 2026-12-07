@@ -2190,6 +2190,79 @@
         ],
         "type": "object"
       },
+      "AuthorRequest": {
+        "additionalProperties": false,
+        "description": "`POST …/{user}/{name}/author`.",
+        "properties": {
+          "body": {
+            "description": "The Markdown body (at most 64 KiB).",
+            "type": "string"
+          },
+          "description": {
+            "description": "One line, 1..=300 characters.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "skill, command, agent or rule (a published part keeps its kind).",
+            "type": "string"
+          },
+          "version": {
+            "description": "`x.y.z`, not published yet.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "description",
+          "body",
+          "version"
+        ],
+        "type": "object"
+      },
+      "AuthoredBody": {
+        "additionalProperties": false,
+        "description": "The published version and where it was written.",
+        "properties": {
+          "commit": {
+            "description": "The commit on `main` the tag names.",
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project_path": {
+            "description": "`<user>/agent-parts`.",
+            "type": "string"
+          },
+          "repository_created": {
+            "description": "The parts repository was created by this request.",
+            "type": "boolean"
+          },
+          "resumed": {
+            "description": "An earlier request had written the commit and tag; this one finished\nthe publication.",
+            "type": "boolean"
+          },
+          "tag": {
+            "description": "`<name>/v<version>`.",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/AgentPartVersionDetailBody"
+          }
+        },
+        "required": [
+          "version",
+          "project_path",
+          "project_id",
+          "commit",
+          "tag",
+          "repository_created",
+          "resumed"
+        ],
+        "type": "object"
+      },
       "AutoMergeBody": {
         "additionalProperties": false,
         "description": "A project's auto-merge.",
@@ -7476,6 +7549,131 @@
           "current_revision",
           "versions",
           "incomplete"
+        ],
+        "type": "object"
+      },
+      "DraftCheckRequest": {
+        "additionalProperties": false,
+        "description": "`POST …/drafts/check`.",
+        "properties": {
+          "body": {
+            "description": "The Markdown body after the front matter (at most 64 KiB).",
+            "type": "string"
+          },
+          "description": {
+            "description": "One line, 1..=300 characters (the front matter's `description`).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "skill, command, agent or rule.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The part's name: `[a-z0-9-]`, 1..=64, the slug is `@<you>/<name>`.",
+            "type": "string"
+          },
+          "version": {
+            "description": "`x.y.z`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "description",
+          "body",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DraftFileBody": {
+        "additionalProperties": false,
+        "description": "One file the server writes.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The path inside the part (`part.toml`, `.claude/…`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "type": "object"
+      },
+      "DraftProblemBody": {
+        "additionalProperties": false,
+        "description": "One problem the publication would refuse.",
+        "properties": {
+          "error_code": {
+            "description": "`FG-AGENT-0018`, `FG-AGENT-0001`, …",
+            "type": "string"
+          },
+          "message": {
+            "description": "The code's user message in the request's language.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The machine reason (`community_destructive_instruction`, …).",
+            "type": "string"
+          },
+          "subject": {
+            "description": "What it is about (a rule and line, a key, a path), when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "error_code",
+          "reason",
+          "subject",
+          "message"
+        ],
+        "type": "object"
+      },
+      "DraftVerdictBody": {
+        "additionalProperties": false,
+        "description": "The check's answer.",
+        "properties": {
+          "digest": {
+            "description": "`sha256:<hex>` when the part parsed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/DraftFileBody"
+            },
+            "type": "array"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/DraftProblemBody"
+            },
+            "type": "array"
+          },
+          "publishable": {
+            "description": "No problem: publishing would take it.",
+            "type": "boolean"
+          },
+          "slug": {
+            "description": "`@<you>/<name>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "publishable",
+          "digest",
+          "files",
+          "problems"
         ],
         "type": "object"
       },
@@ -18524,6 +18722,44 @@
         "x-forge-action": "WebShell"
       }
     },
+    "/-/marketplace/-/author": {
+      "get": {
+        "operationId": "get_marketplace_author",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: write a community part in the browser",
+        "x-forge-action": "WebShell"
+      },
+      "head": {
+        "operationId": "head_marketplace_author",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: write a community part in the browser",
+        "x-forge-action": "WebShell"
+      }
+    },
     "/-/marketplace/{slug}": {
       "get": {
         "operationId": "get_marketplace_slug",
@@ -21010,6 +21246,46 @@
         "x-forge-action": "ClientDownload"
       }
     },
+    "/api/v1/community-parts/drafts/check": {
+      "post": {
+        "operationId": "post_api_v1_community_parts_drafts_check",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftVerdictBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Check a community part draft written in the browser ({\"kind\", \"name\", \"description\", \"body\", \"version\"}; kind skill, command, agent or rule): the files the server would write under your own namespace @<you>/<name> (part.toml and the Markdown file with the narrow front matter) and every problem the publication would refuse (the static scan, the community tier's allow-list, the destructive-instruction rules: FG-AGENT-0018, FG-AGENT-0001), publishable when there is none. Writes nothing. Every signed-in account, read_api; 60 a minute (429 FG-WEB-0010); 422 FG-WEB-0006 for a field outside its shape",
+        "x-forge-action": "AgentPartAuthorCheck",
+        "x-forge-max-body-bytes": 262144
+      }
+    },
     "/api/v1/community-parts/{user}/{name}": {
       "get": {
         "operationId": "get_api_v1_community_parts_user_name",
@@ -21055,6 +21331,64 @@
         },
         "summary": "One community agent part @<user>/<name>: every published version, newest first; 404 FG-REPO-0005 without the part (every signed-in account)",
         "x-forge-action": "AgentPartRead"
+      }
+    },
+    "/api/v1/community-parts/{user}/{name}/author": {
+      "post": {
+        "operationId": "post_api_v1_community_parts_user_name_author",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthoredBody"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Write a community part in the browser and publish it ({\"kind\", \"description\", \"body\", \"version\"}): every check of the publication runs first (422 FG-AGENT-0018, 409 FG-AGENT-0012 when the version exists or the part had another kind), then the part goes into your private <you>/agent-parts (created on first use; 503 FG-AGENT-0020 when it cannot be prepared) as one commit on main and the annotated tag <name>/v<version> in one ref transaction, recorded as your push, and is published as an unreviewed community version (201). 503 FG-AGENT-0021 when the record or the publication failed after git: the same request again finishes it. The namespace's owner in a web session only (an agent's token, a personal access token, a service account or a bot: 403); another person's namespace 404, administrators included; 10 an hour (429 FG-WEB-0010)",
+        "x-forge-action": "AgentPartAuthorPublish",
+        "x-forge-max-body-bytes": 262144
       }
     },
     "/api/v1/community-parts/{user}/{name}/versions": {

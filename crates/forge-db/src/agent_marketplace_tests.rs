@@ -575,6 +575,8 @@ async fn community_parts_are_namespaced_owned_and_capability_free() {
     for (sql, message) in [
         (community("@bob/notes", &alice), "username"),
         (community("@admin/notes", &alice), "reserved"),
+        // Plan 16 §11.2 P1: `drafts` is the authoring check's route word.
+        (community("@drafts/notes", &alice), "reserved"),
         (
             format!(
                 "INSERT INTO forge.agent_parts (slug, kind, source_project_id, created_by, tier, \

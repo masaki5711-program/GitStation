@@ -362,6 +362,9 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::CliDoctorProblemsFound
         | ErrorCode::CliPublishTargetMissing
         | ErrorCode::PartTagMoved
+        | ErrorCode::PartAuthoringRepoUnavailable
+        | ErrorCode::PartAuthoringPublishIncomplete
+        | ErrorCode::PartAuthoringLimitReached
         | ErrorCode::DuplicateOpenMergeRequest
         | ErrorCode::PurgePreconditionFailed
         | ErrorCode::MergeabilityNotChecked

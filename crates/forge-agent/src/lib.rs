@@ -57,7 +57,7 @@ pub use base::{
     compile_from_base, resolve_base, BaseBuild, BaseSource, BaseSpec, Slot, SlotDecl,
     MAX_BASE_PARTS, MAX_BASE_SLOTS,
 };
-pub use community::MODELS;
+pub use community::{plain_text_char, MODELS};
 pub use compile::{
     compile, is_merged_path, merge_json, CompileInput, Compiled, CustomFile, SourcePart,
     MAX_MERGE_SOURCE, MAX_SELECTED_PARTS, MERGED_PATHS,

@@ -31,6 +31,11 @@ export const MARKETPLACE_PATH = '/-/marketplace';
 
 export const partUrl = (slug: string) => `${MARKETPLACE_PATH}/${encodeURIComponent(slug)}`;
 
+/** "部品を作る" (plan 16 §11.2 P1): a new part, or a new version of `name`. */
+export const AUTHOR_PATH = `${MARKETPLACE_PATH}/-/author`;
+export const authorUrl = (name?: string) =>
+  name === undefined ? AUTHOR_PATH : `${AUTHOR_PATH}?name=${encodeURIComponent(name)}`;
+
 function listUrl(kind: string | null, channel: string | null, q: string): string {
   const p = new URLSearchParams();
   if (kind !== null) p.set('kind', kind);
@@ -104,9 +109,12 @@ export function MarketplaceScreen() {
         subtitle={t('market.subtitle')}
         actions={
           <>
+            <Link to={AUTHOR_PATH} className={canPublish ? controls.button : controls.primary}>
+              {t('market.author.open')}
+            </Link>
             <button
               type="button"
-              className={canPublish ? controls.button : controls.primary}
+              className={controls.button}
               onClick={() => {
                 setCommunity(true);
               }}

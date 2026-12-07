@@ -488,3 +488,37 @@ async fn an_import_scan_still_refuses_a_secret_in_the_tip_tree() {
     assert_eq!(report.findings[0].path, "id_rsa");
     assert!(report.history.is_empty(), "{report:?}");
 }
+
+/// Review of 091ddffc (HIGH): a blob the server writes itself (no
+/// pre-receive hook runs for `update_refs`) gets the push's refusals —
+/// the size limit and the secret rules, with the push's codes — before it
+/// is written; the allow marker waives a secret as it does on a push.
+#[test]
+fn a_server_written_blob_is_checked_like_a_push() {
+    let key = ["key = AKIA", "Q7ZR2LMX7VB4NT1K\n"].concat();
+    let err = check_new_blob("notes/SKILL.md", key.as_bytes(), 1024).expect_err("secret");
+    assert_eq!(err.code(), ErrorCode::PushSecretDetected);
+    assert!(err
+        .context()
+        .iter()
+        .any(|(k, v)| *k == "first_rule" && v == "aws_access_key_id"));
+    assert!(err
+        .context()
+        .iter()
+        .any(|(k, v)| *k == "first_path" && v == "notes/SKILL.md"));
+    let err = check_new_blob("notes/SKILL.md", &[b'a'; 11], 10).expect_err("large");
+    assert_eq!(err.code(), ErrorCode::PushBlobTooLarge);
+    assert!(err
+        .context()
+        .iter()
+        .any(|(k, v)| *k == "first_rule" && v == "large_blob"));
+    let waived = [key.as_str(), "forge:allow-secret\n"].concat();
+    assert_eq!(
+        check_new_blob("notes/SKILL.md", waived.as_bytes(), 1024).expect("waived"),
+        Some("aws_access_key_id")
+    );
+    assert_eq!(
+        check_new_blob("notes/SKILL.md", b"plain\n", 1024).expect("clean"),
+        None
+    );
+}

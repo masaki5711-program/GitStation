@@ -1897,6 +1897,20 @@ pub(crate) fn decide(
             }
             Ok(())
         }
+        // Plan 16 §11.2 P1: checking a draft writes nothing (every
+        // signed-in account).
+        (Action::AgentPartAuthorCheck, Resource::Instance) => Ok(()),
+        // Writing and publishing a draft from the browser: the namespace's
+        // owner alone, a person in a session (`is_session_only`); another
+        // person's namespace is the invisible part's 404 — administrators
+        // included (a person's parts repository is theirs).
+        (Action::AgentPartAuthorPublish, Resource::Namespace { owner, owner_kind }) => {
+            people_only()?;
+            if *owner_kind != AccountKind::Human || *owner != user {
+                return Err(deny(ErrorCode::NotFound).with_context("reason", "foreign_namespace"));
+            }
+            Ok(())
+        }
         // Revoking a community version: its owner or an administrator.
         (Action::AgentPartRevokeCommunity, Resource::Agent(AgentResource::CommunityPart(part))) => {
             people_only()?;
@@ -2120,6 +2134,8 @@ pub(crate) fn decide(
             | Action::AgentPartRevoke
             | Action::AgentPartPublishCommunity
             | Action::AgentPartRevokeCommunity
+            | Action::AgentPartAuthorCheck
+            | Action::AgentPartAuthorPublish
             | Action::AgentKeyRead
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun

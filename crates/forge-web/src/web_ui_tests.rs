@@ -178,6 +178,8 @@ const SHELL_PATHS: &[&str] = &[
     "/-/marketplace/review-skill",
     // The gstn download page (ADR-0042 amendment 2026-12-07).
     "/-/cli",
+    // Writing a part in the browser (plan 16 §11.2 P1).
+    "/-/marketplace/-/author",
 ];
 
 #[tokio::test]

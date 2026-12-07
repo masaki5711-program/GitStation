@@ -9,8 +9,10 @@ pub mod act_as;
 pub mod agent_builder;
 // Plan 16 A5: the agent marketplace.
 pub mod agent_parts;
+// Plan 16 §11.2 P1: browser part authoring.
 pub mod assets;
 pub mod auth;
+pub mod part_authoring;
 // M4 C9: auto-merge's mode and emergency stops.
 pub mod ai_assets;
 pub mod auto_merge;

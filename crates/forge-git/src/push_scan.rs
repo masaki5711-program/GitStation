@@ -1007,6 +1007,42 @@ fn git_failed(subcommand: &'static str, e: ForgeError) -> ForgeError {
         .with_source(e)
 }
 
+/// The push checks on one blob the **server** is about to write itself
+/// (review of 091ddffc: `Git::update_refs` runs with the empty hooks
+/// directory, so no pre-receive hook sees what a server-side commit adds).
+/// The same refusals as a push, from the same rules: over `max_blob_bytes`
+/// is [`FindingKind::LargeBlob`] (`FG-GIT-0021`), a secret rule
+/// ([`secret_scan::scan`]) is [`FindingKind::Secret`] (`FG-GIT-0022`), each
+/// with the push's log fields (`first_rule`, `first_path`). `Ok(Some(rule))`:
+/// a secret waived by the allow marker (the caller logs the waiver, as the
+/// hook does); binary content is not scanned, as on a push. Pure: call it
+/// before anything is written.
+pub fn check_new_blob(
+    path: &str,
+    content: &[u8],
+    max_blob_bytes: u64,
+) -> Result<Option<&'static str>, ForgeError> {
+    let refused = |kind: FindingKind| {
+        ForgeError::new(kind.code())
+            .with_context("event", "forge.git.push_checked")
+            .with_context("verdict", "refused")
+            .with_context("findings", 1)
+            .with_context("first_rule", kind.rule().to_owned())
+            .with_context("first_path", clean_path(path.as_bytes()))
+    };
+    let size = u64::try_from(content.len()).unwrap_or(u64::MAX);
+    if size > max_blob_bytes {
+        return Err(refused(FindingKind::LargeBlob { size }).with_context("limit", max_blob_bytes));
+    }
+    match secret_scan::scan(content) {
+        SecretScan::Clean | SecretScan::Binary => Ok(None),
+        SecretScan::Allowed(rule) => Ok(Some(rule)),
+        SecretScan::Found(rule) => Err(refused(FindingKind::Secret {
+            rule: rule.to_owned(),
+        })),
+    }
+}
+
 /// A path as the pusher may see it: control characters replaced, cut.
 pub(crate) fn clean_path(raw: &[u8]) -> String {
     let text: String = String::from_utf8_lossy(raw)

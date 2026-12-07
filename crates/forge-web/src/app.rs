@@ -179,6 +179,10 @@ pub struct AppState {
     pub spec_refs_limiter: Arc<routes::namespaces::CallerLimiter>,
     /// Simple editor E1: single-file commits per caller (review E1).
     pub file_commit_limiter: Arc<routes::namespaces::CallerLimiter>,
+    /// Plan 16 §11.2 P1: draft checks (60 a minute) and browser-authored
+    /// publications (10 an hour) per caller (`FG-WEB-0010`).
+    pub part_check_limiter: Arc<routes::namespaces::CallerLimiter>,
+    pub part_author_limiter: Arc<routes::namespaces::CallerLimiter>,
     /// M3 X1: one budget for a whole spec-refs request (`FG-WEB-0002
     /// operation=spec_refs`).
     pub spec_refs_budget: Duration,
@@ -272,6 +276,8 @@ impl AppState {
             act_as_claim_limiter: Arc::new(routes::act_as::claim_limiter()),
             spec_refs_limiter: Arc::new(routes::spec_refs::limiter()),
             file_commit_limiter: Arc::new(routes::file_commit::limiter()),
+            part_check_limiter: Arc::new(routes::part_authoring::check_limiter()),
+            part_author_limiter: Arc::new(routes::part_authoring::author_limiter()),
             spec_refs_budget: routes::spec_refs::BUDGET,
             spec_index_limiter: Arc::new(routes::specs::limiter()),
             spec_index_in_flight: Arc::default(),
@@ -845,6 +851,7 @@ fn notes_routes(registry: Registry<AppState>) -> Registry<AppState> {
 /// promoting and revoking in a person's web session.
 fn agent_part_routes(registry: Registry<AppState>) -> Registry<AppState> {
     use routes::agent_parts as m;
+    use routes::part_authoring as a;
     registry
         .route_with(
             Verb::Get,
@@ -951,6 +958,27 @@ fn agent_part_routes(registry: Registry<AppState>) -> Registry<AppState> {
             m::revoke_community,
         )
         .responds::<m::AgentPartVersionDetailBody>(Verb::Post, m::COMMUNITY_REVOKE)
+        // Plan 16 §11.2 P1: writing a part in the browser.
+        .route_with_body(
+            Verb::Post,
+            a::CHECK,
+            Action::AgentPartAuthorCheck,
+            "Check a community part draft written in the browser ({\"kind\", \"name\", \"description\", \"body\", \"version\"}; kind skill, command, agent or rule): the files the server would write under your own namespace @<you>/<name> (part.toml and the Markdown file with the narrow front matter) and every problem the publication would refuse (the static scan, the community tier's allow-list, the destructive-instruction rules: FG-AGENT-0018, FG-AGENT-0001), publishable when there is none. Writes nothing. Every signed-in account, read_api; 60 a minute (429 FG-WEB-0010); 422 FG-WEB-0006 for a field outside its shape",
+            a::MAX_BODY,
+            a::CheckOf,
+            a::check,
+        )
+        .responds::<a::DraftVerdictBody>(Verb::Post, a::CHECK)
+        .route_with_body(
+            Verb::Post,
+            a::AUTHOR,
+            Action::AgentPartAuthorPublish,
+            "Write a community part in the browser and publish it ({\"kind\", \"description\", \"body\", \"version\"}): every check of the publication runs first (422 FG-AGENT-0018, 409 FG-AGENT-0012 when the version exists or the part had another kind), then the part goes into your private <you>/agent-parts (created on first use; 503 FG-AGENT-0020 when it cannot be prepared) as one commit on main and the annotated tag <name>/v<version> in one ref transaction, recorded as your push, and is published as an unreviewed community version (201). 503 FG-AGENT-0021 when the record or the publication failed after git: the same request again finishes it. The namespace's owner in a web session only (an agent's token, a personal access token, a service account or a bot: 403); another person's namespace 404, administrators included; 10 an hour (429 FG-WEB-0010)",
+            a::MAX_BODY,
+            a::AuthorOf,
+            a::author,
+        )
+        .responds_created::<a::AuthoredBody>(Verb::Post, a::AUTHOR)
 }
 
 /// The agent builder (plan 16 §6 A7, ADR-0032 Amendment A7): a project's
@@ -4199,6 +4227,14 @@ fn shell_routes(mut registry: Registry<AppState>) -> Registry<AppState> {
                 "SPA shell: download the gstn CLI (shown without signing in too)",
                 shell,
             )
+            // Writing a part in the browser (plan 16 §11.2 P1).
+            .route(
+                verb,
+                MARKETPLACE_AUTHOR_PAGE,
+                Action::WebShell,
+                "SPA shell: write a community part in the browser",
+                shell,
+            )
             // Connecting a PC (plan 24 P3, ADR-0044): gstn opens the
             // loopback consent; a PC without a browser shows the device-code
             // entry's address.
@@ -4476,3 +4512,6 @@ pub const MARKETPLACE_PART_PAGE: &str = "/-/marketplace/{slug}";
 /// people not signed in too — the binary is public and `gstn setup` is the
 /// sign-in (the API is `GET /api/v1/clients`).
 pub const CLI_PAGE: &str = "/-/cli";
+/// "部品を作る" (plan 16 §11.2 P1; the API is
+/// `POST /api/v1/community-parts/{user}/{name}/author`).
+pub const MARKETPLACE_AUTHOR_PAGE: &str = "/-/marketplace/-/author";

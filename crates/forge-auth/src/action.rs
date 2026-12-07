@@ -857,6 +857,16 @@ actions! {
     /// Revoke a community part version: its owner or an administrator, a
     /// person in a web session only; anyone else 404.
     AgentPartRevokeCommunity,
+    /// `POST /api/v1/community-parts/drafts/check` (plan 16 §11.2 P1): the
+    /// community verdict on a draft written in the browser — writes
+    /// nothing. Every signed-in account, `read_api`, on the instance.
+    AgentPartAuthorCheck,
+    /// `POST /api/v1/community-parts/{user}/{name}/author` (plan 16 §11.2
+    /// P1): write the draft into the caller's own private
+    /// `<login>/agent-parts` (commit and tag) and publish it as a community
+    /// part. The namespace's owner alone, a person in a web session only;
+    /// another person's namespace is 404, administrators included.
+    AgentPartAuthorPublish,
     /// `GET /api/v1/agent-keys`: the public signing keys, every signed-in
     /// account, `read_api`, on the instance. Managing the keys is never an
     /// HTTP action (`forge admin agent-key` only).
@@ -955,6 +965,7 @@ impl Action {
                 | Action::AgentPartRevoke
                 | Action::AgentPartPublishCommunity
                 | Action::AgentPartRevokeCommunity
+                | Action::AgentPartAuthorPublish
         )
     }
 
@@ -1063,6 +1074,7 @@ impl Action {
                 | Action::AgentPartRevoke
                 | Action::AgentPartPublishCommunity
                 | Action::AgentPartRevokeCommunity
+                | Action::AgentPartAuthorPublish
                 | Action::AgentBuilderCompile
         )
     }
@@ -1132,6 +1144,7 @@ impl Action {
             | Action::AgentPartRevoke
             | Action::AgentPartPublishCommunity
             | Action::AgentPartRevokeCommunity
+            | Action::AgentPartAuthorPublish
             | Action::OidcBackchannelLogout => None,
             // M3 S2: the claim needs the act-as scope itself.
             Action::ActAsAssertionClaim => Some(Scope::ActAs),
@@ -1192,6 +1205,7 @@ impl Action {
             | Action::AgentPartList
             | Action::AgentKeyRead
             | Action::AgentBuilderRecommend
+            | Action::AgentPartAuthorCheck
             | Action::Metrics => Some(Scope::ReadApi),
             Action::ProjectCreate
             | Action::ProjectUpdate
@@ -1498,6 +1512,8 @@ impl Action {
             | Action::AgentPartRevoke
             | Action::AgentPartPublishCommunity
             | Action::AgentPartRevokeCommunity
+            | Action::AgentPartAuthorCheck
+            | Action::AgentPartAuthorPublish
             | Action::AgentKeyRead
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun
@@ -1704,6 +1720,8 @@ impl Action {
             | Action::AgentPartRevoke
             | Action::AgentPartPublishCommunity
             | Action::AgentPartRevokeCommunity
+            | Action::AgentPartAuthorCheck
+            | Action::AgentPartAuthorPublish
             | Action::AgentKeyRead
             | Action::AgentBuilderRecommend
             | Action::AgentBuilderDryRun

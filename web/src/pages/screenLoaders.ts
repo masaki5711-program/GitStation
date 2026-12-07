@@ -30,6 +30,7 @@ export const loaders = {
   notes: () => import('./notes/NotesScreen'),
   marketplace: () => import('./marketplace/MarketplaceScreen'),
   marketplacePart: () => import('./marketplace/PartScreen'),
+  marketplaceAuthor: () => import('./marketplace/AuthorScreen'),
   agentBuilder: () => import('./settings/AgentBuilder'),
   activity: () => import('./Activity'),
   wiki: () => import('./wiki/WikiScreen'),

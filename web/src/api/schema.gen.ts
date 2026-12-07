@@ -320,6 +320,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/-/marketplace/-/author": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** SPA shell: write a community part in the browser */
+        get: operations["get_marketplace_author"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** SPA shell: write a community part in the browser */
+        head: operations["head_marketplace_author"];
+        patch?: never;
+        trace?: never;
+    };
     "/-/marketplace/{slug}": {
         parameters: {
             query?: never;
@@ -1218,6 +1236,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/community-parts/drafts/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check a community part draft written in the browser ({"kind", "name", "description", "body", "version"}; kind skill, command, agent or rule): the files the server would write under your own namespace @<you>/<name> (part.toml and the Markdown file with the narrow front matter) and every problem the publication would refuse (the static scan, the community tier's allow-list, the destructive-instruction rules: FG-AGENT-0018, FG-AGENT-0001), publishable when there is none. Writes nothing. Every signed-in account, read_api; 60 a minute (429 FG-WEB-0010); 422 FG-WEB-0006 for a field outside its shape */
+        post: operations["post_api_v1_community_parts_drafts_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/community-parts/{user}/{name}": {
         parameters: {
             query?: never;
@@ -1229,6 +1264,23 @@ export interface paths {
         get: operations["get_api_v1_community_parts_user_name"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/community-parts/{user}/{name}/author": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Write a community part in the browser and publish it ({"kind", "description", "body", "version"}): every check of the publication runs first (422 FG-AGENT-0018, 409 FG-AGENT-0012 when the version exists or the part had another kind), then the part goes into your private <you>/agent-parts (created on first use; 503 FG-AGENT-0020 when it cannot be prepared) as one commit on main and the annotated tag <name>/v<version> in one ref transaction, recorded as your push, and is published as an unreviewed community version (201). 503 FG-AGENT-0021 when the record or the publication failed after git: the same request again finishes it. The namespace's owner in a web session only (an agent's token, a personal access token, a service account or a bot: 403); another person's namespace 404, administrators included; 10 an hour (429 FG-WEB-0010) */
+        post: operations["post_api_v1_community_parts_user_name_author"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5396,6 +5448,36 @@ export interface components {
         ArtifactList: {
             artifacts: components["schemas"]["ArtifactBody"][];
         };
+        /** @description `POST …/{user}/{name}/author`. */
+        AuthorRequest: {
+            /** @description The Markdown body (at most 64 KiB). */
+            body: string;
+            /** @description One line, 1..=300 characters. */
+            description: string;
+            /** @description skill, command, agent or rule (a published part keeps its kind). */
+            kind: string;
+            /** @description `x.y.z`, not published yet. */
+            version: string;
+        };
+        /** @description The published version and where it was written. */
+        AuthoredBody: {
+            /** @description The commit on `main` the tag names. */
+            commit: string;
+            /** Format: int64 */
+            project_id: number;
+            /** @description `<user>/agent-parts`. */
+            project_path: string;
+            /** @description The parts repository was created by this request. */
+            repository_created: boolean;
+            /**
+             * @description An earlier request had written the commit and tag; this one finished
+             *     the publication.
+             */
+            resumed: boolean;
+            /** @description `<name>/v<version>`. */
+            tag: string;
+            version: components["schemas"]["AgentPartVersionDetailBody"];
+        };
         /** @description A project's auto-merge. */
         AutoMergeBody: {
             /** @description The auto-merge principal acts in this mode (`conditional` / `full`). */
@@ -7298,6 +7380,47 @@ export interface components {
             rev: components["schemas"]["RevBody"];
             /** @description Oldest first. */
             versions: components["schemas"]["DocumentVersionBody"][];
+        };
+        /** @description `POST …/drafts/check`. */
+        DraftCheckRequest: {
+            /** @description The Markdown body after the front matter (at most 64 KiB). */
+            body: string;
+            /** @description One line, 1..=300 characters (the front matter's `description`). */
+            description: string;
+            /** @description skill, command, agent or rule. */
+            kind: string;
+            /** @description The part's name: `[a-z0-9-]`, 1..=64, the slug is `@<you>/<name>`. */
+            name: string;
+            /** @description `x.y.z`. */
+            version: string;
+        };
+        /** @description One file the server writes. */
+        DraftFileBody: {
+            content: string;
+            /** @description The path inside the part (`part.toml`, `.claude/…`). */
+            path: string;
+        };
+        /** @description One problem the publication would refuse. */
+        DraftProblemBody: {
+            /** @description `FG-AGENT-0018`, `FG-AGENT-0001`, … */
+            error_code: string;
+            /** @description The code's user message in the request's language. */
+            message: string;
+            /** @description The machine reason (`community_destructive_instruction`, …). */
+            reason: string;
+            /** @description What it is about (a rule and line, a key, a path), when known. */
+            subject: string | null;
+        };
+        /** @description The check's answer. */
+        DraftVerdictBody: {
+            /** @description `sha256:<hex>` when the part parsed. */
+            digest: string | null;
+            files: components["schemas"]["DraftFileBody"][];
+            problems: components["schemas"]["DraftProblemBody"][];
+            /** @description No problem: publishing would take it. */
+            publishable: boolean;
+            /** @description `@<you>/<name>`. */
+            slug: string;
         };
         /** @description A live edit claim. */
         EditClaimBody: {
@@ -11930,6 +12053,46 @@ export interface operations {
             };
         };
     };
+    get_marketplace_author: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    head_marketplace_author: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     get_marketplace_slug: {
         parameters: {
             query?: never;
@@ -13781,6 +13944,39 @@ export interface operations {
             };
         };
     };
+    post_api_v1_community_parts_drafts_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftVerdictBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     get_api_v1_community_parts_user_name: {
         parameters: {
             query?: never;
@@ -13800,6 +13996,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentPartBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_community_parts_user_name_author: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthorRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthoredBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */

@@ -132,6 +132,7 @@ export const SearchScreen = screen(() => loaders.search().then((m) => m.SearchSc
 export const NotesScreen = screen(() => loaders.notes().then((m) => m.NotesScreen));
 export const MarketplaceScreen = screen(() => loaders.marketplace().then((m) => m.MarketplaceScreen));
 export const MarketplacePart = screen(() => loaders.marketplacePart().then((m) => m.PartRoute));
+export const MarketplaceAuthor = screen(() => loaders.marketplaceAuthor().then((m) => m.AuthorScreen));
 export const AgentBuilderScreen = screen(() => loaders.agentBuilder().then((m) => m.AgentBuilderScreen));
 // The full activity list is opened from Home's "see all" now and then;
 // split out to keep the first load within its budget (plan 20 K5).

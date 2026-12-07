@@ -848,3 +848,59 @@ DB・権限・公開のルート・画面まで通す。マイモデル（`agent
 
 - コミュニティの版を画面から取り消す（ルートと権限はある）。マイモデル・ZIP・`gstn agent install|export`（B5）。レビューされていない
   部品を自動マージから外す（B7）。`.`・`_` を含むログイン名の名前空間。
+
+## Amendment（2026-12-07 P1、計画 16 §11.2 `feat/cross-marketplace-part-authoring`: ブラウザで部品を作る）
+
+git を知らない人も、ブラウザだけでコミュニティの部品（skill・command・agent・rule）を書いて出せるようにする。部品はこれまでどおり
+「git で作り、公開で凍らせる」: サーバーが本人の代わりにコミットとタグを作り、本人の push として記録し、既存の `publish_community` を通す。
+
+1. **ルートと権限**: `POST /api/v1/community-parts/drafts/check`（`AgentPartAuthorCheck`、サインインした人とトークン、`read_api`。何も
+   書かない。60 回/分）と `POST /api/v1/community-parts/{user}/{name}/author`（`AgentPartAuthorPublish`、名前空間の持ち主だけ・人だけ・
+   web のセッションだけ。エージェント・PAT・サービスアカウント・ボットは 403、他人の名前空間は管理者も 404。10 回/時）。資源は
+   `Resource::Namespace`（本人の個人の名前空間）。両方とも権限表の行（許す・断る）がある。`drafts` は予約した名前空間
+   （`{user}` のルートとぶつかるので。Rust と画面。DB のガードはまだ）。
+2. **サーバーが書くもの（`forge-marketplace/src/authoring.rs`）**: 人が書くのは種類・名前・1 行の説明（300 文字まで、改行なし）・本文
+   （64 KiB まで）・版（`x.y.z`）だけ。サーバーが狭い front matter（skill・agent は `name` と `description`、command・rule は
+   `description` だけ）と `part.toml`（`capabilities = []`）を書く。判定は公開と同じ関数（`community_problems` = `scan`・`check_tier`・
+   `check_tier_content`）で、check は問題の一覧、公開はその最初の問題で断る（FG-AGENT-0018・0001）。
+3. **公開の順**: 判定 → 署名の鍵 → 版の重なり（FG-AGENT-0012 `version_exists`）→ **種類の変更**（公開済みの部品は種類を変えられない:
+   FG-AGENT-0012 `kind_changed`。`publish_community` も断るが、git に書く前に断ってタグを残さないため）→ `<login>/agent-parts`
+   （private）が無ければ作る（`ProjectCreate` の証明と再確認。作れない・準備できないは FG-AGENT-0020、git には何も書かない）→
+   一時インデックスで複数ファイルのコミット（`write_tree_change`、ref は動かさない）→ `git mktag` の注釈つきタグ（tagger = 本人の
+   アカウントの名前とメール）→ `authorize_ref_updates`（`RepoPush` の証明と保護ルール）→ `update_refs` 1 回で `main` の CAS と
+   タグの create（どちらかが動いていれば何も変わらない。同じ版の同時の公開は片方が FG-AGENT-0012 `tag_exists`）→ push の記録
+   （`PushRecorder`、push と同じ `repository.pushed` の監査の行、pusher = 本人）→ `publish_community`（期待するコミット付き）。
+4. **git の後の失敗**: 記録か公開で失敗したらタグは消さず FG-AGENT-0021（`record_failed`・`publish_failed`、`cause_code`）。同じ要求を
+   もう一度送ると、タグが同じ部品の要約を指し、tagger が本人で、ほかの人の push の記録が無いときだけ、記録（無ければ）と公開だけを
+   やり直す（`resumed`）。中身が違えば FG-AGENT-0012 `tag_exists`。runbook `agent-part-authoring`。
+5. **画面**: `/-/marketplace/-/author`（一覧の「部品を作る」）。入力が止まって 0.6 秒後に check を呼び、公開できるか・問題・サーバーが
+   書くファイルを出す。`?name=<name>`（自分の部品のページの「新しい版を作る」）は最新の版をそのコミットから読み戻し、種類と名前を固定し、
+   版のパッチを 1 つ上げる。
+6. **forge-git**: `Git::make_tag`（`git mktag`、tagger の行に NUL・改行・`-----BEGIN` を入れない）と `Git::write_tree_change`
+   （親なしの最初のコミットも書ける）を足した。
+
+7. **独立レビュー（091ddffc、HIGH 1・MEDIUM 5・LOW 4）での直し**: (a) サーバー自身の `update_refs` は空のフックの
+   ディレクトリで動き、pre-receive の検査が走らない。そこで書く前に、描いた各ファイルへ push と同じ検査をかける
+   （`forge_git::push_scan::check_new_blob`: 秘密の規則 FG-GIT-0022・blob の上限 FG-GIT-0021、`forge:allow-secret` の免除は
+   push と同じく記録して通す）。check も同じ関数で問題として出す（`secret_detected`）。保護された ref は
+   `authorize_ref_updates`（push と同じ）。(b) ひとり 500 版まで（取り消しも数える。各版 64 KiB まで）: FG-AGENT-0024
+   `PartAuthoringLimitReached`（`reason=versions`）。(c) 0021 からのやり直しは、記録が無ければコミットの親から `main` の更新も
+   記録する（0021 の文脈に `main_old`・`main_new`）。(d) `update-ref` が失敗しても、タグがこの要求の作ったオブジェクトを指して
+   いれば成功として読み戻す。同じ人が同じ版を 2 回送って ref で負けた側は、やり直しの道（同じ要約・tagger・pusher を確かめる）を
+   通る（`tag_exists` にしない）。(e) DB のガードの予約語に `drafts`（追記の migration `20270122160000_agent_parts_reserved_drafts`）。
+   (f) 説明と front matter の値は表示できる文字だけ（`forge_agent::plain_text_char`: 制御文字・U+2028・U+2029・NEL・見えない
+   書式文字・私用領域・非文字を断る。`line_allowed` も同じ）。(g) 空のリポジトリの ref の更新は git が初期化する前に決める。
+   やり直しの tagger は名前とメールの両方で比べる。回数の制限は下書きが描けた後に数える。`main` で `<name>` がファイルなら
+   `part_dir_is_file`。
+
+8. **再レビュー（649dcfd4、MEDIUM 2・LOW 1）での直し**: (a) `plain_text_char` は Unicode の書式文字（Cf）すべて・タグ文字
+   （U+E0000–E007F）・異体字セレクタ（U+FE00–FE0F、U+E0100–E01EF）も断る。コミュニティの部品の本文も、タグ文字と異体字セレクタ
+   補助（見えない指示の埋め込み）を `community_invisible_text`（FG-AGENT-0018）で断る（絵文字の U+FE0F は本文では通す）。
+   (b) コミュニティの部品には秘密の免除が無い: `community_problems` が各ファイルに push の秘密の規則をかけ、見つかれば
+   `secret_detected`、`forge:allow-secret` があっても `community_secret_waiver_not_allowed`（どちらも FG-GIT-0022）。ブラウザの
+   check・公開とタグからの公開が同じ関数を通る。(c) ひとりの上限は公開のトランザクションの中でも数える（持ち主ごとの advisory
+   lock の下、`publish_version_capped`）。
+
+### 残すこと
+
+- 画面からコミュニティの版を取り消す。Playwright `part-authoring.spec.ts`（P3）。

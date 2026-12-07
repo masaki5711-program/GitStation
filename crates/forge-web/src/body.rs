@@ -41,7 +41,12 @@ pub const MAX_FILE_BODY_BYTES: usize = 1024 * 1024;
 
 /// The routes allowed a cap above [`MAX_JSON_BODY_BYTES`] (up to
 /// [`MAX_FILE_BODY_BYTES`]).
-pub const LARGE_BODY_ROUTES: &[&str] = &["/api/v1/projects/{id}/repository/commits/single-file"];
+pub const LARGE_BODY_ROUTES: &[&str] = &[
+    "/api/v1/projects/{id}/repository/commits/single-file",
+    // Plan 16 §11.2 P1: a part's Markdown body written in the browser.
+    "/api/v1/community-parts/drafts/check",
+    "/api/v1/community-parts/{user}/{name}/author",
+];
 
 /// The largest cap `path` may declare.
 pub fn max_body_cap(path: &str) -> usize {

@@ -27,6 +27,61 @@ pub const MODELS: [&str; 4] = ["sonnet", "opus", "haiku", "inherit"];
 const VALUE_FIRST: &str = "{[&*!|>'\"?@%`#-:,";
 const MAX_VALUE: usize = 1024;
 
+/// Every Unicode format character (general category Cf, Unicode 15.1):
+/// invisible, so a value or a body could hide text in them.
+const FORMAT_CHARS: &[(u32, u32)] = &[
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// The tag characters (`U+E0000`–`U+E007F`, an invisible copy of ASCII) and
+/// the variation selector supplement (`U+E0100`–`U+E01EF`): never in a
+/// community part's text, front matter or body (invisible prompt
+/// injection, re-review of 649dcfd4).
+fn invisible_payload_char(u: u32) -> bool {
+    (0xE0000..=0xE007F).contains(&u) || (0xE0100..=0xE01EF).contains(&u)
+}
+
+/// Whether `c` may stand in one line of plain text (a front matter value,
+/// a browser-authored description): printable characters only — no
+/// control character (C0, DEL, C1 with NEL U+0085), no Unicode line or
+/// paragraph separator (U+2028, U+2029), no format character (every Cf:
+/// soft hyphen, zero-width and bidirectional marks, U+180E, the byte-order
+/// mark, interlinear annotations, tags), no variation selector
+/// (U+FE00–U+FE0F, U+E0100–U+E01EF), no private-use or non-character code
+/// point (U+E000–U+F8FF, U+FDD0–U+FDEF, `…FFFE`/`…FFFF`, planes 15–16).
+pub fn plain_text_char(c: char) -> bool {
+    let u = u32::from(c);
+    !(c.is_control()
+        || matches!(u, 0x2028 | 0x2029)
+        || FORMAT_CHARS.iter().any(|(lo, hi)| (*lo..=*hi).contains(&u))
+        || invisible_payload_char(u)
+        || (0xFE00..=0xFE0F).contains(&u)
+        || (0xE000..=0xF8FF).contains(&u)
+        || (0xFDD0..=0xFDEF).contains(&u)
+        || (u & 0xFFFE) == 0xFFFE
+        || u >= 0xF_0000)
+}
+
 fn refused(reason: &'static str, path: &str) -> Problem {
     Problem::about(ErrorCode::CommunityCapabilityNotAllowed, reason, path)
 }
@@ -74,7 +129,7 @@ fn line_allowed(kind: Kind, line: &str, seen: &mut Vec<String>) -> bool {
         .next()
         .is_some_and(|c| !c.is_whitespace() && !c.is_control() && !VALUE_FIRST.contains(c))
         && value.len() <= MAX_VALUE
-        && !value.chars().any(char::is_control)
+        && value.chars().all(plain_text_char)
         && !value.contains(" #")
         && !value.contains(": ")
         && !value.ends_with(char::is_whitespace);
@@ -129,6 +184,10 @@ pub(crate) fn content_problems(kind: Kind, path: &str, bytes: &[u8]) -> Vec<Prob
             out.push(refused("community_front_matter_not_allowed", path));
         }
         body_start = close.map_or(lines.len(), |end| end + 2);
+    }
+    // Invisible text anywhere (re-review of 649dcfd4).
+    if text.chars().any(|c| invisible_payload_char(u32::from(c))) {
+        out.push(refused("community_invisible_text", path));
     }
     // A shell line anywhere (front matter values included).
     if text.contains("!`") {

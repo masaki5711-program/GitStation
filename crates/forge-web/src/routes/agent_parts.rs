@@ -272,7 +272,7 @@ pub struct AgentKeyListBody {
     pub keys: Vec<AgentKeyBody>,
 }
 
-fn marketplace(state: &AppState) -> Result<&Marketplace, ForgeError> {
+pub(crate) fn marketplace(state: &AppState) -> Result<&Marketplace, ForgeError> {
     state.marketplace.as_deref().ok_or_else(|| {
         ForgeError::new(ErrorCode::Internal).with_context("reason", "marketplace_unconfigured")
     })
@@ -287,7 +287,7 @@ fn segments(raw_path: &str) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-fn valid_slug(s: &str) -> bool {
+pub(crate) fn valid_slug(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -325,7 +325,7 @@ fn version_of<'p>(raw_path: &'p str, tail: &[&str]) -> Result<(&'p str, &'p str)
     }
 }
 
-fn found<R>(ctx: R) -> Lookup<R> {
+pub(crate) fn found<R>(ctx: R) -> Lookup<R> {
     Lookup::Found {
         ctx,
         canonical: None,
@@ -585,7 +585,7 @@ fn version_body(v: StoredVersion) -> AgentPartVersionBody {
     }
 }
 
-fn detail_body(d: VersionDetail) -> AgentPartVersionDetailBody {
+pub(crate) fn detail_body(d: VersionDetail) -> AgentPartVersionDetailBody {
     AgentPartVersionDetailBody {
         version: version_body(d.version),
         files: d
@@ -620,14 +620,20 @@ fn key_body(k: ListedSigningKey) -> AgentKeyBody {
     }
 }
 
-fn respond(ctx: &crate::Ctx, status: StatusCode, built: Result<Value, ForgeError>) -> Response {
+pub(crate) fn respond(
+    ctx: &crate::Ctx,
+    status: StatusCode,
+    built: Result<Value, ForgeError>,
+) -> Response {
     match built {
         Ok(value) => no_store(status, value),
         Err(e) => ctx.fail(e).into_response(),
     }
 }
 
-fn request_of<R: forge_auth::ResourceCtx, B>(w: &WriteParts<R, B>) -> MarketplaceRequest {
+pub(crate) fn request_of<R: forge_auth::ResourceCtx, B>(
+    w: &WriteParts<R, B>,
+) -> MarketplaceRequest {
     MarketplaceRequest {
         request_id: w.ctx.request_id.clone(), // clone: the context stays for the error path
         credential_id: w.credential_id,
