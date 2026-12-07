@@ -805,6 +805,15 @@ DB・権限・公開のルート・画面まで通す。マイモデル（`agent
    `?publish=community&name=<name>` で開き、`gstn part publish --community <name>` はこのアドレスを出すだけ（トークンでは出せない）。
    部品のページはコミュニティの部品に「レビューされていない」を出し、公式の操作（stable にする・取り消す）を出さない。
 
+6. **独立レビュー（c9ac0364、MEDIUM 4・LOW 1）での直し**: (a) 公開はタグを**持ち主自身が push した**ときだけ（`CommunityPartView::tag_pusher`、
+   ほかの人・不明は FG-AUTH-0003 `tag_pusher_not_owner`。公開の中でもう一度確かめる）。(b) 管理者の抜け道なし: 公開は呼んだ人自身の
+   Maintainer の役割が要る（権限表: 役割の無い管理者は 403、Maintainer の管理者は許す）。読み込みも同じ条件でしかコミットを固めないので
+   500 の道は無い。(c) DB のガード（`agent_parts_forward` を INSERT にも広げた。この未マージの migration を直した）: コミュニティの
+   slug の名前空間は書くときの持ち主のログイン名、種類は skill・agent・rule・command・base だけ、予約語は使えない（XF001）。
+   (d) 同じ版の同時の公開は一意のインデックスの 23505 → FG-AGENT-0012（試験あり）。(e) 名前空間 forge・admin・official・
+   gitstation・system は予約（FG-AGENT-0001 `community_namespace_reserved`、画面も）。版の答えに持ち主の今のログイン名
+   `owner_username` を足し、画面は slug の横に出す（改名の後も持ち主が分かる）。
+
 ### 残すこと
 
 - コミュニティの版を画面から取り消す（ルートと権限はある）。マイモデル・ZIP・`gstn agent install|export`（B5）。レビューされていない

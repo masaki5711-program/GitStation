@@ -2456,7 +2456,8 @@
       "view": "Buka halaman bagian",
       "badge": "Komunitas",
       "unreviewed": "Ini bagian komunitas: pembuatnya menerbitkannya sendiri dan belum ada yang meninjaunya. Periksa isinya sebelum digunakan.",
-      "noNamespace": "Nama pengguna {{user}} mengandung \".\" atau \"_\", sehingga tidak dapat menerbitkan bagian komunitas. Hubungi administrator."
+      "noNamespace": "Nama pengguna {{user}} tidak dapat menerbitkan bagian komunitas (nama dengan \".\" atau \"_\", serta forge, admin, official, gitstation, dan system, tidak dapat dipakai). Hubungi administrator.",
+      "owner": "Pemilik: {{user}}"
     }
   },
   "agentBuilder": {

@@ -171,7 +171,7 @@
   { "action": "AgentPartPublish", "allow": 6, "deny": 38, "public": false, "git_operation": false },
   { "action": "AgentPartPromote", "allow": 3, "deny": 25, "public": false, "git_operation": false },
   { "action": "AgentPartRevoke", "allow": 6, "deny": 24, "public": false, "git_operation": false },
-  { "action": "AgentPartPublishCommunity", "allow": 3, "deny": 28, "public": false, "git_operation": false },
+  { "action": "AgentPartPublishCommunity", "allow": 3, "deny": 30, "public": false, "git_operation": false },
   { "action": "AgentPartRevokeCommunity", "allow": 2, "deny": 21, "public": false, "git_operation": false },
   { "action": "AgentKeyRead", "allow": 5, "deny": 15, "public": false, "git_operation": false },
   { "action": "AgentBuilderRecommend", "allow": 6, "deny": 24, "public": false, "git_operation": false },

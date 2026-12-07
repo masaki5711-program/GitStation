@@ -84,6 +84,7 @@ struct World {
     market: Marketplace,
     alice: UserId,
     bob: UserId,
+    group: forge_core::GroupId,
     project: CreatedProject,
     path: PathBuf,
 }
@@ -178,6 +179,7 @@ async fn world() -> World {
         market,
         alice: alice.user_id,
         bob: bob.user_id,
+        group: group.group_id,
         project,
         path,
     }
@@ -207,6 +209,19 @@ impl World {
     /// declaring `capabilities`, with `body` as `SKILL.md`; tagged
     /// `notes/v<version>` and pushed by alice.
     async fn tagged(&self, slug: &str, version: &str, body: &str, capabilities: &str) -> String {
+        self.tagged_by(self.alice, slug, version, body, capabilities)
+            .await
+    }
+
+    /// As [`Self::tagged`], pushed by `pusher`.
+    async fn tagged_by(
+        &self,
+        pusher: UserId,
+        slug: &str,
+        version: &str,
+        body: &str,
+        capabilities: &str,
+    ) -> String {
         let manifest = self.blob(&format!(
             "slug = \"{slug}\"
 kind = \"skill\"
@@ -241,7 +256,7 @@ files = [\".claude/skills/notes/SKILL.md\"]
                  resource_type, resource_id, project_id, request_id, details) VALUES ('user', {}, \
                  'repository.pushed', 'succeeded', 'project', {project}, {project}, 'req-push-{version}', \
                  '{{\"refs\": [{{\"ref\": \"refs/tags/{tag}\", \"new\": \"{sha}\", \"kind\": \"create\"}}]}}')",
-                self.alice.get()
+                pusher.get()
             ))
             .await;
         sha
@@ -446,4 +461,137 @@ async fn community_revoke_is_the_owners() {
         .await
         .expect("revoked");
     assert_eq!(revoked.version.state, "revoked");
+}
+
+/// Review c9ac0364: only a tag the owner pushed themselves is published —
+/// a tag a Developer of the project pushed is refused before anything is
+/// read or signed (FG-AUTH-0003 tag_pusher_not_owner).
+#[tokio::test]
+async fn a_tag_another_person_pushed_is_not_published() {
+    let w = world().await;
+    let dave = users::create(
+        &w.t.db,
+        &system("req-dave"),
+        &NewUser::human("dave", "dave", "dave@example.test"),
+    )
+    .await
+    .expect("dave")
+    .user_id;
+    groups::add_member(
+        &w.t.db,
+        &system("req-dave-member"),
+        w.group,
+        dave,
+        forge_auth::Role::Developer,
+    )
+    .await
+    .expect("dave a Developer");
+    w.tagged_by(dave, SLUG, "1.0.0", SKILL, "").await;
+    let ctx = w.load(w.alice, SLUG, "1.0.0").await;
+    assert_eq!(ctx.view().tag_pusher, Some(dave));
+    let err = prove(
+        &session(w.alice, false),
+        Action::AgentPartPublishCommunity,
+        ctx,
+    )
+    .expect_err("pushed by another person");
+    assert_reason(&err, ErrorCode::Forbidden, "tag_pusher_not_owner");
+    assert!(w.market.part(SLUG).await.expect("read").is_none());
+}
+
+/// Review c9ac0364: an administrator has no bypass — without their own
+/// Maintainer role on the project the loader pins nothing and
+/// `authorize()` refuses (403, never a 500).
+#[tokio::test]
+async fn an_administrator_without_a_role_is_refused_not_failed() {
+    let w = world().await;
+    let erin = users::create(
+        &w.t.db,
+        &system("req-erin"),
+        &NewUser::human("erin", "erin", "erin@example.test"),
+    )
+    .await
+    .expect("erin")
+    .user_id;
+    let slug = "@erin/notes";
+    w.tagged_by(erin, slug, "1.0.0", SKILL, "").await;
+    let ctx = w.load(erin, slug, "1.0.0").await;
+    assert!(ctx.target().source_sha.is_empty(), "nothing pinned");
+    let err = prove(&session(erin, true), Action::AgentPartPublishCommunity, ctx)
+        .expect_err("no role of her own");
+    assert_eq!(err.code(), ErrorCode::Forbidden);
+}
+
+/// Review c9ac0364: reserved namespaces are nobody's.
+#[tokio::test]
+async fn a_reserved_namespace_is_refused() {
+    let w = world().await;
+    for ns in ["forge", "admin", "official", "gitstation", "system"] {
+        let err = w
+            .market
+            .load_for_community_publish(
+                &format!("@{ns}/notes"),
+                PROJECT,
+                "notes/v1.0.0",
+                Some(w.alice),
+            )
+            .await
+            .expect_err("reserved");
+        assert_reason(
+            &err,
+            ErrorCode::PartManifestInvalid,
+            "community_namespace_reserved",
+        );
+    }
+}
+
+/// Review c9ac0364: a concurrent second publication of the same version
+/// meets the unique (part, version) index — 23505 is FG-AGENT-0012, never
+/// an internal error.
+#[tokio::test]
+async fn a_concurrent_duplicate_version_is_version_exists() {
+    let w = world().await;
+    w.tagged(SLUG, "1.0.0", SKILL, "").await;
+    let proof = prove(
+        &session(w.alice, false),
+        Action::AgentPartPublishCommunity,
+        w.load(w.alice, SLUG, "1.0.0").await,
+    )
+    .expect("allowed");
+    let v = w
+        .market
+        .publish_community(&request("req-pub-1"), &proof)
+        .await
+        .expect("published")
+        .version;
+    // The racing writer: past the pre-check, straight to the insert.
+    let err = forge_db::agent_marketplace::publish_version(
+        &w.t.db,
+        &system("req-pub-race"),
+        &forge_db::agent_marketplace::NewPartVersion {
+            slug: v.slug.clone(),
+            kind: v.kind.clone(),
+            source_project: w.project.project_id,
+            version: v.version.clone(),
+            source_sha: v.source_sha.clone(),
+            tag: v.tag.clone(),
+            tag_object: v.source_sha.clone(),
+            tag_pusher: Some(w.alice),
+            tag_authors: Vec::new(),
+            manifest: v.manifest.clone(),
+            digest: v.digest.clone(),
+            signature: v.signature.clone(),
+            key_id: v.key_id.clone(),
+            capabilities: Vec::new(),
+            published_by: w.alice,
+            ci_pipeline_id: None,
+            tier: "community",
+            owner: Some(w.alice),
+            hook_test_pipeline_id: None,
+            files: Vec::new(),
+        },
+    )
+    .await
+    .expect_err("duplicate");
+    assert_reason(&err, ErrorCode::PartVersionExists, "version_exists");
 }

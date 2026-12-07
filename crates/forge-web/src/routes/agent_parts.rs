@@ -170,6 +170,10 @@ pub struct AgentPartVersionBody {
     /// The owner of a community part's namespace; `null` for official.
     #[schema(required = true, minimum = 1)]
     pub owner_user_id: Option<i64>,
+    /// The owner's current username (a rename after publishing shows
+    /// here; the slug keeps the namespace it was published in).
+    #[schema(required = true)]
+    pub owner_username: Option<String>,
     #[schema(required = true)]
     pub revoked_reason: Option<String>,
     #[schema(required = true, minimum = 1)]
@@ -559,6 +563,7 @@ fn version_body(v: StoredVersion) -> AgentPartVersionBody {
         ci_pipeline_id: v.ci_pipeline_id,
         tier: v.tier,
         owner_user_id: v.owner_user_id,
+        owner_username: v.owner_username,
         revoked_reason: v.revoked_reason,
         revoked_by: v.revoked_by,
         revoked_at: v.revoked_at,

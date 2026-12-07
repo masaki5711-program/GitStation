@@ -1131,6 +1131,9 @@ pub struct CommunityPartView {
     /// `None` when no person has that namespace. Only they publish; anyone
     /// else meets the invisible part's 404.
     pub owner: Option<UserId>,
+    /// Publishing: who pushed the tag (the push audit; `None`: not known
+    /// or a revocation). Only a tag the owner pushed is published.
+    pub tag_pusher: Option<UserId>,
     /// Publishing: the project the tag is in, with the caller's role on it
     /// (a Maintainer publishes from it). `None` for a revocation, which is
     /// decided on the owner alone.

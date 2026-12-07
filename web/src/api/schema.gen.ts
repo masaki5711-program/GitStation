@@ -4695,6 +4695,11 @@ export interface components {
              * @description The owner of a community part's namespace; `null` for official.
              */
             owner_user_id: number | null;
+            /**
+             * @description The owner's current username (a rename after publishing shows
+             *     here; the slug keeps the namespace it was published in).
+             */
+            owner_username: string | null;
             /** Format: int64 */
             published_by: number;
             /** @description UTC, RFC 3339. */

@@ -115,9 +115,12 @@ export function communitySlug(slug: string): { user: string; name: string } | nu
 /** A community part name (the part of `@<user>/<name>` after the slash). */
 export const COMMUNITY_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
-/** May `username` own a community namespace? (`.` and `_` cannot.) */
+/** Namespaces nobody publishes into (the server and the database refuse them too). */
+export const RESERVED_NAMESPACES: readonly string[] = ['forge', 'admin', 'official', 'gitstation', 'system'];
+
+/** May `username` own a community namespace? (`.`, `_` and the reserved names cannot.) */
 export function hasCommunityNamespace(username: string): boolean {
-  return COMMUNITY_NAME.test(username);
+  return COMMUNITY_NAME.test(username) && !RESERVED_NAMESPACES.includes(username);
 }
 
 export function usePart(slug: string) {

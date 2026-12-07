@@ -122,7 +122,7 @@ const STATE_GUARD_TRIGGERS: &[(&str, &str, &str)] = &[
     (
         "agent_parts",
         "agent_parts_forward",
-        "CREATE TRIGGER agent_parts_forward BEFORE DELETE OR UPDATE ON forge.agent_parts FOR EACH ROW EXECUTE FUNCTION forge.agent_parts_guard()",
+        "CREATE TRIGGER agent_parts_forward BEFORE INSERT OR DELETE OR UPDATE ON forge.agent_parts FOR EACH ROW EXECUTE FUNCTION forge.agent_parts_guard()",
     ),
     (
         "agent_part_versions",

@@ -2456,7 +2456,8 @@
       "view": "Open the part page",
       "badge": "Community",
       "unreviewed": "This is a community part: its author published it alone and nobody reviewed it. Check its contents before you use it.",
-      "noNamespace": "The username {{user}} contains \".\" or \"_\", so it cannot publish community parts. Ask an administrator."
+      "noNamespace": "The username {{user}} cannot publish community parts (names with \".\" or \"_\", and forge, admin, official, gitstation and system, cannot be used). Ask an administrator.",
+      "owner": "Owner: {{user}}"
     }
   },
   "agentBuilder": {

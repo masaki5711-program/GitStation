@@ -234,6 +234,9 @@ function PartCard({ part }: { part: PartSummary }) {
         {v !== null && <ChannelBadge channel={v.channel} />}
         {v?.tier === 'community' && <span className={styles.community}>{t('market.community.badge')}</span>}
       </div>
+      {v?.tier === 'community' && v.owner_username !== null && (
+        <p className={styles.meta}>{t('market.community.owner', { user: v.owner_username })}</p>
+      )}
       <p className={styles.meta}>
         {v === null
           ? t('market.noLive', { kind: kindLabel(t, part.kind) })

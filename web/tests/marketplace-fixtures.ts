@@ -25,6 +25,7 @@ export function version(over: Record<string, unknown> = {}) {
     ci_pipeline_id: 900,
     tier: 'official',
     owner_user_id: null,
+    owner_username: null,
     created_at: '2026-11-20T01:02:03Z',
     digest: `sha256:${'d'.repeat(64)}`,
     key_id: 'k1',

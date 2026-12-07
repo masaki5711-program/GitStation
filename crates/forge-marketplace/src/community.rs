@@ -30,22 +30,33 @@ use crate::{
     VersionDetail,
 };
 
-/// `@<user>/<name>` split, or `FG-AGENT-0001 community_slug_not_namespaced`.
+/// Namespaces no person publishes into, whatever their username (review
+/// c9ac0364; the database guard holds the same list).
+const RESERVED_NAMESPACES: [&str; 5] = ["forge", "admin", "official", "gitstation", "system"];
+
+/// `@<user>/<name>` split, or `FG-AGENT-0001`
+/// `community_slug_not_namespaced` / `community_namespace_reserved`.
 fn namespace(slug: &str) -> Result<(&str, &str), ForgeError> {
     if !is_namespaced_slug(slug) {
         return Err(manifest_invalid("community_slug_not_namespaced"));
     }
-    slug.strip_prefix('@')
+    let (user, name) = slug
+        .strip_prefix('@')
         .and_then(|rest| rest.split_once('/'))
-        .ok_or_else(|| manifest_invalid("community_slug_not_namespaced"))
+        .ok_or_else(|| manifest_invalid("community_slug_not_namespaced"))?;
+    if RESERVED_NAMESPACES.contains(&user) {
+        return Err(manifest_invalid("community_namespace_reserved"));
+    }
+    Ok((user, name))
 }
 
 impl Marketplace {
     /// The loader of `POST /api/v1/community-parts/@{user}/{name}/versions`:
-    /// `None` when the project or the tag is not there (404). Git is read
-    /// only for a caller `authorize()` could allow (the namespace's owner,
-    /// a Maintainer of the project); anyone else gets the facts without a
-    /// pinned commit and is refused on them.
+    /// `None` when the project or the tag is not there (404). Git and the
+    /// push audit are read only for a caller `authorize()` could allow (the
+    /// namespace's owner with their own Maintainer role on the project — no
+    /// administrator bypass, as `authorize()`); anyone else gets the facts
+    /// without a pinned commit or a pusher and is refused on them.
     pub async fn load_for_community_publish(
         &self,
         slug: &str,
@@ -64,8 +75,9 @@ impl Marketplace {
         let Some(record) = forge_db::resolve::load_project(&self.db, project, viewer).await? else {
             return Ok(None);
         };
-        let view = CommunityPartView {
+        let mut view = CommunityPartView {
             owner,
+            tag_pusher: None,
             source: Some(ProjectView {
                 visibility: record.access.visibility,
                 role: record.access.role,
@@ -100,6 +112,11 @@ impl Marketplace {
         let Some(commit) = entry.commit.clone() else {
             return Ok(None);
         };
+        // Who pushed this tag object (authorize() publishes only the
+        // owner's own push; an unknown pusher fails closed).
+        let (pusher, _) =
+            db::tag_pushers(&self.db, project, name_ref.as_str(), &entry.target).await?;
+        view.tag_pusher = pusher;
         target.source_sha = commit;
         target.tag_object = entry.target;
         Ok(Some(CommunityPartCtx::new(target, view)))
@@ -169,6 +186,12 @@ impl Marketplace {
             &target.tag_object,
         )
         .await?;
+        // authorize() decided on the loaded pusher; the same audit again
+        // (defence in depth): only the owner's own push is published.
+        if pusher != Some(user) {
+            return Err(ForgeError::new(ErrorCode::Forbidden)
+                .with_context("reason", "tag_pusher_not_owner"));
+        }
         let (kid, signature) = self.sign(&part, Tier::Community).await?;
         let new = NewPartVersion {
             slug: m.slug.clone(), // clone: the row owns it
@@ -250,6 +273,7 @@ impl Marketplace {
             },
             CommunityPartView {
                 owner: stored.owner_user_id.map(UserId::new),
+                tag_pusher: None,
                 source: None,
             },
         )))

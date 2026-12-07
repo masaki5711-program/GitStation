@@ -455,6 +455,9 @@ pub struct StoredVersion {
     pub tier: String,
     /// The namespace's owner of a community part.
     pub owner_user_id: Option<i64>,
+    /// The owner's current username (after a rename it differs from the
+    /// slug's namespace, which never changes).
+    pub owner_username: Option<String>,
     pub revoked_reason: Option<String>,
     pub revoked_by: Option<i64>,
     /// UTC, RFC 3339.
@@ -470,10 +473,11 @@ pub(crate) fn version_sql(filter: &str) -> String {
         "SELECT v.id, v.part_id, p.slug, p.kind, p.source_project_id, v.version, v.channel, \
          v.state, v.source_sha, v.tag, v.manifest, v.digest, v.signature, v.key_id, \
          v.capabilities, v.published_by, v.ci_pipeline_id, p.tier, p.owner_user_id, \
-         v.revoked_reason, v.revoked_by, \
+         o.username AS owner_username, v.revoked_reason, v.revoked_by, \
          to_char(v.revoked_at AT TIME ZONE 'UTC', {TS}) AS revoked_at, \
          to_char(v.created_at AT TIME ZONE 'UTC', {TS}) AS created_at \
          FROM forge.agent_part_versions AS v JOIN forge.agent_parts AS p ON p.id = v.part_id \
+         LEFT JOIN forge.users AS o ON o.id = p.owner_user_id \
          WHERE {filter}"
     )
 }

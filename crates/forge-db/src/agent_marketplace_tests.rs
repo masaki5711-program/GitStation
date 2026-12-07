@@ -569,6 +569,27 @@ async fn community_parts_are_namespaced_owned_and_capability_free() {
         assert_eq!(sqlstate(&err), "23514", "{sql}: {err}");
     }
 
+    // The insert guard (review c9ac0364, defence in depth): a community
+    // slug's namespace is its owner's username, never a reserved word, and
+    // its kind is a Markdown one (XF001).
+    for (sql, message) in [
+        (community("@bob/notes", &alice), "username"),
+        (community("@admin/notes", &alice), "reserved"),
+        (
+            format!(
+                "INSERT INTO forge.agent_parts (slug, kind, source_project_id, created_by, tier, \
+                 owner_user_id) VALUES ('@alice/fmt', 'hook', 1, {alice}, 'community', {alice})"
+            ),
+            "Markdown",
+        ),
+    ] {
+        let err = audited(&w.t, (PART_RESOURCE, "1"), std::slice::from_ref(&sql))
+            .await
+            .expect_err("insert guard");
+        assert_eq!(sqlstate(&err), "XF001", "{sql}: {err}");
+        assert!(err.to_string().contains(message), "{sql}: {err}");
+    }
+
     // A base is a kind now.
     audited(
         &w.t,
@@ -612,6 +633,7 @@ async fn community_parts_are_namespaced_owned_and_capability_free() {
         .expect("version");
     assert_eq!(stored.tier, "community");
     assert_eq!(stored.owner_user_id, Some(w.alice));
+    assert_eq!(stored.owner_username.as_deref(), Some("alice"));
     assert_eq!(stored.ci_pipeline_id, None);
     let official = super::version(&w.t.db, "guard-hook", "1.0.0")
         .await

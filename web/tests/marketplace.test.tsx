@@ -9,7 +9,13 @@ import axe from 'axe-core';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { capabilityDiff, groupPathOf, orderedCapabilities, updateChanges } from '../src/api/marketplace';
+import {
+  capabilityDiff,
+  groupPathOf,
+  hasCommunityNamespace,
+  orderedCapabilities,
+  updateChanges,
+} from '../src/api/marketplace';
 import { CATALOG, marketRoutes, version } from './marketplace-fixtures';
 import { apiError, mockServer, SESSION, signedInAdmin, type Handler } from './mock';
 import { json, renderApp } from './render';
@@ -71,6 +77,9 @@ describe('marketplace helpers', () => {
     expect(capabilityDiff(['exec', 'permissions'], [])).toEqual({ added: [], removed: ['exec', 'permissions'], kept: [] });
     expect(groupPathOf('acme/sub/parts')).toBe('acme/sub');
     expect(groupPathOf('parts')).toBeNull();
+    expect(hasCommunityNamespace('taro')).toBe(true);
+    expect(hasCommunityNamespace('admin')).toBe(false);
+    expect(hasCommunityNamespace('ta.ro')).toBe(false);
     const part = (slug: string, locked: string | null, revoked: boolean, next: string | null) => ({
       slug,
       kind: 'skill',
@@ -298,6 +307,7 @@ describe('marketplace: a community part', () => {
     channel: 'beta',
     tier: 'community',
     owner_user_id: 5,
+    owner_username: 'taro',
     ci_pipeline_id: null,
     tag: 'notes/v1.0.0',
   });
@@ -358,6 +368,7 @@ describe('marketplace: a community part', () => {
     await renderApp({ fetch: server.fetch, path: '/-/marketplace/%40taro%2Fnotes', lang: 'ja' });
     await screen.findByRole('heading', { level: 1, name: '@taro/notes' });
     expect(screen.getByText(/作った人がひとりで公開したもので、レビューされていません/)).toBeTruthy();
+    expect(screen.getByText('持ち主: taro')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /stable にする/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /取り消す/ })).toBeNull();
     expect(server.to('GET', COMMUNITY)).toHaveLength(1);

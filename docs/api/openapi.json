@@ -349,6 +349,13 @@
               "null"
             ]
           },
+          "owner_username": {
+            "description": "The owner's current username (a rename after publishing shows\nhere; the slug keeps the namespace it was published in).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "published_by": {
             "format": "int64",
             "minimum": 1,
@@ -425,6 +432,7 @@
           "ci_pipeline_id",
           "tier",
           "owner_user_id",
+          "owner_username",
           "revoked_reason",
           "revoked_by",
           "revoked_at",

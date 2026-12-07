@@ -1887,7 +1887,18 @@ pub(crate) fn decide(
             let Some(source) = &part.source else {
                 return Err(refused("source_project_missing"));
             };
-            need(Role::Maintainer, source.role)
+            // The caller's own role: no administrator bypass (review
+            // c9ac0364) — the owner publishes from a project they maintain.
+            if !source.role.is_some_and(|r| r >= Role::Maintainer) {
+                return Err(deny(ErrorCode::Forbidden)
+                    .with_context("required_role", Role::Maintainer.as_str())
+                    .with_context("actual_role", source.role.map_or("none", Role::as_str)));
+            }
+            // Only a tag the owner pushed (an unknown pusher fails closed).
+            if part.tag_pusher != Some(user) {
+                return Err(refused("tag_pusher_not_owner"));
+            }
+            Ok(())
         }
         // Revoking a community version: its owner or an administrator.
         (Action::AgentPartRevokeCommunity, Resource::Agent(AgentResource::CommunityPart(part))) => {

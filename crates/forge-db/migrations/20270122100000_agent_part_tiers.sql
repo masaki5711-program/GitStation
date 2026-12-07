@@ -53,10 +53,36 @@ CREATE OR REPLACE FUNCTION forge.agent_parts_guard() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+    namespace text;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION USING ERRCODE = 'XF001',
             MESSAGE = 'a part of forge.agent_parts is never deleted';
+    END IF;
+    -- A community part (defence in depth behind forge-marketplace): its
+    -- kind is a Markdown one, its namespace is not reserved and is its
+    -- owner's username when it is written (a later rename keeps the slug).
+    IF TG_OP = 'INSERT' THEN
+        -- (A shape the CHECK constraints refuse is left to them.)
+        IF NEW.tier = 'community' AND NEW.owner_user_id IS NOT NULL
+           AND left(NEW.slug, 1) = '@' THEN
+            IF NEW.kind NOT IN ('skill', 'agent', 'rule', 'command', 'base') THEN
+                RAISE EXCEPTION USING ERRCODE = 'XF001',
+                    MESSAGE = 'a community part of forge.agent_parts is Markdown only';
+            END IF;
+            namespace := split_part(substr(NEW.slug, 2), '/', 1);
+            IF namespace IN ('forge', 'admin', 'official', 'gitstation', 'system') THEN
+                RAISE EXCEPTION USING ERRCODE = 'XF001',
+                    MESSAGE = 'a community namespace of forge.agent_parts is reserved';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM forge.users AS u
+                           WHERE u.id = NEW.owner_user_id AND u.username = namespace) THEN
+                RAISE EXCEPTION USING ERRCODE = 'XF001',
+                    MESSAGE = 'a community namespace of forge.agent_parts is its owner''s username';
+            END IF;
+        END IF;
+        RETURN NEW;
     END IF;
     IF NEW.id IS DISTINCT FROM OLD.id
        OR NEW.slug IS DISTINCT FROM OLD.slug
@@ -78,6 +104,11 @@ BEGIN
 END
 $$;
 REVOKE ALL ON FUNCTION forge.agent_parts_guard() FROM PUBLIC;
+-- The guard now also sees inserts (the community checks above).
+DROP TRIGGER agent_parts_forward ON forge.agent_parts;
+CREATE TRIGGER agent_parts_forward BEFORE INSERT OR DELETE OR UPDATE ON forge.agent_parts
+    FOR EACH ROW EXECUTE FUNCTION forge.agent_parts_guard();
+ALTER TABLE forge.agent_parts ENABLE ALWAYS TRIGGER agent_parts_forward;
 
 CREATE OR REPLACE FUNCTION forge.agent_part_versions_guard() RETURNS trigger
     LANGUAGE plpgsql
@@ -172,4 +203,4 @@ ALTER TABLE forge.agent_parts ENABLE ALWAYS TRIGGER audited_change_present;
 
 INSERT INTO forge.audit_log (actor_kind, action, outcome, resource_type, request_id, details)
 VALUES ('system', 'db.migrate', 'succeeded', 'migration', 'db.migrate',
-    '{"version": 20270122100000, "guarded_changes": ["forge.agent_parts_guard", "forge.agent_part_versions_guard", "forge.agent_parts.audited_change_present", "forge.agent_parts.agent_parts_tier", "forge.agent_parts.agent_parts_owner", "forge.agent_parts.agent_parts_slug", "forge.agent_parts.agent_parts_kind"]}');
+    '{"version": 20270122100000, "guarded_changes": ["forge.agent_parts_guard", "forge.agent_parts.agent_parts_forward", "forge.agent_part_versions_guard", "forge.agent_parts.audited_change_present", "forge.agent_parts.agent_parts_tier", "forge.agent_parts.agent_parts_owner", "forge.agent_parts.agent_parts_slug", "forge.agent_parts.agent_parts_kind"]}');

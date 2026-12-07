@@ -98,6 +98,9 @@ export function PartScreen({ slug }: { slug: string }) {
         </div>
       </PageHeader>
       {live === null && <p className={styles.warning}>{t('market.part.allRevoked')}</p>}
+      {community && versions[0]?.owner_username != null && (
+        <p className={styles.meta}>{t('market.community.owner', { user: versions[0].owner_username })}</p>
+      )}
       {community && <p className={styles.warning}>{t('market.community.unreviewed')}</p>}
 
       <section className={styles.section} aria-labelledby="part-versions">
