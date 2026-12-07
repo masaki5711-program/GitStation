@@ -118,6 +118,8 @@ mod matrix_rows_ai_tools;
 mod matrix_rows_wiki;
 // Plan 20 N1 (ADR-0040 §6): a person's notes.
 mod matrix_rows_notes;
+// Plan 16 §11.2 P1: browser part authoring.
+mod matrix_rows_authoring;
 // The CLI distribution (`gstn` downloads).
 mod matrix_rows_clients;
 mod spec_ref;

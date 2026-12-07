@@ -32,11 +32,38 @@ use crate::{
 
 /// Namespaces no person publishes into, whatever their username (review
 /// c9ac0364; the database guard holds the same list).
-const RESERVED_NAMESPACES: [&str; 5] = ["forge", "admin", "official", "gitstation", "system"];
+const RESERVED_NAMESPACES: [&str; 6] = [
+    "forge",
+    "admin",
+    "official",
+    "gitstation",
+    "system",
+    // Plan 16 §11.2 P1: `/api/v1/community-parts/drafts/check` is a route.
+    "drafts",
+];
+
+/// The community tier's verdict on a parsed part (FG-AGENT-0018): the
+/// static scan, `check_tier` and `check_tier_content` (the destructive
+/// rules included) — the same functions as the builder and `verify_lock`,
+/// and the one verdict publishing and the browser authoring's check share
+/// (plan 16 §11.2 P1). A community part names no MCP host: nothing is
+/// allowed.
+pub(crate) fn community_problems(part: &forge_agent::Part) -> Vec<forge_agent::Problem> {
+    let m = &part.manifest;
+    let findings = scan(part, &ScanPolicy::default());
+    let mut problems = check_tier(m, Tier::Community, &findings);
+    let contents: Vec<(&str, &[u8])> = part
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.content.as_slice()))
+        .collect();
+    problems.append(&mut check_tier_content(m, Tier::Community, &contents));
+    problems
+}
 
 /// `@<user>/<name>` split, or `FG-AGENT-0001`
 /// `community_slug_not_namespaced` / `community_namespace_reserved`.
-fn namespace(slug: &str) -> Result<(&str, &str), ForgeError> {
+pub(crate) fn namespace(slug: &str) -> Result<(&str, &str), ForgeError> {
     if !is_namespaced_slug(slug) {
         return Err(manifest_invalid("community_slug_not_namespaced"));
     }
@@ -171,17 +198,7 @@ impl Marketplace {
                 .with_context("manifest_slug", m.slug.clone()) // clone: the context owns it
                 .with_context("manifest_version", m.version.clone())); // clone: as above
         }
-        // The community tier's allow-list (FG-AGENT-0018): the same
-        // functions as the builder and `verify_lock`. A community part
-        // names no MCP host: nothing is allowed.
-        let findings = scan(&part, &ScanPolicy::default());
-        let mut problems = check_tier(m, Tier::Community, &findings);
-        let contents: Vec<(&str, &[u8])> = part
-            .files
-            .iter()
-            .map(|f| (f.path.as_str(), f.content.as_slice()))
-            .collect();
-        problems.append(&mut check_tier_content(m, Tier::Community, &contents));
+        let problems = community_problems(&part);
         if !problems.is_empty() {
             return Err(problems_error(&problems));
         }

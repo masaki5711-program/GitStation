@@ -176,6 +176,8 @@ const SHELL_PATHS: &[&str] = &[
     // The agent marketplace and one part (plan 16 A8).
     "/-/marketplace",
     "/-/marketplace/review-skill",
+    // Writing a part in the browser (plan 16 §11.2 P1).
+    "/-/marketplace/-/author",
 ];
 
 #[tokio::test]

@@ -82,6 +82,9 @@ pub use builder::{
 pub mod updates;
 // Plan 16 §10.1 B4: community parts (the owner publishes alone).
 mod community;
+// Plan 16 §11.2 P1: community parts written in the browser.
+pub mod authoring;
+pub use authoring::{AuthorKind, Authored, Draft, PartAuthor, Rendered, Verdict};
 // Plan 16 A11: the LLM's reasons for the recommendation.
 pub mod reasons;
 pub use forge_agent::{Recommendation, Recommended};

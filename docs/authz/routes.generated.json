@@ -254,6 +254,24 @@
   {
     "action": "WebShell",
     "method": "GET",
+    "path": "/-/marketplace/-/author",
+    "people_only": false,
+    "public": true,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "WebShell",
+    "method": "HEAD",
+    "path": "/-/marketplace/-/author",
+    "people_only": false,
+    "public": true,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "WebShell",
+    "method": "GET",
     "path": "/-/marketplace/{slug}",
     "people_only": false,
     "public": true,
@@ -864,10 +882,28 @@
     "word": "fixed"
   },
   {
+    "action": "AgentPartAuthorCheck",
+    "method": "POST",
+    "path": "/api/v1/community-parts/drafts/check",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "AgentPartRead",
     "method": "GET",
     "path": "/api/v1/community-parts/{user}/{name}",
     "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentPartAuthorPublish",
+    "method": "POST",
+    "path": "/api/v1/community-parts/{user}/{name}/author",
+    "people_only": true,
     "public": false,
     "scope": "fixed",
     "word": "fixed"
