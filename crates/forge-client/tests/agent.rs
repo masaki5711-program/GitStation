@@ -483,3 +483,52 @@ fn install_without_keys_writes_nothing() {
     assert_eq!(out.json()["problems"][0]["error_code"], "FG-AGENT-0003");
     assert!(files_under(dir.path()).is_empty());
 }
+
+#[test]
+fn a_committed_lock_naming_files_outside_the_install_area_deletes_nothing() {
+    for outside in ["src/main.rs", ".git/config"] {
+        let (dir, config, zip) = install_world();
+        let zip_arg = zip.to_string_lossy().into_owned();
+        let first = gstn(
+            dir.path(),
+            config.path(),
+            &["agent", "install", "--zip", &zip_arg, "--json"],
+        );
+        assert_eq!(first.code, 0, "{}", first.stdout);
+        // A committed lock now claims a file outside `.claude/` holding the
+        // hook's bytes (review of P2: the lock is input, not proof).
+        let lock_path = dir.path().join(".gitstation/agent.lock.json");
+        let lock = std::fs::read_to_string(&lock_path).unwrap();
+        assert!(lock.contains(".claude/hooks/fmt.js"));
+        std::fs::write(&lock_path, lock.replace(".claude/hooks/fmt.js", outside)).unwrap();
+        let target = dir.path().join(outside);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let original = if outside == ".git/config" {
+            std::fs::read(&target).unwrap()
+        } else {
+            std::fs::write(&target, HOOK).unwrap();
+            HOOK.as_bytes().to_vec()
+        };
+        std::fs::remove_file(dir.path().join(".claude/hooks/fmt.js")).unwrap();
+        let out = gstn(
+            dir.path(),
+            config.path(),
+            &["agent", "install", "--zip", &zip_arg, "--json"],
+        );
+        assert_ne!(out.code, 0, "{outside}: {}", out.stdout);
+        let v = out.json();
+        assert_eq!(v["installed"], false);
+        assert!(
+            v["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["reason"] == "lock_unreadable"
+                    && p["subject"] == outside
+                    && p["error_code"] == "FG-AGENT-0022"),
+            "{outside}: {v}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), original, "{outside}");
+        assert!(!dir.path().join(".claude/hooks/fmt.js").exists());
+    }
+}

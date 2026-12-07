@@ -22,17 +22,22 @@
 //!      manage, or one edited since it was installed, is `FG-AGENT-0022`
 //!      and **nothing is written**.
 //!
-//!   Then the files are written (each through a temporary file and a
-//!   rename in its directory), the dropped part files removed, and the lock
-//!   written last — an interrupted install leaves the old lock, and the
-//!   next `gstn agent verify` names what changed.
+//!   Then the plan is applied as one unit ([`apply`]): every new file is
+//!   first staged as a temporary file beside its target; only when all are
+//!   staged are they renamed into place (each existing target moved aside
+//!   first, the dropped part files moved aside, the lock last), every
+//!   directory on the way checked again just before its rename. Any
+//!   failure removes the staged files and puts every moved file back, so a
+//!   failed install leaves the tree as it was (directories it created may
+//!   stay, empty).
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use forge_agent::{
-    plan_install, read_export_zip, verify_lock, Lock, Problem, LOCK_PATH, MAX_EXPORT_BYTES,
+    check_install_path, plan_install, read_export_zip, verify_lock, Lock, Problem, LOCK_PATH,
+    MAX_EXPORT_BYTES,
 };
 use forge_errors::ErrorCode;
 use serde_json::{json, Value};
@@ -280,47 +285,210 @@ fn read_target(root: &Path, rel: &str) -> std::result::Result<Option<Vec<u8>>, P
     }
 }
 
-/// Write `bytes` at `rel` under `root` through a temporary file and a
-/// rename in the same directory.
-fn write_file(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
+/// The file `rel` is ours to replace or remove: every directory on the way
+/// a real directory (no symlink or junction), the file itself absent or a
+/// regular file. Checked when staging and again just before each rename.
+fn check_chain(root: &Path, rel: &str) -> std::result::Result<(), String> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut at = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        at.push(part);
+        let last = i + 1 == parts.len();
+        match std::fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("install_target kind={:?} path={rel}", e.kind())),
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!("install_target_irregular path={rel}"))
+            }
+            Ok(m) if (last && !m.is_file()) || (!last && !m.is_dir()) => {
+                return Err(format!("install_target_irregular path={rel}"))
+            }
+            Ok(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Create the directories of `rel` one by one, refusing a symlink on the
+/// way (`create_dir_all` would follow one).
+fn make_dirs(root: &Path, rel: &str) -> std::result::Result<(), String> {
+    let mut at = root.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+            Ok(_) => return Err(format!("install_target_irregular path={rel}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&at)
+                    .map_err(|e| format!("install_mkdir kind={:?} path={rel}", e.kind()))?;
+            }
+            Err(e) => return Err(format!("install_target kind={:?} path={rel}", e.kind())),
+        }
+    }
+    Ok(())
+}
+
+/// A sibling of `rel`'s target: `.<name>.gstn-<what>-<pid>`.
+fn sibling(root: &Path, rel: &str, what: &str) -> std::result::Result<PathBuf, String> {
     let full = root.join(rel);
-    let failed = |what: &str, e: std::io::Error| {
-        input(&format!("install_{what} kind={:?} path={rel}", e.kind()))
-    };
-    let dir = full.parent().ok_or_else(|| input("install_path_invalid"))?;
-    std::fs::create_dir_all(dir).map_err(|e| failed("mkdir", e))?;
     let name = full
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .ok_or_else(|| input("install_path_invalid"))?;
-    let tmp = dir.join(format!(".{name}.gstn-install-{}", std::process::id()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
-    if let Err(e) = written {
-        // The temporary file is ours; a failed cleanup is named.
-        if tmp.exists() && std::fs::remove_file(&tmp).is_err() {
-            return Err(input(&format!("install_temp_left path={rel}")));
-        }
-        return Err(failed("write", e));
-    }
-    std::fs::rename(&tmp, &full).map_err(|e| {
-        if std::fs::remove_file(&tmp).is_err() {
-            return input(&format!("install_temp_left path={rel}"));
-        }
-        failed("rename", e)
-    })
+        .ok_or_else(|| format!("install_path_invalid path={rel}"))?;
+    let dir = full
+        .parent()
+        .ok_or_else(|| format!("install_path_invalid path={rel}"))?;
+    Ok(dir.join(format!(".{name}.gstn-{what}-{}", std::process::id())))
 }
 
-/// Only plain relative paths (the ZIP reader checked them; checked again
-/// before a path meets the file system).
-fn safe_rel(rel: &str) -> bool {
-    !rel.is_empty()
-        && Path::new(rel)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
+/// One step of an applied plan, kept to undo it.
+enum Done {
+    /// `rel` did not exist; the new file is there now.
+    Created(String),
+    /// `rel` was moved to the backup (and maybe replaced by a new file).
+    MovedAside {
+        rel: String,
+        backup: PathBuf,
+        replaced: bool,
+    },
+}
+
+/// Apply `writes` (the lock among them is renamed last) and `removes` as one
+/// unit (module docs). `Ok` holds backups that could not be deleted after
+/// success (named, never silently kept). On failure the tree is restored;
+/// a restore that itself fails is named in the error.
+pub(crate) fn apply(
+    root: &Path,
+    writes: &[(String, Vec<u8>)],
+    removes: &[String],
+) -> std::result::Result<Vec<String>, String> {
+    // 1. Stage every new file.
+    let mut staged: Vec<(String, PathBuf)> = Vec::new();
+    let mut stage = || -> std::result::Result<(), String> {
+        for (rel, bytes) in writes {
+            check_chain(root, rel)?;
+            make_dirs(root, rel)?;
+            let tmp = sibling(root, rel, "install")?;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| format!("install_write kind={:?} path={rel}", e.kind()))?;
+            staged.push((rel.clone(), tmp)); // clone: the undo list owns it
+            f.write_all(bytes)
+                .and_then(|()| f.sync_all())
+                .map_err(|e| format!("install_write kind={:?} path={rel}", e.kind()))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = stage() {
+        return Err(with_leftovers(e, discard(&staged)));
+    }
+    // 2. Rename into place: the lock last, removals before it.
+    let mut order: Vec<usize> = (0..staged.len()).collect();
+    order.sort_by_key(|i| staged[*i].0 == LOCK_PATH);
+    let mut done: Vec<Done> = Vec::new();
+    let mut commit = |i: Option<usize>, rel: &str| -> std::result::Result<(), String> {
+        check_chain(root, rel)?;
+        let full = root.join(rel);
+        let exists = full.symlink_metadata().is_ok();
+        if exists {
+            let backup = sibling(root, rel, "backup")?;
+            std::fs::rename(&full, &backup)
+                .map_err(|e| format!("install_move kind={:?} path={rel}", e.kind()))?;
+            done.push(Done::MovedAside {
+                rel: rel.to_owned(),
+                backup,
+                replaced: false,
+            });
+        }
+        let Some(i) = i else { return Ok(()) };
+        std::fs::rename(&staged[i].1, &full)
+            .map_err(|e| format!("install_rename kind={:?} path={rel}", e.kind()))?;
+        match done.last_mut() {
+            Some(Done::MovedAside {
+                rel: r, replaced, ..
+            }) if exists && r.as_str() == rel => *replaced = true,
+            _ => done.push(Done::Created(rel.to_owned())),
+        }
+        Ok(())
+    };
+    let lock_at = order.iter().position(|i| staged[*i].0 == LOCK_PATH);
+    let (before_lock, lock) = order.split_at(lock_at.unwrap_or(order.len()));
+    let mut result = before_lock
+        .iter()
+        .try_for_each(|i| commit(Some(*i), &staged[*i].0.clone()));
+    if result.is_ok() {
+        result = removes.iter().try_for_each(|rel| commit(None, rel));
+    }
+    if result.is_ok() {
+        result = lock
+            .iter()
+            .try_for_each(|i| commit(Some(*i), &staged[*i].0.clone()));
+    }
+    if let Err(e) = result {
+        let mut left = undo(root, &done);
+        left.extend(discard(&staged));
+        return Err(with_leftovers(e, left));
+    }
+    // 3. Success: the backups go.
+    Ok(done
+        .iter()
+        .filter_map(|d| match d {
+            Done::MovedAside { backup, .. } => std::fs::remove_file(backup)
+                .err()
+                .map(|_| backup.display().to_string()),
+            Done::Created(_) => None,
+        })
+        .collect())
+}
+
+/// Undo applied steps, newest first; the paths that could not be restored.
+fn undo(root: &Path, done: &[Done]) -> Vec<String> {
+    let mut left = Vec::new();
+    for d in done.iter().rev() {
+        match d {
+            Done::Created(rel) => {
+                if std::fs::remove_file(root.join(rel)).is_err() {
+                    left.push(rel.clone()); // clone: named in the error
+                }
+            }
+            Done::MovedAside {
+                rel,
+                backup,
+                replaced,
+            } => {
+                let full = root.join(rel);
+                if *replaced && std::fs::remove_file(&full).is_err() {
+                    left.push(rel.clone()); // clone: as above
+                    continue;
+                }
+                if std::fs::rename(backup, &full).is_err() {
+                    left.push(backup.display().to_string());
+                }
+            }
+        }
+    }
+    left
+}
+
+/// Remove staged temporary files that were not renamed; those left behind.
+fn discard(staged: &[(String, PathBuf)]) -> Vec<String> {
+    staged
+        .iter()
+        .filter(|(_, tmp)| tmp.symlink_metadata().is_ok())
+        .filter(|(_, tmp)| std::fs::remove_file(tmp).is_err())
+        .map(|(_, tmp)| tmp.display().to_string())
+        .collect()
+}
+
+fn with_leftovers(e: String, left: Vec<String>) -> String {
+    if left.is_empty() {
+        e
+    } else {
+        format!("{e} restore_incomplete={}", left.join(","))
+    }
 }
 
 /// `gstn agent install` (module docs).
@@ -413,12 +581,9 @@ pub fn install(
         if rel == LOCK_PATH || present.contains_key(&rel) {
             continue;
         }
-        if !safe_rel(&rel) {
-            problems.push(Problem {
-                code: ErrorCode::InstallTargetConflict,
-                reason: "not_a_regular_file",
-                subject: Some(rel),
-            });
+        // A current-lock entry outside the install area is never read,
+        // written or removed: `plan_install` refuses it (`lock_unreadable`).
+        if check_install_path(&rel).is_err() {
             continue;
         }
         match read_target(&root, &rel) {
@@ -448,33 +613,18 @@ pub fn install(
             return report(cli, io, value, &problems, "Nothing was installed.");
         }
     };
-    // The lock last.
-    let (lock_write, writes): (Vec<_>, Vec<_>) =
-        plan.writes.iter().partition(|(p, _)| p == LOCK_PATH);
-    for (rel, bytes) in &writes {
-        if !safe_rel(rel) {
-            return Err(input("install_path_invalid"));
-        }
-        write_file(&root, rel, bytes)?;
+    // Every path the plan touches is an install path (the ZIP reader and
+    // `plan_install` checked them; checked again before the file system).
+    if plan
+        .writes
+        .iter()
+        .map(|(p, _)| p)
+        .chain(&plan.removes)
+        .any(|p| p != LOCK_PATH && check_install_path(p).is_err())
+    {
+        return Err(input("install_path_invalid"));
     }
-    for rel in &plan.removes {
-        if !safe_rel(rel) {
-            return Err(input("install_path_invalid"));
-        }
-        match std::fs::remove_file(root.join(rel)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(input(&format!(
-                    "install_remove kind={:?} path={rel}",
-                    e.kind()
-                )))
-            }
-        }
-    }
-    for (rel, bytes) in &lock_write {
-        write_file(&root, rel, bytes)?;
-    }
+    let backups_left = apply(&root, &plan.writes, &plan.removes).map_err(|e| input(&e))?;
     let value = json!({
         "installed": true,
         "root": root.display().to_string(),
@@ -483,6 +633,7 @@ pub fn install(
         "removed": plan.removes,
         "unchanged": plan.unchanged,
         "keys": "local",
+        "backups_left": backups_left,
         "problems": [],
     });
     report(
@@ -491,11 +642,16 @@ pub fn install(
         value,
         &[],
         &format!(
-            "Installed {} part(s): {} file(s) written, {} removed, {} unchanged (verified with local keys).",
+            "Installed {} part(s): {} file(s) written, {} removed, {} unchanged (verified with local keys).{}",
             lock.parts.len(),
             plan.writes.len(),
             plan.removes.len(),
-            plan.unchanged
+            plan.unchanged,
+            if backups_left.is_empty() {
+                String::new()
+            } else {
+                format!(" Could not delete the backup(s): {}.", backups_left.join(", "))
+            }
         ),
     )
 }
@@ -503,6 +659,79 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every file under `root` with its bytes (review of P2: a failed
+    /// apply leaves exactly the tree it found).
+    fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).expect("dir") {
+                let p = e.expect("entry").path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    let rel = p.strip_prefix(root).expect("under root");
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    out.insert(rel, std::fs::read(&p).expect("read"));
+                }
+            }
+        }
+        out
+    }
+
+    fn w(rel: &str, bytes: &str) -> (String, Vec<u8>) {
+        (rel.to_owned(), bytes.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn a_staging_failure_writes_nothing() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("a.md"), "old").expect("a");
+        std::fs::write(root.path().join("b"), "a file, not a directory").expect("b");
+        let before = tree(root.path());
+        let err = apply(root.path(), &[w("a.md", "new"), w("b/f.md", "x")], &[]).unwrap_err();
+        assert!(err.contains("install_target_irregular"), "{err}");
+        assert_eq!(tree(root.path()), before);
+    }
+
+    #[test]
+    fn a_failure_while_renaming_restores_every_file() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("a.md"), "old").expect("a");
+        std::fs::create_dir_all(root.path().join("gone/x")).expect("dir");
+        let before = tree(root.path());
+        // `a.md` and `c.md` are renamed into place before the removal of a
+        // directory fails: both are undone.
+        let err = apply(
+            root.path(),
+            &[w("a.md", "new"), w("c.md", "c"), w(LOCK_PATH, "lock")],
+            &["gone/x".to_owned()],
+        )
+        .unwrap_err();
+        assert!(err.contains("install_target_irregular"), "{err}");
+        assert!(!err.contains("restore_incomplete"), "{err}");
+        assert_eq!(tree(root.path()), before);
+        assert!(!root.path().join(LOCK_PATH).exists());
+    }
+
+    #[test]
+    fn a_successful_apply_replaces_removes_and_leaves_no_backup() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("a.md"), "old").expect("a");
+        std::fs::write(root.path().join("drop.md"), "dropped").expect("drop");
+        let left = apply(
+            root.path(),
+            &[w(LOCK_PATH, "lock"), w("a.md", "new"), w("n/new.md", "n")],
+            &["drop.md".to_owned()],
+        )
+        .expect("applied");
+        assert!(left.is_empty(), "{left:?}");
+        let after = tree(root.path());
+        let paths: Vec<&str> = after.keys().map(String::as_str).collect();
+        assert_eq!(paths, [LOCK_PATH, "a.md", "n/new.md"]);
+        assert_eq!(after["a.md"], b"new");
+    }
 
     #[test]
     fn a_model_ref_is_an_id_and_maybe_a_version() {
