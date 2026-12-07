@@ -9,6 +9,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { resetReloadingForTests } from '../src/features/staleBuild';
 import { createI18n, switchLanguage } from '../src/i18n';
 import { lazyScreen } from '../src/pages/lazyScreens';
 import { mockServer, signedIn, ACTIVITY_PATH } from './mock';
@@ -22,6 +23,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   window.localStorage.clear();
   window.sessionStorage.clear();
+  resetReloadingForTests();
 });
 
 describe('a language chunk that does not load', () => {
