@@ -1,0 +1,20 @@
+/* The gstn download page (/-/cli, ADR-0042 amendment 2026-12-07): the
+   settings section under a page title. Tokens only (styles/tokens.css). */
+
+.page {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: var(--gs-space-6) var(--gs-space-4);
+}
+
+.title {
+  margin: 0 0 var(--gs-space-2);
+  font-size: var(--gs-font-size-xl);
+  line-height: var(--gs-line-height-tight);
+  color: var(--gs-color-heading);
+}
+
+.lead {
+  margin: 0 0 var(--gs-space-5);
+  color: var(--gs-color-text-muted);
+}

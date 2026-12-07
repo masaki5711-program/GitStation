@@ -423,6 +423,7 @@ pub(crate) fn decide(
             Action::Health
             | Action::WebShell
             | Action::ClientInstallerRead
+            | Action::ClientDownload
             | Action::WebLogin
             | Action::DeviceConnectStart
             | Action::DeviceConnectToken
@@ -950,10 +951,6 @@ pub(crate) fn decide(
         // Every active signed-in user reads their own account (the scope
         // was checked above); the handler shows the principal's own data.
         (Action::UserSelfRead, Resource::Instance) => Ok(()),
-
-        // Every active signed-in user downloads the CLI (the scope was
-        // checked above; CI and acting for a person were refused above).
-        (Action::ClientDownload, Resource::Instance) => Ok(()),
 
         // Every active user reads their own session (a token was refused
         // above); the handler shows the principal's own session only.
@@ -2013,7 +2010,6 @@ pub(crate) fn decide(
             | Action::UserOrgAdminRead
             | Action::AuditRead
             | Action::UserSelfRead
-            | Action::ClientDownload
             | Action::SessionRead
             | Action::SessionList
             | Action::SessionRevoke

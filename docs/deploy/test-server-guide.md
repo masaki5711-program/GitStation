@@ -440,15 +440,17 @@ $FORGE --config <CONF_DIR>/forge.toml admin token revoke <TOKEN_ID>
 
 `gstn` を PC（またはサーバー上）に置く。出典: `crates/forge-client/README.md`。
 
-いちばん早いのは 1 行インストーラー（ADR-0042）。トークン（`read_api`）を聞かれ、ダウンロード・SHA-256 の照合・PATH・
-`config.toml`・ログイン・git の設定まで済む。試験サーバーが `http://` なら `allow_http = true` が書かれ、警告が出る。
+いちばん早いのは 1 行インストーラー（ADR-0042、2026-12-07 の Amendment）。**トークンは要らない**（ダウンロードは公開）。
+ダウンロード・SHA-256 の照合・PATH・`config.toml` を済ませ、最後に `gstn setup` がブラウザーを開く。そこでこの PC を承認すれば
+サインインと git の設定まで済む（ブラウザーの無い PC は `gstn setup --device-code`、Runbook `pc-connection`）。
+試験サーバーが `http://` なら `allow_http = true` が書かれ、警告が出る。画面の `/-/cli` はサインインしなくても開ける。
 
 ```
 irm http(s)://<TEST_SERVER_HOST>/-/gstn/install.ps1 | iex          # Windows PowerShell
 curl -fsSL http(s)://<TEST_SERVER_HOST>/-/gstn/install.sh | sh      # Linux
 ```
 
-手で設定するときは次の通り。
+手で設定するときは次の通り（PC なら `gstn setup` だけでよい。下のトークンの手順はサーバー上のスクリプトや CI 向け）。
 
 ```bash
 export GSTN_HOST=https://<TEST_SERVER_HOST>            # または ~/.config/gstn/config.toml の host

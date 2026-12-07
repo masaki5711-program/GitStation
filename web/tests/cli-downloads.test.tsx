@@ -2,13 +2,14 @@
 // each shipped target first (with a copy button and the SmartScreen note),
 // then only the shipped targets, each with its size and SHA-256 and a
 // same-origin download link; a server that ships none says so; the setup
-// steps are linked from the section.
+// steps are linked from the section and sign in with gstn setup (no token,
+// ADR-0042 amendment 2026-12-07); /-/cli shows the same without a session.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { installCommand, installLabel } from '../src/pages/settings/cliInstall';
 
-import { mockServer, signedIn } from './mock';
+import { apiError, mockServer, signedIn } from './mock';
 import { json, renderApp } from './render';
 
 const SHA = 'ab'.repeat(32);
@@ -54,7 +55,45 @@ describe('gstn downloads', () => {
     expect(scope.queryByRole('link', { name: /Windows/ })).toBeNull();
     expect(scope.getByRole('link', { name: 'Setup steps' }).getAttribute('href')).toBe('#cli-setup');
     expect(scope.getByRole('heading', { name: 'Setup steps' }).id).toBe('cli-setup');
+    // The sign-in is gstn setup (browser approval), never a token.
+    expect(section?.textContent).toContain('gstn setup');
+    expect(section?.textContent).not.toContain('auth login');
+    expect(section?.textContent).not.toContain('Create a token');
+    expect(scope.getByText(/Access tokens are only needed for scripts and CI/)).toBeTruthy();
     expect(server.unmatched).toEqual([]);
+  });
+
+  it('is shown at /-/cli without a session, and the sign-in screen links to it', async () => {
+    const signedOut = () => apiError(401, 'ログインが必要です。', 'req-401', 'FG-AUTH-0001');
+    const server = mockServer({
+      'GET /api/v1/session': signedOut,
+      'GET /api/v1/clients': () =>
+        json(200, {
+          items: [
+            {
+              name: 'gstn',
+              target: 'windows-x86_64',
+              version: '0.1.0',
+              sha256: SHA,
+              size: 2048,
+              download_path: '/api/v1/clients/gstn/windows-x86_64/binary',
+            },
+          ],
+        }),
+    });
+    await renderApp({ fetch: server.fetch, path: '/-/cli', lang: 'en' });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Use the CLI (gstn)' })).toBeTruthy();
+    expect(await screen.findByTestId('cli-install-windows-x86_64')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sign in with the IoT portal' })).toBeNull();
+    expect(server.unmatched).toEqual([]);
+  });
+
+  it('links the download page from the sign-in screen', async () => {
+    const signedOut = () => apiError(401, 'ログインが必要です。', 'req-401', 'FG-AUTH-0001');
+    const server = mockServer({ 'GET /api/v1/session': signedOut });
+    await renderApp({ fetch: server.fetch, path: '/acme/x', lang: 'en' });
+    const link = await screen.findByRole('link', { name: 'Download gstn (CLI) — no sign-in needed' });
+    expect(link.getAttribute('href')).toBe('/-/cli');
   });
 
   it('says so when the server ships none, with no installer command', async () => {

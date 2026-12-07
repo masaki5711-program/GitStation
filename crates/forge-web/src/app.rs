@@ -150,6 +150,10 @@ pub struct AppState {
     /// Failed `user_code` lookups (pending / decide) per signed-in person
     /// (`FG-WEB-0010`): a session cannot walk the code space.
     pub device_code_failures: Arc<routes::namespaces::CallerLimiter>,
+    /// The `gstn` distribution's limit per client address (public since
+    /// 2026-12-07, ADR-0042 amendment; `FG-WEB-0010`): the list and the
+    /// binary count together.
+    pub client_download_limiter: Arc<routes::auth::LoginLimiter>,
     /// `server.trusted_proxies`: the peers whose `X-Forwarded-For` names
     /// the client (`crate::server::client_addr`). Empty: none.
     pub trusted_proxies: Arc<[forge_core::deploy::IpNet]>,
@@ -256,6 +260,9 @@ impl AppState {
                 routes::devices::TOKEN_LIMIT,
             )),
             device_code_failures: Arc::new(routes::devices::code_failure_limiter()),
+            client_download_limiter: Arc::new(routes::auth::LoginLimiter::new(
+                routes::clients::DOWNLOAD_LIMIT,
+            )),
             trusted_proxies: Arc::from(Vec::new()),
             resolve_limiter: Arc::default(),
             search_limiter: Arc::new(routes::directory::search_limiter()),
@@ -701,12 +708,13 @@ pub(crate) fn registry_without_content() -> Registry<AppState> {
             routes::users::me,
         )
         .responds::<routes::users::UserSelf>(Verb::Get, routes::users::PATH)
-        // The `gstn` CLI distribution (runbook cli-distribution).
+        // The `gstn` CLI distribution (runbook cli-distribution): public
+        // since 2026-12-07 (ADR-0042 amendment), counted per client address.
         .route(
             Verb::Get,
             routes::clients::LIST,
             Action::ClientDownload,
-            "The gstn binaries this server distributes (only the targets present), with version, SHA-256, size and download path",
+            "The gstn binaries this server distributes (only the targets present), with version, SHA-256, size and download path. Public (ADR-0042 amendment 2026-12-07): no sign-in needed; counted per client address with the binary (429 FG-WEB-0010)",
             routes::clients::list,
         )
         .responds::<routes::clients::ClientList>(Verb::Get, routes::clients::LIST)
@@ -714,7 +722,7 @@ pub(crate) fn registry_without_content() -> Registry<AppState> {
             Verb::Get,
             routes::clients::BINARY,
             Action::ClientDownload,
-            "Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped)",
+            "Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped). Public (ADR-0042 amendment 2026-12-07): no sign-in needed; counted per client address with the list (429 FG-WEB-0010)",
             routes::clients::binary,
         )
         // The one-line installer (ADR-0042): public, the same body for
@@ -723,14 +731,14 @@ pub(crate) fn registry_without_content() -> Registry<AppState> {
             Verb::Get,
             routes::installer::PS1,
             Action::ClientInstallerRead,
-            "The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload",
+            "The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for no token, downloads the binary anonymously through ClientDownload, checks its SHA-256 and signs in with `gstn setup` (browser approval)",
             routes::installer::ps1,
         )
         .route(
             Verb::Get,
             routes::installer::SH,
             Action::ClientInstallerRead,
-            "The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload",
+            "The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for no token, downloads the binary anonymously through ClientDownload, checks its SHA-256 and signs in with `gstn setup` (browser approval)",
             routes::installer::sh,
         )
         // M2 MR3: the browser session and its CSRF token (sessions only).
@@ -4176,6 +4184,15 @@ fn shell_routes(mut registry: Registry<AppState>) -> Registry<AppState> {
                 "SPA shell: one agent part of the marketplace",
                 shell,
             )
+            // The gstn download page (ADR-0042 amendment 2026-12-07):
+            // public, linked from the sign-in screen.
+            .route(
+                verb,
+                CLI_PAGE,
+                Action::WebShell,
+                "SPA shell: download the gstn CLI (shown without signing in too)",
+                shell,
+            )
             // Connecting a PC (plan 24 P3, ADR-0044): gstn opens the
             // loopback consent; a PC without a browser shows the device-code
             // entry's address.
@@ -4449,3 +4466,7 @@ pub const MARKETPLACE_PAGE: &str = "/-/marketplace";
 /// One agent part of the marketplace (plan 16 A8; the API is
 /// `GET /api/v1/agent-parts/{slug}`).
 pub const MARKETPLACE_PART_PAGE: &str = "/-/marketplace/{slug}";
+/// The `gstn` download page (ADR-0042 amendment 2026-12-07): shown to
+/// people not signed in too — the binary is public and `gstn setup` is the
+/// sign-in (the API is `GET /api/v1/clients`).
+pub const CLI_PAGE: &str = "/-/cli";

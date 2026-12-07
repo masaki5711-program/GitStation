@@ -1,16 +1,17 @@
 //! The permission matrix rows of the CLI distribution (`ClientDownload`:
 //! `GET /api/v1/clients` and `GET /api/v1/clients/gstn/{target}/binary`).
-//! Every active signed-in person downloads `gstn`, a token with `read_api`
-//! (an agent's included); anonymous callers, disabled accounts, a token
-//! without `read_api`, a runner and a job are refused. Acting for a person
-//! is refused by the generated rows (`ActAsRule::Denied`), as are the
-//! portal's credential and the CI credentials on a project fixture.
+//! Public since 2026-12-07 (ADR-0042 amendment): the one-line installer
+//! downloads `gstn` before the PC holds any credential, and `gstn setup`
+//! (the browser approval, ADR-0044) is the only sign-in step. The bytes are
+//! no secret and the same for everyone (the installer checks their
+//! SHA-256), so anonymous callers, disabled accounts and tokens of any
+//! scope are answered alike; forge-web counts the route per client address
+//! (`FG-WEB-0010`). A runner and a job are still refused by their own arm
+//! (`CiRule::Denied`), and acting for a person by forge-web before the
+//! route runs (the act-as headers on a public route).
 //!
 //! `ClientInstallerRead` (`GET /-/gstn/install.ps1`, `GET /-/gstn/install.sh`,
-//! ADR-0042) is public: the script is fetched before the PC holds any
-//! credential and carries no secret, so every caller — anonymous, a
-//! disabled account, a token of any scope — is answered alike. Acting for a
-//! person on it is refused by forge-web before the route runs.
+//! ADR-0042) is public in the same way: the script carries no secret.
 
 use forge_errors::ErrorCode as E;
 
@@ -43,16 +44,14 @@ const fn deny(code: E) -> Expect {
 /// Every CLI distribution row (`matrix::ROWS` appends them).
 #[rustfmt::skip]
 pub(crate) const CLIENT_ROWS: &[Row] = &[
+    // The binary and its list: public (ADR-0042 amendment 2026-12-07).
+    row(W::Anonymous, Allow),
+    row(W::Disabled, Allow),
     row(W::Developer, Allow),
     row(W::Admin, Allow),
     row(W::DevTokenApi, Allow),
-    row(W::OwnerTokenReadApi, Allow),
+    row(W::DevTokenReadRepository, Allow),
     row(W::AgentTokenReadApi, Allow),
-    row(W::Anonymous, deny(E::Unauthenticated)),
-    row(W::Disabled, deny(E::AccountDisabled)),
-    row(W::DisabledAdmin, deny(E::AccountDisabled)),
-    row(W::DevTokenReadRepository, deny(E::InsufficientScope)),
-    row(W::DevTokenWriteRepository, deny(E::InsufficientScope)),
     // A runner and a job download nothing through the API.
     row(W::Runner, deny(E::Forbidden)),
     row(W::Job(J::Live), deny(E::Forbidden)),
@@ -88,25 +87,26 @@ mod tests {
             .any(|r| matches!(r.actor, W::Job(_)) && r.expect == deny(E::Forbidden)));
     }
 
-    /// The installer is public: anonymous is allowed, no scope is needed,
-    /// and the binary it fetches is still `ClientDownload` (anonymous denied).
+    /// The installer and the binary it fetches are both public (ADR-0042
+    /// amendment 2026-12-07): no scope, never acting for a person, and
+    /// anonymous is an allow row of each.
     #[test]
-    fn installer_is_public_but_the_binary_is_not() {
-        assert!(A::ClientInstallerRead.is_public());
-        assert_eq!(A::ClientInstallerRead.required_scope(), None);
-        assert!(!A::ClientDownload.is_public());
-        // Never acting for a person (forge-web refuses the headers first).
-        assert_eq!(
-            A::ClientInstallerRead.act_as_rule(),
-            crate::action::ActAsRule::Denied
-        );
-        assert!(CLIENT_ROWS
-            .iter()
-            .any(|r| r.action == A::ClientInstallerRead
-                && r.actor == W::Anonymous
-                && r.expect == Allow));
-        assert!(CLIENT_ROWS.iter().any(|r| r.action == A::ClientDownload
-            && r.actor == W::Anonymous
-            && r.expect == deny(E::Unauthenticated)));
+    fn installer_and_binary_are_public() {
+        for action in [A::ClientInstallerRead, A::ClientDownload] {
+            assert!(action.is_public(), "{action:?}");
+            assert_eq!(action.required_scope(), None, "{action:?}");
+            // Never acting for a person (forge-web refuses the headers first).
+            assert_eq!(
+                action.act_as_rule(),
+                crate::action::ActAsRule::Denied,
+                "{action:?}"
+            );
+            assert!(
+                CLIENT_ROWS
+                    .iter()
+                    .any(|r| r.action == action && r.actor == W::Anonymous && r.expect == Allow),
+                "{action:?}"
+            );
+        }
     }
 }

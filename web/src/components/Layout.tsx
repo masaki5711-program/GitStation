@@ -15,8 +15,10 @@ import { Sidebar } from './Sidebar';
 import { SidebarScopeProvider } from './sidebarScope';
 import { useNarrowScreen } from '../hooks/useNarrowScreen';
 
-/** `bare`: no header (the act-as confirmation popup has nowhere to go). */
-export function Layout({ bare = false }: { bare?: boolean }) {
+/** `bare`: no header (the act-as confirmation popup has nowhere to go).
+ * `open`: the page is shown without a session too (the gstn download page,
+ * ADR-0042 amendment 2026-12-07), instead of the sign-in screen. */
+export function Layout({ bare = false, open = false }: { bare?: boolean; open?: boolean }) {
   const state = useSessionState();
   const location = useLocation();
   const main = useRef<HTMLElement>(null);
@@ -112,7 +114,7 @@ export function Layout({ bare = false }: { bare?: boolean }) {
       content = <Loading />;
       break;
     case 'anonymous':
-      content = <Login next={location.pathname + location.search} />;
+      content = open ? <Outlet /> : <Login next={location.pathname + location.search} />;
       break;
     case 'error':
       content = <ErrorNotice failure={state.failure} onRetry={state.retry} />;

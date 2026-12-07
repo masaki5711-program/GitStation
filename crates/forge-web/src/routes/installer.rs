@@ -9,8 +9,10 @@
 //! Each answer is a template from `crates/forge-web/installer/` with the
 //! server's public base URL (`web.base_url`'s origin) written in, as
 //! `text/plain; charset=utf-8`. The body is the same for every caller and
-//! holds no secret: the script asks the person for a `read_api` token and
-//! fetches the binary through `ClientDownload` with it. The origin is
+//! holds no secret. Since 2026-12-07 (ADR-0042 amendment) the script asks
+//! for no token: it fetches the binary anonymously through `ClientDownload`
+//! (public), checks its SHA-256, and then runs `gstn setup` (plan 24, the
+//! browser approval) as the only sign-in step. The origin is
 //! checked against a closed character set before it is written into a
 //! script (`FG-WEB-0014 reason=base_url_unsafe`); without a base URL the
 //! answer is `FG-WEB-0014 reason=base_url_unset`.
@@ -176,56 +178,62 @@ mod tests {
         }
     }
 
-    /// The secret-handling properties of the templates (ADR-0042): the token
-    /// is read without echo, only ever given on stdin or in a header read
-    /// from stdin, never in argv, and both checksums are compared.
+    /// The properties of the templates (ADR-0042, amendment 2026-12-07): no
+    /// token is asked for or sent (the download is anonymous), both
+    /// checksums are compared, a redirect is never followed, and `gstn
+    /// setup` (the browser approval) is the sign-in step, then `auth status`.
     #[test]
-    fn the_ps1_template_keeps_the_token_off_argv_and_disk_and_checks_the_sha() {
+    fn the_ps1_template_asks_no_token_checks_the_sha_and_runs_setup() {
         let t = PS1_TEMPLATE;
-        assert!(t.contains("Read-Host -AsSecureString"));
-        assert!(t.contains("ZeroFreeBSTR"));
-        assert!(t.contains("$state.Token | & $exe auth login --with-token"));
+        // No token prompt, no Authorization header, no token sign-in.
+        assert!(!t.contains("Read-Host"));
+        assert!(!t.contains("Authorization"));
+        assert!(!t.contains("Bearer"));
+        assert!(!t.contains("--with-token"));
+        assert!(!t.contains("auth login"));
+        assert!(!t.contains("fgp_"));
+        // The SHA-256 against the list and the header; no redirect.
         assert!(t.contains("Get-FileHash -LiteralPath $tmp -Algorithm SHA256"));
         assert!(t.contains("X-Checksum-Sha256"));
         assert!(t.contains("'/api/v1/clients'"));
         assert!(t.contains("MaximumRedirection = 0"));
+        // `gstn setup` signs in; `auth status` only after it succeeded, and
+        // a failed setup says to run it later (device code without a browser).
+        let setup = t.find("& $exe setup").expect("setup is run");
+        let status = t.find("& $exe auth status").expect("status is shown");
+        assert!(setup < status, "setup before status");
+        assert!(t.contains("gstn setup --device-code"));
         assert!(t.contains("auth git-credential --install"));
-        assert!(t.contains("auth status"));
-        // Plan 24 P4: the PC is connected last; a failure there only warns.
-        assert!(t.contains("& $exe setup"));
         assert!(t.contains("allow_http = true"));
         assert!(t.contains(".bak-"));
         assert!(t.contains("[System.IO.File]::Replace("));
-        // A failed request's error record holds the Authorization header:
-        // every record the run added to $Error is dropped (review HIGH).
+        // Every record the run added to $Error is dropped (under `iex` it
+        // is the user's session).
         assert!(t.contains("$Error.RemoveAt(0)"));
         assert!(t.contains("[object]::ReferenceEquals($Error[0], $errorMark)"));
         assert!(t.contains("$env:GSTN_TOKEN"));
         // Never in a session-wide scope (under `iex` that is the user's shell).
         assert!(!t.contains("$global:"));
         assert!(!t.contains("$script:"));
-        // The token never goes to a file, an argument, or the screen.
-        for line in t.lines().filter(|l| l.contains("Token")) {
-            let l = line.trim();
-            assert!(!l.contains("Out-File") && !l.contains("Set-Content"), "{l}");
-            assert!(!l.contains("--token"), "{l}");
-            assert!(!l.starts_with("Write-"), "{l}");
-        }
-        assert!(!t.contains("ConvertFrom-SecureString"));
-        assert!(!t.contains("-AsPlainText"));
     }
 
     #[test]
-    fn the_sh_template_keeps_the_token_off_argv_and_disk_and_checks_the_sha() {
+    fn the_sh_template_asks_no_token_checks_the_sha_and_runs_setup() {
         let t = SH_TEMPLATE;
         assert!(t.starts_with("#!/bin/sh\n"));
-        assert!(t.contains("stty -echo </dev/tty"));
-        assert!(t.contains("read -r gstn_tok </dev/tty"));
-        // curl reads the header from stdin (never `-H "…$gstn_tok"`), and
-        // `-q` first so no ~/.curlrc can turn redirects or TLS checks back on.
-        assert!(t.contains("curl -q --config -"));
-        assert!(t.contains("printf '%s\\n' \"$gstn_tok\" | \"$exe\" auth login --with-token"));
-        // A token in the environment is not passed on to curl / gstn.
+        // No token prompt, no Authorization header, no token sign-in.
+        assert!(!t.contains("/dev/tty"));
+        assert!(!t.contains("stty"));
+        assert!(!t.contains("Authorization"));
+        assert!(!t.contains("Bearer"));
+        assert!(!t.contains("--with-token"));
+        assert!(!t.contains("auth login"));
+        assert!(!t.contains("fgp_"));
+        // `-q` first so no ~/.curlrc can turn redirects or TLS checks back
+        // on; no -L: a redirect is never followed.
+        assert!(t.contains("curl -q --silent"));
+        assert!(!t.contains("curl -L") && !t.contains("--location"));
+        // A token in the environment is not passed on to gstn.
         assert!(t.contains("unset GSTN_TOKEN"));
         // Other settings survive a host change.
         assert!(t.contains("grep -Ev '^[[:space:]]*(host|allow_http)[[:space:]]*='"));
@@ -234,15 +242,10 @@ mod tests {
         assert!(t.contains("/api/v1/clients"));
         assert!(t.contains("allow_http = true"));
         assert!(t.contains(".bak-"));
-        // Plan 24 P4: the PC is connected last; a failure there only warns.
-        assert!(t.contains("\"$exe\" setup ||"));
-        for line in t.lines().filter(|l| l.contains("gstn_tok")) {
-            let l = line.trim();
-            assert!(!l.contains("-H ") && !l.contains("--header"), "{l}");
-            assert!(!l.contains(">") || l.contains("</dev/tty"), "{l}");
-            assert!(!l.contains("echo \"$gstn_tok"), "{l}");
-            assert!(!l.starts_with("export"), "{l}");
-        }
-        assert!(!t.contains("curl -L") && !t.contains("--location"));
+        // `gstn setup` signs in; `auth status` only after it succeeded.
+        let setup = t.find("if ! \"$exe\" setup; then").expect("setup is run");
+        let status = t.find("\"$exe\" auth status").expect("status is shown");
+        assert!(setup < status, "setup before status");
+        assert!(t.contains("gstn setup --device-code"));
     }
 }

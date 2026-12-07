@@ -8,6 +8,15 @@
 //!   filename="gstn.exe"` (windows) / `"gstn"` (linux), `X-Checksum-Sha256`.
 //!   An unknown or absent target is `404 FG-WEB-0012`.
 //!
+//! Both are public since 2026-12-07 (ADR-0042 amendment): the one-line
+//! installer downloads before the PC holds any credential, and `gstn setup`
+//! is the only sign-in step. The bytes are no secret (the installer checks
+//! their SHA-256). Both routes count together per client address
+//! ([`DOWNLOAD_LIMIT`] a minute, `FG-WEB-0010` with `Retry-After`; the
+//! client is the socket peer or, from `server.trusted_proxies`, the
+//! forwarded address — behind a proxy without that setting every PC shares
+//! the proxy's bucket).
+//!
 //! The binaries and `manifest.json` live in one directory (`clients.dir`,
 //! default `<install>/share/forge/clients`) written by the image build;
 //! forge only reads it. `{target}` is matched against a closed enum and
@@ -16,7 +25,7 @@
 //! operation and per streamed chunk); a manifest is at most 64 KiB.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{header, HeaderValue, StatusCode};
@@ -48,6 +57,9 @@ pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_DOWNLOAD_DEADLINE: Duration = Duration::from_secs(600);
 /// The only client name distributed.
 const NAME: &str = "gstn";
+/// Requests (list and binary together) per client address per minute: an
+/// install is two, so thirty PCs a minute behind one address.
+pub const DOWNLOAD_LIMIT: u32 = 60;
 
 /// A platform `gstn` is built for. Closed: a path segment that is not one
 /// of these is never looked up.
@@ -306,8 +318,35 @@ fn not_found(reason: &'static str, target: &str) -> ForgeError {
         .with_context("target", shown)
 }
 
+/// Count one request of the client (public routes, ADR-0042 amendment
+/// 2026-12-07): the refusal, if any — `FG-WEB-0010` with `Retry-After` over
+/// the limit; a request without a peer (only outside the server) is
+/// `FG-SYS-0001 reason=peer_missing`.
+fn refused(state: &AppState, request: &Dispatched<InstanceCtx>) -> Option<Response> {
+    let ctx = request.ctx();
+    let Some(client) = request.client(&state.trusted_proxies) else {
+        return Some(
+            ctx.fail(ForgeError::new(ErrorCode::Internal).with_context("reason", "peer_missing"))
+                .into_response(),
+        );
+    };
+    let limiter = &state.client_download_limiter;
+    let retry = limiter.check(client.limit_key(), Instant::now()).err()?;
+    let err = ForgeError::new(ErrorCode::RateLimited)
+        .with_context("route", "client_download")
+        .with_context("limit", limiter.limit())
+        .with_context("window_s", crate::routes::auth::LOGIN_WINDOW.as_secs());
+    let mut res = ctx.fail(err).into_response();
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry));
+    Some(res)
+}
+
 /// `GET /api/v1/clients` → `200`.
 pub async fn list(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
+    if let Some(res) = refused(&state, &request) {
+        return res;
+    }
     let ctx = request.ctx().clone(); // clone: the error path outlives the request
     let built = async {
         let dist = dist(&state)?;
@@ -389,6 +428,9 @@ fn target_of(path: &str) -> Result<Target, ForgeError> {
 
 /// `GET /api/v1/clients/gstn/{target}/binary` → `200` the bytes.
 pub async fn binary(state: AppState, request: Dispatched<InstanceCtx>) -> Response {
+    if let Some(res) = refused(&state, &request) {
+        return res;
+    }
     let ctx = request.ctx().clone(); // clone: the error path outlives the request
     let path = request.raw_path().to_owned();
     let built = async {

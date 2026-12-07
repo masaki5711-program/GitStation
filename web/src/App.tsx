@@ -7,6 +7,7 @@ import { ApiFailure, type ApiClient } from './api/client';
 import { ApiProvider } from './api/context';
 import { watchSessionUser } from './api/namespaces';
 import { Layout } from './components/Layout';
+import { CliPage } from './pages/CliPage';
 import { GroupsPage } from './pages/Groups';
 import { Home } from './pages/Home';
 import { Inbox } from './pages/Inbox';
@@ -62,6 +63,11 @@ export function AppRoutes() {
         <Route path="-/confirm/projects/:id/integration-bindings" element={<ActAsBindingConfirm />} />
         {/* The PC connection consent gstn opens (plan 24 P3): one decision, no navigation. */}
         <Route path="-/connect" element={<ConnectPc />} />
+      </Route>
+      {/* The gstn download page: shown without signing in too (ADR-0042
+          amendment 2026-12-07; `gstn setup` is the sign-in). */}
+      <Route element={<Layout open />}>
+        <Route path="-/cli" element={<CliPage />} />
       </Route>
       <Route element={<Layout />}>
         <Route index element={<Home />} />

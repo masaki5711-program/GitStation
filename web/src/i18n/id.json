@@ -43,7 +43,8 @@
     "notConfiguredTitle": "Fitur masuk belum diatur",
     "notConfigured": "Server ini belum memiliki pengaturan masuk. Hubungi administrator.",
     "expiredTitle": "Sesi masuk Anda telah berakhir",
-    "expired": "Silakan masuk lagi. Setelahnya Anda kembali ke halaman ini."
+    "expired": "Silakan masuk lagi. Setelahnya Anda kembali ke halaman ini.",
+    "cliLink": "Unduh gstn (CLI) — tidak perlu masuk"
   },
   "home": {
     "title": "Beranda",
@@ -785,15 +786,19 @@
     "setupTitle": "Langkah penyiapan",
     "stepPlace": "Letakkan berkas yang diunduh di folder yang ada di PATH (gstn.exe di Windows, gstn di Linux; di Linux jadikan dapat dijalankan dengan chmod +x gstn).",
     "stepVerify": "Pastikan SHA-256 berkas sama dengan tabel di atas (Windows: certutil -hashfile gstn.exe SHA256, Linux: sha256sum gstn).",
-    "stepLogin": "Simpan token yang dibuat dengan \"Buat token\" di atas ke berkas, lalu masuk dengan perintah di bawah.",
+    "stepSetup": "Jalankan gstn setup dan setujui PC ini di peramban yang terbuka. Itulah langkah masuk (git juga disiapkan). Di PC tanpa peramban, gunakan gstn setup --device-code.",
+    "stepStatus": "Periksa koneksi dengan gstn auth status.",
+    "tokenNote": "Token akses hanya diperlukan untuk skrip dan CI. gstn di PC Anda terhubung dengan gstn setup.",
     "installTitle": "Disarankan: instal dengan satu baris",
-    "installExplain": "Tempel ke terminal lalu jalankan: perintah ini mengunduh gstn, memeriksa SHA-256, menambahkannya ke PATH, memasukkan Anda, dan menyiapkan git. Di tengah jalan Anda diminta token (cakupan read_api); yang Anda ketik tidak ditampilkan.",
+    "installExplain": "Tempel ke terminal lalu jalankan: perintah ini mengunduh gstn, memeriksa SHA-256, dan menambahkannya ke PATH, lalu gstn setup membuka peramban. Setujui PC ini di sana dan Anda sudah masuk (git juga disiapkan). Tidak perlu token.",
     "installWindows": "Windows (PowerShell)",
     "installLinux": "Linux (terminal)",
     "copyCommand": "Salin perintah {{target}}",
     "smartScreen": "gstn.exe yang diunduh lewat peramban belum ditandatangani, sehingga Microsoft Defender SmartScreen dapat memblokirnya. Perintah di atas tidak diblokir. gstn adalah alat baris perintah: mengklik dua kali tidak menampilkan apa pun.",
     "directTitle": "Unduh langsung",
-    "directExplain": "Jika tidak dapat memakai perintah, unduh berkasnya lalu siapkan dengan langkah di bawah."
+    "directExplain": "Jika tidak dapat memakai perintah, unduh berkasnya lalu siapkan dengan langkah di bawah.",
+    "pageTitle": "Gunakan CLI (gstn)",
+    "pageLead": "Anda dapat mengunduhnya tanpa masuk. Setelah memasang, masuk dengan gstn setup."
   },
   "tokens": {
     "active": "Aktif",
@@ -808,7 +813,7 @@
     "expired": "Kedaluwarsa",
     "expires": "Kedaluwarsa pada",
     "expiresOn": "Kedaluwarsa pada {{date}}.",
-    "explain": "Token memungkinkan alat seperti gstn bertindak atas nama Anda. Token hanya dapat dibuat di sini, di peramban.",
+    "explain": "Token memungkinkan skrip dan CI bertindak atas nama Anda. gstn di PC Anda tidak memerlukan token (terhubung dengan gstn setup). Token hanya dapat dibuat di sini, di peramban.",
     "howTo": "Untuk memakainya dengan gstn, jalankan:",
     "lastUsed": "Terakhir dipakai",
     "name": "Nama",

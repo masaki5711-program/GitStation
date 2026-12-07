@@ -1,8 +1,12 @@
 # Runbook: cli-distribution（FG-WEB-0012 / FG-WEB-0013 / FG-WEB-0014）
 
-GitStation の画面（設定 → アクセストークン →「CLI（gstn）をダウンロード」）と
-`GET /api/v1/clients`・`GET /api/v1/clients/gstn/{target}/binary` で配布する `gstn` の置き場所と、
-配布できないときの調べ方。
+GitStation の画面（`/-/cli`。サインインしていなくても開ける。設定 → アクセストークン →
+「CLI（gstn）をダウンロード」にも同じものがある）と `GET /api/v1/clients`・`GET /api/v1/clients/gstn/{target}/binary`
+で配布する `gstn` の置き場所と、配布できないときの調べ方。
+
+2026-12-07 から（ADR-0042 の Amendment）、2 つの API は**公開**（`ClientDownload`、サインイン不要）。
+クライアントのアドレスごとに 2 つを合わせて 1 分 60 回まで（超えると `429 FG-WEB-0010 route=client_download`）。
+インストールはトークンを使わず、サインインは `gstn setup`（Runbook `pc-connection`）だけ。
 
 ## 1 行インストーラー（ADR-0042）
 
@@ -16,14 +20,16 @@ GitStation の画面（設定 → アクセストークン →「CLI（gstn）�
 - ルートは**公開**（`ClientInstallerRead`。匿名でも同じ中身）。中身はテンプレート
   `crates/forge-web/installer/install.ps1`・`install.sh` に `web.base_url` のオリジンを書き込んだもので、秘密は入らない。
   `text/plain; charset=utf-8`、`Cache-Control: no-store`。
-- スクリプトはトークン（`read_api`）を画面に出さずに聞き、上の `/api/v1/clients` と `.../binary` で gstn を取り、
+- スクリプトは**トークンを聞かない**。上の `/api/v1/clients` と `.../binary` を匿名で取り、
   一覧の `sha256`・`X-Checksum-Sha256`・ファイルの SHA-256 と大きさが一致したときだけ置く。一致しなければ何も置かない。
+  リダイレクトは追わない。
 - 置き場所: Windows `%LOCALAPPDATA%\Programs\gstn\gstn.exe`（ユーザーの PATH に追加）、Linux `~/.local/bin/gstn`
   （PATH に無ければ `~/.profile` に 1 行追加）。設定は `%APPDATA%\gstn\config.toml` / `~/.config/gstn/config.toml`
   （`http://` でループバック以外なら `allow_http = true` と警告。別のホストを指す既存の設定は `config.toml.bak-<日時>` に残す）。
-  続けて `gstn auth login --with-token`（標準入力）、`gstn auth git-credential --install`、`gstn auth status`、
-  最後に `gstn setup`（計画 24 P4: PC の接続。失敗してもインストールは成功のまま、`gstn setup` のやり直しを警告で案内する。
-  FG-CLI-0010）。
+  続けて **`gstn setup`**（計画 24、ADR-0044: ブラウザーでこの PC を承認する。これがただ 1 つのサインイン。
+  PC 専用のトークン、git の資格情報ヘルパー、Claude Code の MCP までを済ませる）、成功したら `gstn auth status`。
+  `gstn setup` が失敗してもインストールは成功のまま、「あとで `gstn setup` を実行する（ブラウザーを開けない PC では
+  `gstn setup --device-code`）」と案内する（FG-CLI-0010、Runbook `pc-connection`）。
 - もう一度実行すると更新になる（同じフォルダーで置き換える）。
 - ブラウザーで直接ダウンロードした `gstn.exe` は、署名がないため SmartScreen に止められることがある。
   `Invoke-WebRequest` で取ったファイルには Mark-of-the-Web が付かないので、1 行インストーラーなら止められない。
@@ -34,12 +40,11 @@ GitStation の画面（設定 → アクセストークン →「CLI（gstn）�
 
 | 出たメッセージ | 原因と対処 |
 |----------------|------------|
-| `HTTP 401` | トークンが違う・期限切れ。画面で作り直す |
-| `HTTP 403` | トークンに `read_api` が無い。`read_api` を付けて作り直す |
+| `HTTP 429` | 同じアドレスから 1 分に 60 回を超えた（`FG-WEB-0010 route=client_download`）。1 分待つ。nginx の後ろで多くの PC が同時に入れるなら、`server.trusted_proxies` の設定を確かめる（無いと全員が 1 つのバケツ） |
+| 「サインイン（gstn setup）が終わりませんでした」 | gstn は入っている。承認しなかった・時間切れ・ブラウザーなし。`gstn setup`（ブラウザーなしは `gstn setup --device-code`）をやり直す。Runbook `pc-connection` |
 | `HTTP 404` / 「配布していません」 | その対象がイメージに無い（下の FG-WEB-0012 を調べる） |
 | 「SHA-256 が一致しません」 | 途中の書き換えか、ファイルが壊れている。何も置いていない。下の FG-WEB-0013 の手順で置き場所を確かめる。`http://` の試験サーバーなら経路も疑う |
 | 「置き換えられませんでした」 | `gstn.exe` が動いている。閉じてからもう一度 |
-| 「トークンを読み取れませんでした」 | 対話のできない環境（ISE のバックグラウンド、パイプの中）。普通の PowerShell の画面で実行する |
 | `irm` 自体が `FG-WEB-0014` | サーバーにベース URL が無い（下の Trigger） |
 
 ## 置き場所
@@ -101,7 +106,7 @@ GitStation の画面（設定 → アクセストークン →「CLI（gstn）�
 ## Verify
 
 ```
-curl -fsS -H "Authorization: Bearer <read_api のトークン>" <base_url>/api/v1/clients
+curl -fsS <base_url>/api/v1/clients
 ```
 
 で対象が並び、ダウンロードしたファイルの SHA-256 が `X-Checksum-Sha256` と一覧の `sha256` に一致する。
@@ -111,5 +116,5 @@ curl -fsS -H "Authorization: Bearer <read_api のトークン>" <base_url>/api/v
 
 ## 未対応（open）
 
-- マニフェストの署名（Ed25519）と、Windows 版の Authenticode 署名はまだない（1 行インストーラーも SHA-256 の照合だけ。署名ができたらスクリプトでも確かめる）。今は HTTPS とトークンでの配布と、一覧・ヘッダーの SHA-256 の照合だけで守っている。
+- マニフェストの署名（Ed25519）と、Windows 版の Authenticode 署名はまだない（1 行インストーラーも SHA-256 の照合だけ。署名ができたらスクリプトでも確かめる）。今は HTTPS と、一覧・ヘッダーの SHA-256 の照合だけで守っている（2026-12-07 からバイナリは公開。秘密ではないため）。
 - サーバーは配るときにバイトを読み直して SHA-256 を計算しない（大きさだけ照らし合わせる）。マニフェストとファイルの一致はイメージのビルド（`entry()`）と `build:image` の `ops/gitlab-trial/check-clients.sh` で確かめている。

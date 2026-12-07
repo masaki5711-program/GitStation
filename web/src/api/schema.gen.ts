@@ -126,6 +126,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/-/cli": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** SPA shell: download the gstn CLI (shown without signing in too) */
+        get: operations["get_cli"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** SPA shell: download the gstn CLI (shown without signing in too) */
+        head: operations["head_cli"];
+        patch?: never;
+        trace?: never;
+    };
     "/-/confirm/projects/{id}/integration-bindings": {
         parameters: {
             query?: never;
@@ -257,7 +275,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload */
+        /** The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for no token, downloads the binary anonymously through ClientDownload, checks its SHA-256 and signs in with `gstn setup` (browser approval) */
         get: operations["get_gstn_install_ps1"];
         put?: never;
         post?: never;
@@ -274,7 +292,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload */
+        /** The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for no token, downloads the binary anonymously through ClientDownload, checks its SHA-256 and signs in with `gstn setup` (browser approval) */
         get: operations["get_gstn_install_sh"];
         put?: never;
         post?: never;
@@ -1173,7 +1191,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The gstn binaries this server distributes (only the targets present), with version, SHA-256, size and download path */
+        /** The gstn binaries this server distributes (only the targets present), with version, SHA-256, size and download path. Public (ADR-0042 amendment 2026-12-07): no sign-in needed; counted per client address with the binary (429 FG-WEB-0010) */
         get: operations["get_api_v1_clients"];
         put?: never;
         post?: never;
@@ -1190,7 +1208,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped) */
+        /** Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped). Public (ADR-0042 amendment 2026-12-07): no sign-in needed; counted per client address with the list (429 FG-WEB-0010) */
         get: operations["get_api_v1_clients_gstn_target_binary"];
         put?: never;
         post?: never;
@@ -11492,6 +11510,46 @@ export interface operations {
         };
     };
     post_auth_logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_cli: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    head_cli: {
         parameters: {
             query?: never;
             header?: never;

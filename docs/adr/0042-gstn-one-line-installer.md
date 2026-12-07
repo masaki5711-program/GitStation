@@ -87,3 +87,40 @@ git の設定も手作業で、非エンジニアを含む利用者の最初の�
   署名ができたら、スクリプトで署名も確かめる。
 - PowerShell 5.1 の `Invoke-RestMethod` は `Content-Type` の `charset` で文字コードを決める。`charset=utf-8` を外すと
   日本語のメッセージが化ける（ルートのテストが `Content-Type` を固定している）。
+
+## Amendment 2026-12-07 — バイナリも公開、トークンを聞かない、サインインは `gstn setup` だけ
+
+利用者の決定（option A）。
+
+### 変更
+1. **`ClientDownload` を公開にする**（`is_public`、スコープなし）。`GET /api/v1/clients` と
+   `GET /api/v1/clients/gstn/{target}/binary` は匿名でも答える。公開ルートなので資格情報は読まない
+   （無効のアカウントや `read_repository` のトークンも匿名と同じ答え）。権限の表（`matrix_rows_clients.rs`）は
+   匿名・無効のアカウント・Developer・Admin・`api` / `read_repository` / エージェントのトークンが Allow。
+   ランナーとジョブは今まで通り Deny（それぞれの arm が `CiRule::Denied` で断る）。人の代理は forge-web が
+   公開ルートの前で断る（`FG-AUTH-0003`）。
+2. **回数の制限**: 2 つのルートを合わせて、クライアントのアドレスごとに 1 分 60 回（`clients::DOWNLOAD_LIMIT`、
+   超えたら `429 FG-WEB-0010 route=client_download`、`Retry-After` 付き）。クライアントのアドレスは
+   plan 24 と同じ `server.trusted_proxies` を考えた値（`crate::server::client_addr`）。インストール 1 回で 2 回使うので、
+   1 つのアドレスから 1 分に 30 台。`trusted_proxies` を設定していない nginx の後ろでは全員が 1 つのバケツになる。
+3. **スクリプトはトークンを聞かない**。`Authorization` ヘッダーも `gstn auth login --with-token` も無くなった。
+   SHA-256 の照合（一覧・`X-Checksum-Sha256`・ファイル）とリダイレクトを追わないことは変わらない。
+   置いて設定を書いたあと、**`gstn setup`（plan 24、ADR-0044）がただ 1 つのサインインの手順**になる。
+   ブラウザーで承認すると、この PC 専用のトークン（gstn / git と Claude Code）、git の資格情報ヘルパー、
+   Claude Code の MCP の登録までを gstn setup が済ませる。成功したら `gstn auth status` を見せる。
+   失敗・ブラウザーなしのときは gstn はインストールしたまま、「あとで `gstn setup` を実行する
+   （ブラウザーを開けない PC では `gstn setup --device-code`）」とはっきり伝える。
+4. **画面**: 「CLI（gstn）をダウンロード」の手順からトークンを外し、`gstn setup` に置き換えた。
+   サインインしていない人にも `/-/cli` で同じ画面を見せ、サインインの画面からリンクする。
+   アクセストークンはスクリプトや CI のためのものと書き添える。
+
+### 理由
+- バイナリは秘密ではない。社内のオンプレミスのネットワークの中だけで配り、改ざんは SHA-256 で確かめる。
+  認証の後ろに置いても守るものが無く、利用者に「先にトークンを作って貼る」手間と、トークンを扱う危険
+  （貼り付け・保存の間違い）だけが残っていた。
+- plan 24 で PC の接続（ブラウザーの承認、端末に縛られたトークン、自動の更新）ができたので、
+  長く生きる個人のトークンを PC に置く理由がなくなった。サインインの道を 1 本にまとめる。
+
+### 新しいリスク
+- 誰でも（社内のネットワークから）バイナリを取れる。中身は公開してよいもので、配布の帯域はアドレスごとの
+  回数の制限で抑える。gstn は取っただけでは何もできない（承認が要る）。

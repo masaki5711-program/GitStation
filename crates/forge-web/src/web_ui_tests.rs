@@ -176,6 +176,8 @@ const SHELL_PATHS: &[&str] = &[
     // The agent marketplace and one part (plan 16 A8).
     "/-/marketplace",
     "/-/marketplace/review-skill",
+    // The gstn download page (ADR-0042 amendment 2026-12-07).
+    "/-/cli",
 ];
 
 #[tokio::test]

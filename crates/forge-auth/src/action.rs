@@ -722,9 +722,12 @@ actions! {
     UserSelfRead,
     /// `GET /api/v1/clients`, `GET /api/v1/clients/gstn/{target}/binary`:
     /// the list of the `gstn` binaries this server distributes and their
-    /// bytes. Any active signed-in user (`read_api` on a token, an agent's
-    /// included); never acting for a person, never a runner or a job.
-    /// Decided on the instance: the files are the same for everyone.
+    /// bytes. Public since 2026-12-07 (ADR-0042 amendment): the one-line
+    /// installer downloads before the PC holds any credential and `gstn
+    /// setup` is the only sign-in step. The bytes are no secret and the
+    /// same for everyone; the installer checks their SHA-256. Counted per
+    /// client address in forge-web (`FG-WEB-0010`). Never acting for a
+    /// person, never a runner or a job (their own arms refuse it).
     ClientDownload,
     /// `GET /api/v1/session`: the caller's own web session — who it stands
     /// for and its CSRF token (M2 MR3, ADR-0021 §6, §17). Sessions only: a
@@ -781,8 +784,8 @@ actions! {
     /// installer of `gstn` (ADR-0042). Public: it is fetched by `irm … |
     /// iex` / `curl … | sh` before the PC holds any credential, and its body
     /// is the same for everyone (a template with the server's public base
-    /// URL; no secret, no database). The binary itself stays
-    /// `ClientDownload` (a `read_api` token the script asks for).
+    /// URL; no secret, no database). The binary it fetches is
+    /// `ClientDownload`, public too since 2026-12-07.
     ClientInstallerRead,
     // --- operations ---
     Health,
@@ -896,6 +899,7 @@ impl Action {
             Action::Health
                 | Action::WebShell
                 | Action::ClientInstallerRead
+                | Action::ClientDownload
                 | Action::WebLogin
                 | Action::DeviceConnectStart
                 | Action::DeviceConnectToken
@@ -1079,6 +1083,7 @@ impl Action {
             Action::Health
             | Action::WebShell
             | Action::ClientInstallerRead
+            | Action::ClientDownload
             | Action::SessionRead
             | Action::TokenCreate
             | Action::SshKeyAdd
@@ -1158,7 +1163,6 @@ impl Action {
             | Action::UserOrgAdminRead
             | Action::AuditRead
             | Action::UserSelfRead
-            | Action::ClientDownload
             | Action::PathResolve
             | Action::MergeRequestRead
             | Action::MergeRequestList

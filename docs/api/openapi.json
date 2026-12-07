@@ -18042,6 +18042,44 @@
         "x-forge-action": "SessionLogout"
       }
     },
+    "/-/cli": {
+      "get": {
+        "operationId": "get_cli",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: download the gstn CLI (shown without signing in too)",
+        "x-forge-action": "WebShell"
+      },
+      "head": {
+        "operationId": "head_cli",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: download the gstn CLI (shown without signing in too)",
+        "x-forge-action": "WebShell"
+      }
+    },
     "/-/confirm/projects/{id}/integration-bindings": {
       "get": {
         "operationId": "get_confirm_projects_id_integration_bindings",
@@ -18424,7 +18462,7 @@
           }
         },
         "security": [],
-        "summary": "The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload",
+        "summary": "The gstn installer for Windows PowerShell 5.1+ (`irm <base>/-/gstn/install.ps1 | iex`): text/plain, the server's base URL written in, no secret; it asks for no token, downloads the binary anonymously through ClientDownload, checks its SHA-256 and signs in with `gstn setup` (browser approval)",
         "x-forge-action": "ClientInstallerRead"
       }
     },
@@ -18444,7 +18482,7 @@
           }
         },
         "security": [],
-        "summary": "The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for a read_api token and downloads the binary through ClientDownload",
+        "summary": "The gstn installer for Linux x86_64 (`curl -fsSL <base>/-/gstn/install.sh | sh`): text/plain, the server's base URL written in, no secret; it asks for no token, downloads the binary anonymously through ClientDownload, checks its SHA-256 and signs in with `gstn setup` (browser approval)",
         "x-forge-action": "ClientInstallerRead"
       }
     },
@@ -20937,7 +20975,8 @@
             "description": "Error: registered code, localized message, request id"
           }
         },
-        "summary": "The gstn binaries this server distributes (only the targets present), with version, SHA-256, size and download path",
+        "security": [],
+        "summary": "The gstn binaries this server distributes (only the targets present), with version, SHA-256, size and download path. Public (ADR-0042 amendment 2026-12-07): no sign-in needed; counted per client address with the binary (429 FG-WEB-0010)",
         "x-forge-action": "ClientDownload"
       }
     },
@@ -20966,7 +21005,8 @@
             "description": "Error: registered code, localized message, request id"
           }
         },
-        "summary": "Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped)",
+        "security": [],
+        "summary": "Download one gstn binary (target windows-x86_64 or linux-x86_64; application/octet-stream, X-Checksum-Sha256; 404 FG-WEB-0012 when not shipped). Public (ADR-0042 amendment 2026-12-07): no sign-in needed; counted per client address with the list (429 FG-WEB-0010)",
         "x-forge-action": "ClientDownload"
       }
     },
