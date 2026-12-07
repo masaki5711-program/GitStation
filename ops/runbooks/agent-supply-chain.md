@@ -65,10 +65,12 @@ Runbook に手順を足す）。
    `POST /api/v1/community-parts/{user}/{name}/versions/{version}/revoke` で取り消す（人の承認のあと、Mitigate と同じ）。
    （2026-12-07）壊す指示（`rm -rf /`・main への force push・`--no-verify`・`DROP TABLE`・`curl … | sh`・権限の確認を外す指示・`~/.ssh` や
    `.env` を読む指示・`sudo` など）も FG-AGENT-0018 `community_destructive_instruction` で自動で断る。`subject` は `<規則> <パス>:<行>`。
-   公開済みの版を同じ検査に通すには、版のファイルを取り出して `gstn part check <dir> --community`（手元・オフライン、読むだけ）。
+   `subject` の末尾の `rules=v<N>` は判定に使った規則表の版（`RULES_VERSION`）。公開済みの版を同じ検査に通すには、版のファイルを取り出して `gstn part check <dir> --community`（手元・オフライン、読むだけ）。
    規則は `forge-agent/src/destructive.rs` の 1 つの表。行で照らすだけなので、言い換えた指示はすり抜け得る: 疑わしければ中身を人が読む。
    `gstn part publish --community <name> --project <path> --version <v>` は読む API でプロジェクトとタグを確かめ、入力済みのフォームの
-   アドレスを出すだけ（公開のルートは呼ばない。公開は人が画面で押す）。
+   アドレスを出すだけ（公開のルートは呼ばない。公開は人が画面で押す）。アドレスには確かめたコミット（`commit=`）が入り、画面はそのコミットと
+   ファイルの一覧をボタンの前に出し、`expected_commit` として送る。その後にタグが動いていれば FG-AGENT-0019 `tag_moved` で断る
+   （動かした人は `forge.audit_log` の `repository.pushed` で分かる。読むだけ）。
 
 ## Mitigate（変更は人の承認のあと）
 

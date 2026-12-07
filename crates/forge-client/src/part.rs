@@ -409,17 +409,30 @@ fn community_publish(
         if !exact {
             return Err(target_missing("tag_not_found", &path, &tag));
         }
+        // The commit the tag was checked at: the form shows it and sends it
+        // back, and the server refuses a tag moved since (FG-AGENT-0019).
+        let commit = field("commit")
+            .filter(|c| {
+                (c.len() == 40 || c.len() == 64)
+                    && c.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .ok_or_else(|| {
+                ClientError::local(ErrorCode::CliResponseInvalid, "reason=tag_commit_invalid")
+            })?
+            .to_owned();
         checked = json!({
             "project_id": id,
             "project": path,
             "tag": tag,
-            "commit": field("commit"),
+            "commit": commit,
         });
         query.push(("project".to_owned(), path));
         query.push(("version".to_owned(), version.to_owned()));
+        query.push(("commit".to_owned(), commit));
         c = Some(client_);
     }
-    // The values were checked above: only [A-Za-z0-9._/-] reach the address.
+    // The values were checked above: only [A-Za-z0-9._/-] (and a hex commit) reach the address.
     let page = format!(
         "{}?{}",
         page_root(),

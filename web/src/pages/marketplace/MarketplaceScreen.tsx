@@ -12,7 +12,7 @@ import { useState, type SyntheticEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router';
 
-import { PART_KINDS, mayManageParts, parseKind, useParts, usePublishingGroupRole, type PartSummary } from '../../api/marketplace';
+import { COMMIT_ID, PART_KINDS, mayManageParts, parseKind, useParts, usePublishingGroupRole, type PartSummary } from '../../api/marketplace';
 import controls from '../../components/controls.module.css';
 import { QueryError } from '../../components/QueryError';
 import { SkeletonList } from '../../components/Skeleton';
@@ -66,6 +66,10 @@ export function MarketplaceScreen() {
   // tag and adds these: only a pre-fill, the form checks them again.
   const communityProject = (params.get('project') ?? '').trim().slice(0, 255);
   const communityVersion = (params.get('version') ?? '').trim().slice(0, 32);
+  // The commit gstn checked the tag at: shown and sent back, never trusted
+  // beyond that (the server compares it with the tag).
+  const rawCommit = (params.get('commit') ?? '').trim();
+  const communityCommit = COMMIT_ID.test(rawCommit) ? rawCommit : '';
   const setCommunity = (open: boolean) => {
     const next = new URLSearchParams(params);
     if (open) next.set('publish', 'community');
@@ -74,6 +78,7 @@ export function MarketplaceScreen() {
       next.delete('name');
       next.delete('project');
       next.delete('version');
+      next.delete('commit');
     }
     setParams(next);
   };
@@ -208,12 +213,13 @@ export function MarketplaceScreen() {
           </ul>
         ))}
       <CommunityPublishDialog
-        key={community ? `open-${communityName}-${communityProject}-${communityVersion}` : 'closed'}
+        key={community ? `open-${communityName}-${communityProject}-${communityVersion}-${communityCommit}` : 'closed'}
         open={community}
         username={session.user.username}
         initialName={communityName}
         initialProject={communityProject}
         initialVersion={communityVersion}
+        initialCommit={communityCommit}
         onClose={() => {
           setCommunity(false);
         }}

@@ -118,6 +118,11 @@ pub struct CommunityPublishBody {
     /// The tag to publish: `<name>/v<version>`; the part is `<name>/` of
     /// the tagged tree.
     pub tag: String,
+    /// The commit the tag was checked at (`gstn part publish --community`,
+    /// ADR-0032 Amendment 2026-12-07): when given and the tag now points
+    /// elsewhere, the publication is refused (FG-AGENT-0019 `tag_moved`).
+    #[serde(default)]
+    pub expected_commit: Option<String>,
 }
 
 /// `POST …/revoke`.
@@ -502,6 +507,14 @@ impl BodyLoader<AppState, CommunityPublishBody> for ToPublishCommunity {
             {
                 return Err(param_invalid("project", "invalid"));
             }
+            if let Some(c) = &body.expected_commit {
+                let hex = c
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !(hex && (c.len() == 40 || c.len() == 64)) {
+                    return Err(param_invalid("expected_commit", "invalid"));
+                }
+            }
             let loaded = bounded(
                 state,
                 "agent_part_publish_community_load",
@@ -509,6 +522,7 @@ impl BodyLoader<AppState, CommunityPublishBody> for ToPublishCommunity {
                     &slug,
                     body.project.trim_matches('/'),
                     &body.tag,
+                    body.expected_commit.as_deref(),
                     viewer,
                 ),
             )

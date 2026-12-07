@@ -834,6 +834,15 @@ DB・権限・公開のルート・画面まで通す。マイモデル（`agent
    FG-CLI-0019 `CliPublishTargetMissing`、終了コード 4）、`/-/marketplace?publish=community&name=…&project=…&version=…` を出す。
    `--open` は `gstn setup` と同じ `open_browser` で開く。公開のルートは決して呼ばない。
    (d) **画面**: その `project`・`version` でフォームを埋める（埋めるだけ。フォームの検査とサーバーの検査はそのまま。押すのは人）。
+   (e) **独立レビュー（82a050e5、CRITICAL・HIGH なし）での直し**: 規則表を `RULES_VERSION = 2` とし、`subject` に `rules=v<N>` を足した。
+   除外（`.env.example`・`id_rsa.pub`）は行全体ではなくその語だけを消す（`scrub`。`DELETE FROM users; -- where` も当たる）。
+   `\`・PowerShell の `` ` `` の継続行をつなぎ、隣り合う 2 行・3 行を空白を詰めて照らす（`DROP⏎TABLE`）。ファイル全体を 1 つにして照らすのは、
+   コマンドの部分が関係のない段落から集まって誤検出になるので採らなかった。`--no-ver…` の略と `git commit -n`（`-an` など）、引用符付きの
+   `rm -rf "/"`、`bash <(curl …)`・`sh -c "$(curl …)"`・`iex(iwr …)`・ダウンロードと同じ行の `iex` を足した。`sudo`・`~/.ssh`・`id_rsa`・
+   `.env` はコマンドの形（行頭・リストの印・プロンプト・`` ` ``・区切りの後の、読む・写すコマンド）のときだけ当てる（散文の注意は通す）。
+   gstn はタグのコミットをアドレスに入れ（`commit=`）、画面はそのコミットとファイルの一覧をボタンの前に出し、`expected_commit` として送る。
+   公開のルートは任意の `expected_commit` を受け、タグが別のコミットに動いていれば FG-AGENT-0019 `PartTagMoved`（`tag_moved`、409）で断る
+   （git を読むのは持ち主の Maintainer のときだけなので、ほかの人には分からない）。
 
 ### 残すこと
 

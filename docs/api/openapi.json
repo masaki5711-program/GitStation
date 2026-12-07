@@ -3913,6 +3913,13 @@
         "additionalProperties": false,
         "description": "`POST /api/v1/community-parts/{user}/{name}/versions`.",
         "properties": {
+          "expected_commit": {
+            "description": "The commit the tag was checked at (`gstn part publish --community`,\nADR-0032 Amendment 2026-12-07): when given and the tag now points\nelsewhere, the publication is refused (FG-AGENT-0019 `tag_moved`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "project": {
             "description": "The project the tag is in (`<group>/<project>`), one you maintain.",
             "type": "string"

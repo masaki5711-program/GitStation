@@ -264,7 +264,13 @@ files = [\".claude/skills/notes/SKILL.md\"]
 
     async fn load(&self, who: UserId, slug: &str, version: &str) -> CommunityPartCtx {
         self.market
-            .load_for_community_publish(slug, PROJECT, &format!("notes/v{version}"), Some(who))
+            .load_for_community_publish(
+                slug,
+                PROJECT,
+                &format!("notes/v{version}"),
+                None,
+                Some(who),
+            )
             .await
             .expect("load")
             .expect("tag found")
@@ -402,7 +408,7 @@ async fn another_namespace_is_not_found() {
 
     let err = w
         .market
-        .load_for_community_publish("notes", PROJECT, "notes/v1.0.0", Some(w.alice))
+        .load_for_community_publish("notes", PROJECT, "notes/v1.0.0", None, Some(w.alice))
         .await
         .expect_err("plain slug");
     assert_reason(
@@ -533,6 +539,7 @@ async fn a_reserved_namespace_is_refused() {
                 &format!("@{ns}/notes"),
                 PROJECT,
                 "notes/v1.0.0",
+                None,
                 Some(w.alice),
             )
             .await
@@ -594,4 +601,47 @@ async fn a_concurrent_duplicate_version_is_version_exists() {
     .await
     .expect_err("duplicate");
     assert_reason(&err, ErrorCode::PartVersionExists, "version_exists");
+}
+
+/// Review of 82a050e5 (LOW): gstn names the commit it checked; the form
+/// sends it back, and a tag moved since then is refused (FG-AGENT-0019
+/// `tag_moved`) before anything is published. Only the owner's load reads
+/// git, so only the owner learns the tag moved.
+#[tokio::test]
+async fn a_tag_moved_since_the_check_is_refused() {
+    let w = world().await;
+    let sha = w.tagged(SLUG, "1.0.0", SKILL, "").await;
+    let ok = w
+        .market
+        .load_for_community_publish(SLUG, PROJECT, "notes/v1.0.0", Some(&sha), Some(w.alice))
+        .await
+        .expect("load")
+        .expect("tag found");
+    let proof = prove(
+        &session(w.alice, false),
+        Action::AgentPartPublishCommunity,
+        ok,
+    )
+    .expect("the commit gstn checked");
+    assert_eq!(proof.ctx().target().source_sha, sha);
+    let other = "0".repeat(40);
+    let err = w
+        .market
+        .load_for_community_publish(SLUG, PROJECT, "notes/v1.0.0", Some(&other), Some(w.alice))
+        .await
+        .expect_err("moved");
+    assert_reason(&err, ErrorCode::PartTagMoved, "tag_moved");
+    // Someone who may not publish learns nothing about the tag.
+    let ctx = w
+        .market
+        .load_for_community_publish(SLUG, PROJECT, "notes/v1.0.0", Some(&other), Some(w.bob))
+        .await
+        .expect("load")
+        .expect("facts");
+    prove(
+        &session(w.bob, false),
+        Action::AgentPartPublishCommunity,
+        ctx,
+    )
+    .expect_err("not bob's namespace");
 }

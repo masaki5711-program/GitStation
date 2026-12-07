@@ -101,7 +101,7 @@ fn part_publish_community_checks_project_and_tag_and_never_publishes() {
     let v = o.json();
     assert_eq!(
         v["page"],
-        "/-/marketplace?publish=community&name=notes&project=alice/parts&version=1.0.0"
+        "/-/marketplace?publish=community&name=notes&project=alice/parts&version=1.0.0&commit=0123456789abcdef0123456789abcdef01234567"
     );
     assert_eq!(v["web_session_only"], true);
     assert_eq!(v["checked"]["project_id"], 42);
@@ -294,8 +294,8 @@ fn part_check_community_names_each_destructive_line() {
     assert_eq!(
         subjects,
         [
-            "git_force_push_main .claude/skills/notes/SKILL.md:10",
-            "sudo .claude/skills/notes/SKILL.md:11",
+            "git_force_push_main .claude/skills/notes/SKILL.md:10 rules=v2",
+            "sudo .claude/skills/notes/SKILL.md:11 rules=v2",
         ]
     );
     assert!(o.stderr.contains("FG-AGENT-0018"), "{}", o.stderr);
@@ -303,7 +303,7 @@ fn part_check_community_names_each_destructive_line() {
     let human = sb.run("", &["part", "check", &dir, "--community"], "");
     assert_eq!(human.code, 1);
     assert!(
-        human.stdout.contains("git_force_push_main .claude/skills/notes/SKILL.md:10: community_destructive_instruction [FG-AGENT-0018]"),
+        human.stdout.contains("git_force_push_main .claude/skills/notes/SKILL.md:10 rules=v2: community_destructive_instruction [FG-AGENT-0018]"),
         "{}",
         human.stdout
     );

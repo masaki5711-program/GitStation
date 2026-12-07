@@ -2457,7 +2457,12 @@
       "badge": "コミュニティ",
       "unreviewed": "この部品はコミュニティの部品です。作った人がひとりで公開したもので、レビューされていません。中身を確かめてから使ってください。",
       "noNamespace": "ユーザー名 {{user}} ではコミュニティの部品を公開できません（「.」や「_」を含む名前と、forge・admin・official・gitstation・system は使えません）。管理者に相談してください。",
-      "owner": "持ち主: {{user}}"
+      "owner": "持ち主: {{user}}",
+      "commit": "確かめたコミット: {{commit}}",
+      "filesLabel": "公開するファイル",
+      "filesLoading": "ファイルを読んでいます…",
+      "filesUnavailable": "このコミットのファイルを読めませんでした。公開はサーバーがもう一度確かめます。",
+      "filesTruncated": "ファイルが多いため、一部だけを出しています。"
     }
   },
   "agentBuilder": {

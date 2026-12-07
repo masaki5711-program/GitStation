@@ -6007,6 +6007,12 @@ export interface components {
         };
         /** @description `POST /api/v1/community-parts/{user}/{name}/versions`. */
         CommunityPublishBody: {
+            /**
+             * @description The commit the tag was checked at (`gstn part publish --community`,
+             *     ADR-0032 Amendment 2026-12-07): when given and the tag now points
+             *     elsewhere, the publication is refused (FG-AGENT-0019 `tag_moved`).
+             */
+            expected_commit?: string | null;
             /** @description The project the tag is in (`<group>/<project>`), one you maintain. */
             project: string;
             /**

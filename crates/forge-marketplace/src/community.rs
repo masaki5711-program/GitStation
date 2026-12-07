@@ -62,6 +62,7 @@ impl Marketplace {
         slug: &str,
         project_path: &str,
         tag: &str,
+        expected_commit: Option<&str>,
         viewer: Option<UserId>,
     ) -> Result<Option<CommunityPartCtx>, ForgeError> {
         let (user, name) = namespace(slug)?;
@@ -112,6 +113,15 @@ impl Marketplace {
         let Some(commit) = entry.commit.clone() else {
             return Ok(None);
         };
+        // The commit gstn checked and the form sent back (ADR-0032
+        // Amendment 2026-12-07): a tag moved since then is refused.
+        if let Some(expected) = expected_commit.filter(|e| *e != commit) {
+            return Err(ForgeError::new(ErrorCode::PartTagMoved)
+                .with_context("reason", "tag_moved")
+                .with_context("tag", tag)
+                .with_context("expected", expected)
+                .with_context("commit", &commit));
+        }
         // Who pushed this tag object (authorize() publishes only the
         // owner's own push; an unknown pusher fails closed).
         let (pusher, _) =

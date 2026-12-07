@@ -5,13 +5,22 @@
 // with FG-AGENT-0018. The version is unreviewed: it is never auto-merged.
 // The address may pre-fill the project and the version (`gstn part publish
 // --community … --project … --version …`, ADR-0032 Amendment 2026-12-07);
-// publishing still needs a person's click here.
+// publishing still needs a person's click here. With the commit gstn
+// checked (`commit=`), the form shows it and the files at that commit
+// before the button, and sends it back as `expected_commit` while the
+// fields still name what gstn checked (a tag moved since: FG-AGENT-0019).
 // A refusal shows the server's user_message and request id.
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
-import { COMMUNITY_NAME, hasCommunityNamespace, useCommunityPublish, type PartVersionDetail } from '../../api/marketplace';
+import {
+  COMMUNITY_NAME,
+  hasCommunityNamespace,
+  useCommunityPublish,
+  useTagFiles,
+  type PartVersionDetail,
+} from '../../api/marketplace';
 import { TextField } from '../../components/Field';
 import controls from '../../components/controls.module.css';
 import { ErrorSummary } from '../../features/CreateDialogs';
@@ -28,6 +37,7 @@ export function CommunityPublishDialog({
   initialName,
   initialProject = '',
   initialVersion = '',
+  initialCommit = '',
   onClose,
 }: {
   open: boolean;
@@ -35,6 +45,7 @@ export function CommunityPublishDialog({
   initialName: string;
   initialProject?: string;
   initialVersion?: string;
+  initialCommit?: string;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -52,7 +63,7 @@ export function CommunityPublishDialog({
       {hasCommunityNamespace(username) ? (
         <CommunityForm
           username={username}
-          initial={{ name: initialName, project: initialProject, version: initialVersion }}
+          initial={{ name: initialName, project: initialProject, version: initialVersion, commit: initialCommit }}
           publish={publish}
         />
       ) : (
@@ -68,7 +79,7 @@ function CommunityForm({
   publish,
 }: {
   username: string;
-  initial: { name: string; project: string; version: string };
+  initial: { name: string; project: string; version: string; commit: string };
   publish: ReturnType<typeof useCommunityPublish>;
 }) {
   const { t } = useTranslation();
@@ -85,12 +96,25 @@ function CommunityForm({
   const versionError =
     v === '' ? t('market.publish.versionEmpty') : VERSION.test(v) ? null : t('market.publish.versionInvalid');
   const errors = [projectError, nameError, versionError].filter((e): e is string => e !== null);
+  // The commit applies only while the fields name what gstn checked.
+  const pinned =
+    initial.commit !== '' &&
+    p === initial.project.trim().replace(/^\/+|\/+$/g, '') &&
+    n === initial.name.trim() &&
+    v === initial.version.trim();
+  const commit = pinned ? initial.commit : '';
   const submit = (e: SyntheticEvent) => {
     e.preventDefault();
     if (publish.isPending) return;
     setAttempt((x) => x + 1);
     if (errors.length > 0) return;
-    publish.mutate({ user: username, name: n, project: p, tag: `${n}/v${v}` });
+    publish.mutate({
+      user: username,
+      name: n,
+      project: p,
+      tag: `${n}/v${v}`,
+      ...(commit === '' ? {} : { expectedCommit: commit }),
+    });
   };
   if (publish.isSuccess) return <Published result={publish.data} />;
   return (
@@ -127,6 +151,7 @@ function CommunityForm({
           {t('market.community.target', { slug: `@${username}/${n}`, tag: `${n}/v${v}` })}
         </p>
       )}
+      {commit !== '' && <PinnedFiles project={p} commit={commit} name={n} />}
       {publish.isError && <Denied error={publish.error} />}
       <div className={styles.actions}>
         <button type="submit" className={controls.primary} aria-disabled={publish.isPending ? 'true' : undefined}>
@@ -135,6 +160,33 @@ function CommunityForm({
       </div>
       <p className={styles.hint}>{t('market.community.after')}</p>
     </form>
+  );
+}
+
+/** The commit gstn checked and the files of the part at it. */
+function PinnedFiles({ project, commit, name }: { project: string; commit: string; name: string }) {
+  const { t } = useTranslation();
+  const files = useTagFiles(project, commit, name);
+  return (
+    <div className={styles.hint}>
+      <p title={commit}>{t('market.community.commit', { commit: commit.slice(0, 12) })}</p>
+      {files.isPending ? (
+        <p>{t('market.community.filesLoading')}</p>
+      ) : files.isError || files.data === null ? (
+        <p>{t('market.community.filesUnavailable')}</p>
+      ) : (
+        <>
+          <ul aria-label={t('market.community.filesLabel')}>
+            {files.data.files.map((f) => (
+              <li key={f}>
+                <code>{f}</code>
+              </li>
+            ))}
+          </ul>
+          {files.data.truncated && <p>{t('market.community.filesTruncated')}</p>}
+        </>
+      )}
+    </div>
   );
 }
 

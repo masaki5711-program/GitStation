@@ -2457,7 +2457,12 @@
       "badge": "Community",
       "unreviewed": "This is a community part: its author published it alone and nobody reviewed it. Check its contents before you use it.",
       "noNamespace": "The username {{user}} cannot publish community parts (names with \".\" or \"_\", and forge, admin, official, gitstation and system, cannot be used). Ask an administrator.",
-      "owner": "Owner: {{user}}"
+      "owner": "Owner: {{user}}",
+      "commit": "Checked commit: {{commit}}",
+      "filesLabel": "Files to publish",
+      "filesLoading": "Reading the files…",
+      "filesUnavailable": "The files at this commit could not be read. The server checks again when you publish.",
+      "filesTruncated": "There are many files: only some are shown."
     }
   },
   "agentBuilder": {
