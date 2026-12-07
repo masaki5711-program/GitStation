@@ -395,6 +395,11 @@ pub(crate) fn apply(
         let exists = full.symlink_metadata().is_ok();
         if exists {
             let backup = sibling(root, rel, "backup")?;
+            // A rename replaces an existing file on Unix: never one of the
+            // person's own that happens to carry the backup's name.
+            if backup.symlink_metadata().is_ok() {
+                return Err(format!("install_backup_exists path={rel}"));
+            }
             std::fs::rename(&full, &backup)
                 .map_err(|e| format!("install_move kind={:?} path={rel}", e.kind()))?;
             done.push(Done::MovedAside {
@@ -445,9 +450,22 @@ pub(crate) fn apply(
 }
 
 /// Undo applied steps, newest first; the paths that could not be restored.
+/// A step whose path is no longer ours (`check_chain`: a symlink, junction
+/// or other non-file appeared on the way) is not touched: its new file and
+/// its backup stay where they are, named.
 fn undo(root: &Path, done: &[Done]) -> Vec<String> {
     let mut left = Vec::new();
     for d in done.iter().rev() {
+        let rel = match d {
+            Done::Created(rel) | Done::MovedAside { rel, .. } => rel,
+        };
+        if check_chain(root, rel).is_err() {
+            left.push(rel.clone()); // clone: named in the error
+            if let Done::MovedAside { backup, .. } = d {
+                left.push(backup.display().to_string());
+            }
+            continue;
+        }
         match d {
             Done::Created(rel) => {
                 if std::fs::remove_file(root.join(rel)).is_err() {
@@ -713,6 +731,51 @@ mod tests {
         assert!(!err.contains("restore_incomplete"), "{err}");
         assert_eq!(tree(root.path()), before);
         assert!(!root.path().join(LOCK_PATH).exists());
+    }
+
+    #[test]
+    fn an_existing_file_at_the_backup_name_is_never_replaced() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("a.md"), "old").expect("a");
+        let backup = format!(".a.md.gstn-backup-{}", std::process::id());
+        std::fs::write(root.path().join(&backup), "the person's own").expect("own");
+        let before = tree(root.path());
+        let err = apply(root.path(), &[w("a.md", "new")], &[]).unwrap_err();
+        assert!(err.contains("install_backup_exists"), "{err}");
+        assert_eq!(tree(root.path()), before);
+    }
+
+    #[test]
+    fn undo_never_touches_a_path_that_changed_shape_and_names_it() {
+        let root = tempfile::tempdir().expect("root");
+        // `d/new.md` was created, then `d` became a file; `a.md` was moved
+        // aside, then a directory appeared at `a.md`.
+        std::fs::write(root.path().join("d"), "now a file").expect("d");
+        std::fs::create_dir(root.path().join("a.md")).expect("a dir");
+        let backup = root.path().join(".a.md.gstn-backup-test");
+        std::fs::write(&backup, "old").expect("backup");
+        let left = undo(
+            root.path(),
+            &[
+                Done::Created("d/new.md".to_owned()),
+                Done::MovedAside {
+                    rel: "a.md".to_owned(),
+                    backup: backup.clone(),
+                    replaced: true,
+                },
+            ],
+        );
+        assert!(left.iter().any(|l| l.contains("d/new.md")), "{left:?}");
+        assert!(
+            left.iter().any(|l| l.contains(".a.md.gstn-backup-test")),
+            "{left:?}"
+        );
+        assert_eq!(std::fs::read(&backup).expect("kept"), b"old");
+        assert!(root.path().join("a.md").is_dir());
+        assert_eq!(
+            std::fs::read(root.path().join("d")).expect("d"),
+            b"now a file"
+        );
     }
 
     #[test]
