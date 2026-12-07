@@ -810,6 +810,24 @@
     "word": "fixed"
   },
   {
+    "action": "AgentBuilderPreview",
+    "method": "POST",
+    "path": "/api/v1/agent-builder/export.zip",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentBuilderPreview",
+    "method": "POST",
+    "path": "/api/v1/agent-builder/preview",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "AgentKeyRead",
     "method": "GET",
     "path": "/api/v1/agent-keys",
@@ -2857,6 +2875,87 @@
     "method": "GET",
     "path": "/api/v1/user/activity",
     "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelList",
+    "method": "GET",
+    "path": "/api/v1/user/agent-models",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelSave",
+    "method": "POST",
+    "path": "/api/v1/user/agent-models",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelRead",
+    "method": "GET",
+    "path": "/api/v1/user/agent-models/{id}",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelArchive",
+    "method": "POST",
+    "path": "/api/v1/user/agent-models/{id}/archive",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelRead",
+    "method": "GET",
+    "path": "/api/v1/user/agent-models/{id}/versions",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelSave",
+    "method": "POST",
+    "path": "/api/v1/user/agent-models/{id}/versions",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelRead",
+    "method": "GET",
+    "path": "/api/v1/user/agent-models/{id}/versions/{version}",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelApply",
+    "method": "POST",
+    "path": "/api/v1/user/agent-models/{id}/versions/{version}/apply",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentModelExport",
+    "method": "GET",
+    "path": "/api/v1/user/agent-models/{id}/versions/{version}/export.zip",
+    "people_only": false,
     "public": false,
     "scope": "fixed",
     "word": "fixed"

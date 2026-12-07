@@ -100,6 +100,9 @@ flate2.workspace = true
 # M3 O2: the push mirror route tests read the job queue and the read pool's
 # grants (tests/push_mirror_routes.rs).
 sqlx.workspace = true
+# Plan 16 §11.3 P2: the agent model route tests publish synthetic signed
+# parts and read the ZIP back (tests/agent_models_routes.rs).
+forge-agent.workspace = true
 
 [lints]
 workspace = true

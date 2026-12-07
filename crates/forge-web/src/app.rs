@@ -183,6 +183,12 @@ pub struct AppState {
     /// publications (10 an hour) per caller (`FG-WEB-0010`).
     pub part_check_limiter: Arc<routes::namespaces::CallerLimiter>,
     pub part_author_limiter: Arc<routes::namespaces::CallerLimiter>,
+    /// Plan 16 §11.3 P2: builds without a project (60 a minute), model
+    /// saves (60 an hour) and applies (10 an hour) per caller
+    /// (`FG-WEB-0010`).
+    pub agent_model_build_limiter: Arc<routes::namespaces::CallerLimiter>,
+    pub agent_model_save_limiter: Arc<routes::namespaces::CallerLimiter>,
+    pub agent_model_apply_limiter: Arc<routes::namespaces::CallerLimiter>,
     /// M3 X1: one budget for a whole spec-refs request (`FG-WEB-0002
     /// operation=spec_refs`).
     pub spec_refs_budget: Duration,
@@ -278,6 +284,9 @@ impl AppState {
             file_commit_limiter: Arc::new(routes::file_commit::limiter()),
             part_check_limiter: Arc::new(routes::part_authoring::check_limiter()),
             part_author_limiter: Arc::new(routes::part_authoring::author_limiter()),
+            agent_model_build_limiter: Arc::new(routes::agent_models::build_limiter()),
+            agent_model_save_limiter: Arc::new(routes::agent_models::save_limiter()),
+            agent_model_apply_limiter: Arc::new(routes::agent_models::apply_limiter()),
             spec_refs_budget: routes::spec_refs::BUDGET,
             spec_index_limiter: Arc::new(routes::specs::limiter()),
             spec_index_in_flight: Arc::default(),
@@ -817,8 +826,8 @@ pub(crate) fn registry_without_content() -> Registry<AppState> {
     ))));
     // ADR-0036: the PFS portal's home widgets; plan 20 W2: the wiki;
     // plan 20 N1: notes; plan 16 A5: the agent marketplace.
-    agent_builder_routes(agent_part_routes(notes_routes(wiki_routes(
-        portal_widget_routes(all),
+    agent_model_routes(agent_builder_routes(agent_part_routes(notes_routes(
+        wiki_routes(portal_widget_routes(all)),
     ))))
 }
 
@@ -1045,6 +1054,115 @@ fn agent_builder_routes(registry: Registry<AppState>) -> Registry<AppState> {
             b::update,
         )
         .responds_accepted::<b::UpdateQueuedBody>(Verb::Post, b::UPDATE)
+}
+
+/// The builder without a project and a person's agent models (plan 16
+/// §11.3 P2, ADR-0032 Amendment 2026-12-07 P2).
+fn agent_model_routes(registry: Registry<AppState>) -> Registry<AppState> {
+    use routes::agent_models as g;
+    registry
+        .route_with_body(
+            Verb::Post,
+            g::PREVIEW,
+            Action::AgentBuilderPreview,
+            "The agent builder's Dry-Run without a project ({\"source\": {\"base\": \"slug@version\", \"overrides\"?: {slot: require|null}, \"additions\"?: [require]} or {\"selection\": [{\"slug\", \"version\"}]}}): the base verified and resolved to the newest stable versions in its ranges, every part verified (digest, signature, tier) and built (forge-agent compile; the lock names no project): the pinned selection, each part's capabilities, the lock and the files. Writes nothing. Every signed-in account, read_api; 60 a minute (429 FG-WEB-0010); 422 FG-AGENT-0008 for a source that cannot be built, 409 FG-AGENT-0006 for a revoked version",
+            g::MAX_BODY,
+            g::OnInstance,
+            g::preview,
+        )
+        .responds::<g::ModelPreviewBody>(Verb::Post, g::PREVIEW)
+        .route_with_body(
+            Verb::Post,
+            g::EXPORT,
+            Action::AgentBuilderPreview,
+            "The same build as the preview, as a ZIP (application/zip): every file and .gitstation/agent.lock.json, stored, sorted, fixed timestamps: the same versions give the same bytes (gstn agent install --zip). Every signed-in account, read_api; 60 a minute with the preview",
+            g::MAX_BODY,
+            g::OnInstance,
+            g::export,
+        )
+        .route_with(
+            Verb::Get,
+            g::MODELS,
+            Action::AgentModelList,
+            "Your own agent models, newest first (at most 500, archived ones included): name, newest version and lock digest. Only the caller's rows (read_api)",
+            g::OnInstance,
+            g::list,
+        )
+        .responds::<g::AgentModelListBody>(Verb::Get, g::MODELS)
+        .route_with_body(
+            Verb::Post,
+            g::MODELS,
+            Action::AgentModelSave,
+            "Save a new agent model ({\"name\", \"source\"}): the source built as the preview builds it, then the model and its version 1 (the source, the pinned selection, the lock digest), audited (201). A person in a web session only (a token, a service account or a bot: 403); 60 saves an hour (429 FG-WEB-0010); 422 FG-WEB-0006 for a name outside 1..=100 characters",
+            g::MAX_BODY,
+            g::OnInstance,
+            g::create,
+        )
+        .responds_created::<g::AgentModelSavedBody>(Verb::Post, g::MODELS)
+        .route_with(
+            Verb::Get,
+            g::MODEL,
+            Action::AgentModelRead,
+            "One of your agent models (its owner only, a token of theirs included; anyone else 404, administrators included)",
+            g::ModelOf,
+            g::read,
+        )
+        .responds::<g::AgentModelBody>(Verb::Get, g::MODEL)
+        .route_with(
+            Verb::Get,
+            g::VERSIONS,
+            Action::AgentModelRead,
+            "The versions of one of your agent models, newest first (at most 1000): the source, the pinned selection and the lock digest (owner only; anyone else 404)",
+            g::ModelOf,
+            g::versions,
+        )
+        .responds::<g::AgentModelVersionListBody>(Verb::Get, g::VERSIONS)
+        .route_with_body(
+            Verb::Post,
+            g::VERSIONS,
+            Action::AgentModelSave,
+            "Save the next version of one of your agent models ({\"expected_version\", \"source\"}): built as the preview builds it, then saved when the newest version is still expected_version (201); 409 FG-AGENT-0023 when another save came first or the model is archived. The owner in a web session only (403 for a token, a service account or a bot; anyone else 404); 60 saves an hour",
+            g::MAX_BODY,
+            g::ModelOf,
+            g::save,
+        )
+        .responds_created::<g::AgentModelSavedBody>(Verb::Post, g::VERSIONS)
+        .route_with(
+            Verb::Get,
+            g::VERSION,
+            Action::AgentModelRead,
+            "One saved version of one of your agent models (owner only; anyone else 404; 404 for a version that does not exist)",
+            g::ModelOf,
+            g::version,
+        )
+        .responds::<g::AgentModelVersionBody>(Verb::Get, g::VERSION)
+        .route_with(
+            Verb::Get,
+            g::VERSION_EXPORT,
+            Action::AgentModelExport,
+            "A saved version as the deterministic ZIP (application/zip), rebuilt from its pinned selection with every part verified again: the same bytes while its versions stay published (409 FG-AGENT-0006 once one is revoked). Owner only, a token of theirs included (gstn agent install --model); anyone else 404; 60 builds a minute",
+            g::ModelOf,
+            g::version_export,
+        )
+        .route_with(
+            Verb::Post,
+            g::ARCHIVE,
+            Action::AgentModelArchive,
+            "Archive one of your agent models: it stays readable and takes no new version (archived_now=false when it already was). The owner in a web session only; anyone else 404",
+            g::ModelOf,
+            g::archive,
+        )
+        .responds::<g::AgentModelArchivedBody>(Verb::Post, g::ARCHIVE)
+        .route_with_body(
+            Verb::Post,
+            g::APPLY,
+            Action::AgentModelApply,
+            "Apply a saved version to a project ({\"project_id\", \"title\"?}): the project agent builder's own build of its pinned selection, one commit of the builder bot on agent-builder/<lock digest> and the merge request for the caller (201), exactly as …/agent-builder/compile. Decided on the project like AgentBuilderCompile (a Developer, a person) and on the model like AgentModelRead (its owner; anyone else 404); 10 an hour (429 FG-WEB-0010)",
+            g::MAX_BODY,
+            g::ApplyOf,
+            g::apply,
+        )
+        .responds_created::<routes::agent_builder::BuildCompiledBody>(Verb::Post, g::APPLY)
 }
 
 /// A project's wiki (plan 20 W2, ADR-0040 §5): create and link, unlink;

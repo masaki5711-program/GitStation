@@ -15,6 +15,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use forge_auth::Scope;
 use forge_core::act_as::ActAsKeys;
+use forge_core::config::AgentConfig;
 use forge_core::{ObjectId, RefName, RequestId, UserId};
 use forge_db::change::{Actor, ChangeContext};
 use forge_db::ci_runners::lease;
@@ -27,9 +28,10 @@ use forge_db::projects::{self, NewProject};
 use forge_db::test_support::FreshDb;
 use forge_db::users::{self, NewUser};
 use forge_db::Db;
+use forge_git::{Git, GitConfig, StorageRoot};
 use forge_hosting::Hosting;
 use forge_notify::Settings;
-use forge_web::{AppConfig, AppState, Lookups};
+use forge_web::{AppConfig, AppState, GitHttpLimits, Lookups, SmartHttp};
 use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -51,8 +53,28 @@ fn router(db: &Db) -> axum::Router {
     .with_act_as(forge_integ::ActAs::new(
         db.clone(),
         Some(ActAsKeys::parse(KEYS).expect("keys")),
-    ));
+    ))
+    // The agent-model routes load the model's owner through the marketplace;
+    // every caller here is refused before git is touched.
+    .with_marketplace(marketplace(db));
     forge_web::app(state, AppConfig::default()).expect("router")
+}
+
+fn marketplace(db: &Db) -> forge_marketplace::Marketplace {
+    let dir = std::env::temp_dir();
+    let git = Git::new(GitConfig::new("git", &dir));
+    let storage = StorageRoot::open(&dir).expect("root");
+    let browser = SmartHttp::new(git, storage, GitHttpLimits::default()).browse;
+    forge_marketplace::Marketplace::new(
+        db.clone(),
+        browser,
+        AgentConfig {
+            signing_keys_file: None,
+            parts_repository: "marketplace/parts".to_owned(),
+            mcp_allowed_hosts: Vec::new(),
+            hook_test_image: None,
+        },
+    )
 }
 
 /// The act-as keys of the synthetic kanflow integration.
@@ -378,6 +400,60 @@ const ROUTES: &[(&str, &str, &str, Option<&str>)] = &[
         "/api/v1/user/notes",
         "/api/v1/user/notes",
         Some("{}"),
+    ), // Plan 16 §11.3 P2: a person's agent models.
+    (
+        "GET",
+        "/api/v1/user/agent-models",
+        "/api/v1/user/agent-models",
+        None,
+    ),
+    (
+        "POST",
+        "/api/v1/user/agent-models",
+        "/api/v1/user/agent-models",
+        Some(r#"{"name":"m","source":{"base":"synthetic-base@1.0.0"}}"#),
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models/{id}",
+        "/api/v1/user/agent-models/1",
+        None,
+    ),
+    (
+        "POST",
+        "/api/v1/user/agent-models/{id}/archive",
+        "/api/v1/user/agent-models/1/archive",
+        None,
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models/{id}/versions",
+        "/api/v1/user/agent-models/1/versions",
+        None,
+    ),
+    (
+        "POST",
+        "/api/v1/user/agent-models/{id}/versions",
+        "/api/v1/user/agent-models/1/versions",
+        Some(r#"{"expected_version":1,"source":{"base":"synthetic-base@1.0.0"}}"#),
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models/{id}/versions/{version}",
+        "/api/v1/user/agent-models/1/versions/1",
+        None,
+    ),
+    (
+        "GET",
+        "/api/v1/user/agent-models/{id}/versions/{version}/export.zip",
+        "/api/v1/user/agent-models/1/versions/1/export.zip",
+        None,
+    ),
+    (
+        "POST",
+        "/api/v1/user/agent-models/{id}/versions/{version}/apply",
+        "/api/v1/user/agent-models/1/versions/1/apply",
+        Some(r#"{"project_id":1}"#),
     ),
 ];
 

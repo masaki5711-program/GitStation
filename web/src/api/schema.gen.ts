@@ -1066,6 +1066,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-builder/export.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The same build as the preview, as a ZIP (application/zip): every file and .gitstation/agent.lock.json, stored, sorted, fixed timestamps: the same versions give the same bytes (gstn agent install --zip). Every signed-in account, read_api; 60 a minute with the preview */
+        post: operations["post_api_v1_agent_builder_export_zip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-builder/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The agent builder's Dry-Run without a project ({"source": {"base": "slug@version", "overrides"?: {slot: require|null}, "additions"?: [require]} or {"selection": [{"slug", "version"}]}}): the base verified and resolved to the newest stable versions in its ranges, every part verified (digest, signature, tier) and built (forge-agent compile; the lock names no project): the pinned selection, each part's capabilities, the lock and the files. Writes nothing. Every signed-in account, read_api; 60 a minute (429 FG-WEB-0010); 422 FG-AGENT-0008 for a source that cannot be built, 409 FG-AGENT-0006 for a revoked version */
+        post: operations["post_api_v1_agent_builder_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-keys": {
         parameters: {
             query?: never;
@@ -4190,6 +4224,127 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/user/agent-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Your own agent models, newest first (at most 500, archived ones included): name, newest version and lock digest. Only the caller's rows (read_api) */
+        get: operations["get_api_v1_user_agent_models"];
+        put?: never;
+        /** Save a new agent model ({"name", "source"}): the source built as the preview builds it, then the model and its version 1 (the source, the pinned selection, the lock digest), audited (201). A person in a web session only (a token, a service account or a bot: 403); 60 saves an hour (429 FG-WEB-0010); 422 FG-WEB-0006 for a name outside 1..=100 characters */
+        post: operations["post_api_v1_user_agent_models"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/agent-models/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One of your agent models (its owner only, a token of theirs included; anyone else 404, administrators included) */
+        get: operations["get_api_v1_user_agent_models_id"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/agent-models/{id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive one of your agent models: it stays readable and takes no new version (archived_now=false when it already was). The owner in a web session only; anyone else 404 */
+        post: operations["post_api_v1_user_agent_models_id_archive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/agent-models/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The versions of one of your agent models, newest first (at most 1000): the source, the pinned selection and the lock digest (owner only; anyone else 404) */
+        get: operations["get_api_v1_user_agent_models_id_versions"];
+        put?: never;
+        /** Save the next version of one of your agent models ({"expected_version", "source"}): built as the preview builds it, then saved when the newest version is still expected_version (201); 409 FG-AGENT-0023 when another save came first or the model is archived. The owner in a web session only (403 for a token, a service account or a bot; anyone else 404); 60 saves an hour */
+        post: operations["post_api_v1_user_agent_models_id_versions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/agent-models/{id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One saved version of one of your agent models (owner only; anyone else 404; 404 for a version that does not exist) */
+        get: operations["get_api_v1_user_agent_models_id_versions_version"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/agent-models/{id}/versions/{version}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply a saved version to a project ({"project_id", "title"?}): the project agent builder's own build of its pinned selection, one commit of the builder bot on agent-builder/<lock digest> and the merge request for the caller (201), exactly as …/agent-builder/compile. Decided on the project like AgentBuilderCompile (a Developer, a person) and on the model like AgentModelRead (its owner; anyone else 404); 10 an hour (429 FG-WEB-0010) */
+        post: operations["post_api_v1_user_agent_models_id_versions_version_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user/agent-models/{id}/versions/{version}/export.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A saved version as the deterministic ZIP (application/zip), rebuilt from its pinned selection with every part verified again: the same bytes while its versions stay published (409 FG-AGENT-0006 once one is revoked). Owner only, a token of theirs included (gstn agent install --model); anyone else 404; 60 builds a minute */
+        get: operations["get_api_v1_user_agent_models_id_versions_version_export_zip"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/user/approval-delegation": {
         parameters: {
             query?: never;
@@ -4701,6 +4856,56 @@ export interface components {
         /** @description The registered public keys. */
         AgentKeyListBody: {
             keys: components["schemas"]["AgentKeyBody"][];
+        };
+        /** @description The archive. */
+        AgentModelArchivedBody: {
+            /** @description False when it was archived already (nothing changed). */
+            archived_now: boolean;
+            /** Format: int64 */
+            model_id: number;
+        };
+        /** @description One model. */
+        AgentModelBody: {
+            archived_at: string | null;
+            /** @description UTC, RFC 3339. */
+            created_at: string;
+            /** Format: int64 */
+            id: number;
+            latest_lock_digest: string | null;
+            latest_saved_at: string | null;
+            /** Format: int32 */
+            latest_version: number;
+            name: string;
+        };
+        /** @description The caller's models, newest first (at most 500). */
+        AgentModelListBody: {
+            models: components["schemas"]["AgentModelBody"][];
+        };
+        /** @description What was saved. */
+        AgentModelSavedBody: {
+            lock_digest: string;
+            /** Format: int64 */
+            model_id: number;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description One saved version. */
+        AgentModelVersionBody: {
+            /** @description UTC, RFC 3339. */
+            created_at: string;
+            lock_digest: string;
+            /** Format: int64 */
+            model_id: number;
+            /** @description `[{"slug","version","selected_by","reason"}]`. */
+            selection: Record<string, never>;
+            /** @description The builder's input as saved. */
+            source: Record<string, never>;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description A model's versions, newest first (at most 1000). */
+        AgentModelVersionListBody: {
+            versions: components["schemas"]["AgentModelVersionBody"][];
         };
         /** @description One part: every version, newest first. */
         AgentPartBody: {
@@ -8532,6 +8737,68 @@ export interface components {
             status: string;
             withheld?: null | components["schemas"]["ContextWithheldBody"];
         };
+        /** @description `POST …/versions/{v}/apply`. */
+        ModelApplyRequest: {
+            /** Format: int64 */
+            project_id: number;
+            /** @description The merge request's title (1..=255 characters). */
+            title?: string | null;
+        };
+        /** @description `POST /api/v1/user/agent-models`. */
+        ModelCreateRequest: {
+            /** @description 1..=100 characters, no control character. */
+            name: string;
+            source: components["schemas"]["ModelSourceBody"];
+        };
+        /** @description One file of a build. */
+        ModelFileBody: {
+            /** Format: int64 */
+            bytes: number;
+            path: string;
+        };
+        /** @description The builder's preview without a project. */
+        ModelPreviewBody: {
+            /** @description Every file, the lock included, by path. */
+            files: components["schemas"]["ModelFileBody"][];
+            /** @description `.gitstation/agent.lock.json` (no project named). */
+            lock: string;
+            /** @description `sha256:<hex>` of the lock. */
+            lock_digest: string;
+            parts: components["schemas"]["BuildPartBody"][];
+            selection: components["schemas"]["PinnedSelectionBody"][];
+        };
+        /** @description `POST /api/v1/agent-builder/preview` and `…/export.zip`. */
+        ModelPreviewRequest: {
+            source: components["schemas"]["ModelSourceBody"];
+        };
+        /** @description `POST …/agent-models/{id}/versions`. */
+        ModelSaveRequest: {
+            /**
+             * Format: int32
+             * @description The newest version the caller saw (the compare-and-swap).
+             */
+            expected_version: number;
+            source: components["schemas"]["ModelSourceBody"];
+        };
+        /**
+         * @description The builder's input: a base with slot choices, or a pinned selection
+         *     (exactly one of `base` and `selection`).
+         */
+        ModelSourceBody: {
+            /** @description Parts added beyond the base (`slug` or `slug@range`). */
+            additions?: string[] | null;
+            /** @description `slug@version` of a published base. */
+            base?: string | null;
+            /**
+             * @description Slot name → `slug` or `slug@range` (null: leave an optional slot
+             *     empty).
+             */
+            overrides?: {
+                [key: string]: string | null;
+            } | null;
+            /** @description The exact versions, without a base. */
+            selection?: components["schemas"]["PinnedPartItem"][] | null;
+        };
         /** @description A move as it was written. */
         MoveBody: {
             /**
@@ -8824,6 +9091,20 @@ export interface components {
             expires_at: string;
             /** @description The address the PC started from. */
             requested_ip: string | null;
+        };
+        /** @description One pinned part of a source. */
+        PinnedPartItem: {
+            slug: string;
+            /** @description The exact published version (`1.2.3`). */
+            version: string;
+        };
+        /** @description One pinned part of a build. */
+        PinnedSelectionBody: {
+            reason: string | null;
+            /** @description `base` (the base's default), `user` (a slot choice or an addition). */
+            selected_by: string;
+            slug: string;
+            version: string;
         };
         /** @description A pipeline (with its jobs on the one-pipeline routes). */
         PipelineBody: {
@@ -13620,6 +13901,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionsRevoked"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_agent_builder_export_zip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_agent_builder_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPreviewBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */
@@ -21232,6 +21570,287 @@ export interface operations {
                     "application/json": components["schemas"]["UserActivityList"];
                 };
             };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_user_agent_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentModelListBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_user_agent_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentModelSavedBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_user_agent_models_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentModelBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_user_agent_models_id_archive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentModelArchivedBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_user_agent_models_id_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentModelVersionListBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_user_agent_models_id_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentModelSavedBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_user_agent_models_id_versions_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentModelVersionBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_user_agent_models_id_versions_version_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildCompiledBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_user_agent_models_id_versions_version_export_zip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
             /** @description Error: registered code, localized message, request id */
             default: {
                 headers: {
