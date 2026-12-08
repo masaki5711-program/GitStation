@@ -136,9 +136,12 @@ pub(crate) const AGENT_MODEL_ROWS: &[Row] = &[
     row(A::AgentCommunityPolicyRead, W::NonMemberTokenReadApi, F::Instance, Allow),
     row(A::AgentCommunityPolicyRead, W::AgentTokenReadApi, F::Instance, Allow),
     row(A::AgentCommunityPolicyRead, W::Admin, F::Instance, Allow),
+    row(A::AgentCommunityPolicyRead, W::BotNonMemberTokenReadApi, F::Instance, Allow),
+    row(A::AgentCommunityPolicyRead, W::ServiceAccountNonMemberTokenReadApi, F::Instance, Allow),
     row(A::AgentCommunityPolicyRead, W::Anonymous, F::Instance, deny(E::Unauthenticated)),
     row(A::AgentCommunityPolicyRead, W::Disabled, F::Instance, deny(E::AccountDisabled)),
     row(A::AgentCommunityPolicyRead, W::DevTokenUserEmail, F::Instance, deny(E::InsufficientScope)),
+    row(A::AgentCommunityPolicyRead, W::DevTokenReadRepository, F::Instance, deny(E::InsufficientScope)),
     row(A::AgentCommunityPolicyRead, W::Developer, F::PrivateProject, deny(E::Internal)),
 
     // --- AgentCommunityPolicySet: an administrator, a person, in a web
@@ -156,6 +159,9 @@ pub(crate) const AGENT_MODEL_ROWS: &[Row] = &[
     row(A::AgentCommunityPolicySet, W::NonMember, F::Instance, deny(E::Forbidden)),
     row(A::AgentCommunityPolicySet, W::AutoMerge, F::Instance, deny(E::Forbidden)),
     row(A::AgentCommunityPolicySet, W::Anonymous, F::Instance, deny(E::Unauthenticated)),
+    // A CI job token (closed by default: Action::ci_rule).
+    row(A::AgentCommunityPolicySet, W::Job(crate::model::JobTokenState::Live), F::Instance, deny(E::Forbidden)),
+    row(A::AgentCommunityPolicyRead, W::Job(crate::model::JobTokenState::Live), F::Instance, deny(E::Forbidden)),
     row(A::AgentCommunityPolicySet, W::DisabledAdmin, F::Instance, deny(E::AccountDisabled)),
     row(A::AgentCommunityPolicySet, W::Admin, F::PrivateProject, deny(E::Internal)),
 ];

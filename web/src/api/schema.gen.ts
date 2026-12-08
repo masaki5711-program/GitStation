@@ -9407,8 +9407,12 @@ export interface components {
         PolicyChangeBody: {
             /** @description UTC, RFC 3339. */
             at: string | null;
-            /** Format: int64 */
-            by: number;
+            /**
+             * Format: int64
+             * @description The administrator's user id — shown to administrators only
+             *     (`null` for everyone else).
+             */
+            by: number | null;
         };
         /**
          * @description Where an inline discussion sits: a line of one side of one version's

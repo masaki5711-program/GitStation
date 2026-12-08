@@ -47,8 +47,10 @@ pub struct PutCommunityPolicy {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyChangeBody {
-    #[schema(minimum = 1)]
-    pub by: i64,
+    /// The administrator's user id — shown to administrators only
+    /// (`null` for everyone else).
+    #[schema(required = true, minimum = 1)]
+    pub by: Option<i64>,
     /// UTC, RFC 3339.
     #[schema(required = true)]
     pub at: Option<String>,
@@ -76,11 +78,13 @@ fn body(
     policy: &forge_marketplace::CommunityPolicy,
     count: i64,
     updated: bool,
+    admin: bool,
 ) -> CommunityPolicyBody {
     CommunityPolicyBody {
         forbidden: policy.forbidden,
         changed: policy.changed_by.map(|by| PolicyChangeBody {
-            by: by.get(),
+            // Who changed it is the administrators' to see (review LOW).
+            by: admin.then(|| by.get()),
             at: policy.changed_at.clone(), // clone: the answer owns it
         }),
         published_community_versions: count,
@@ -107,7 +111,8 @@ pub async fn read(state: AppState, request: Dispatched<InstanceCtx>) -> Response
             marketplace(&state)?.community_policy(),
         )
         .await?;
-        json(body(&policy, count(&state).await?, false))
+        let admin = w.proof.principal().admin_rights();
+        json(body(&policy, count(&state).await?, false, admin))
     }
     .await;
     respond(&w.ctx, StatusCode::OK, built)
@@ -123,7 +128,8 @@ pub async fn put(
         let (changed, policy) = marketplace(&state)?
             .set_community_policy(&request_of(&w), &w.proof, w.input.forbidden)
             .await?;
-        json(body(&policy, count(&state).await?, changed))
+        let admin = w.proof.principal().admin_rights();
+        json(body(&policy, count(&state).await?, changed, admin))
     }
     .await;
     respond(&w.ctx, StatusCode::OK, built)

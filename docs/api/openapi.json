@@ -12239,9 +12239,13 @@
             ]
           },
           "by": {
+            "description": "The administrator's user id — shown to administrators only\n(`null` for everyone else).",
             "format": "int64",
             "minimum": 1,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [

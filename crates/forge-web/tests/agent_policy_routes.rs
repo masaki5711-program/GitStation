@@ -323,6 +323,16 @@ async fn the_policy_is_set_in_an_administrators_session_only() {
         assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
         assert!(code(&v).starts_with("FG-AUTH-"), "{v}");
     }
+    // Anonymous: 401, nothing written.
+    let (s, _) = send(
+        &w.router,
+        "PUT",
+        ADMIN_POLICY,
+        Principal::anonymous(),
+        forbid(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(w.audit_rows().await, 0);
 
     let (s, v) = send(
@@ -337,8 +347,13 @@ async fn the_policy_is_set_in_an_administrators_session_only() {
     assert_eq!(v["forbidden"], true);
     assert_eq!(v["updated"], true);
     assert_eq!(v["changed"]["by"], w.admin.get());
+    // Who changed it is the administrators' to see.
     let (_, v) = send(&w.router, "GET", POLICY, session(w.ada, false), None).await;
     assert_eq!(v["forbidden"], true);
+    assert!(v["changed"]["by"].is_null(), "{v}");
+    assert!(v["changed"]["at"].is_string(), "{v}");
+    let (_, v) = send(&w.router, "GET", POLICY, session(w.admin, true), None).await;
+    assert_eq!(v["changed"]["by"], w.admin.get());
     // The same value again changes nothing.
     let (s, v) = send(
         &w.router,
@@ -409,9 +424,15 @@ async fn a_merge_request_names_the_unreviewed_parts_of_its_lock() {
     .await;
     let (_, v) = send(&w.router, "GET", &url(1), session(w.ada, false), None).await;
     assert_eq!(v["community_forbidden"], true);
-    // An outsider of the internal project... sees it as any signed-in
-    // reader; a merge request that does not exist is 404.
-    let (s, v) = send(&w.router, "GET", &url(9), session(w.outsider, false), None).await;
+    // A non-member of the private project: 404 on an existing merge
+    // request (never 403: the project is not disclosed); anonymous: 401;
+    // a merge request that does not exist: 404.
+    let (s, v) = send(&w.router, "GET", &url(1), session(w.outsider, false), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert!(v.get("community_parts").is_none(), "{v}");
+    let (s, _) = send(&w.router, "GET", &url(1), Principal::anonymous(), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, v) = send(&w.router, "GET", &url(9), session(w.ada, false), None).await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
     w.t.drop_now().await;
 }
