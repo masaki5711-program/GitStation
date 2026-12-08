@@ -452,6 +452,13 @@ pub async fn publish_version_capped(
 ) -> Result<Published, ForgeError> {
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
+        // Plan 16 §11.5 P4: the instance's policy, under its shared lock
+        // (an administrator's change waits for this transaction, or this
+        // publication sees it).
+        if new.tier == "community" && tx.step(crate::agent_policy::forbidden_locked).await? {
+            return Err(crate::agent_policy::community_disabled("publish")
+                .with_context("slug", new.slug.clone())); // clone: the error owns it
+        }
         if let Some(cap) = cap {
             let count = tx.step(|c| owner_versions_locked(c, cap.owner)).await?;
             if count >= i64::from(cap.limit) {

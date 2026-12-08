@@ -189,6 +189,8 @@ pub mod agent_marketplace;
 pub mod agent_builder;
 // Plan 16 §11.3 P2: a person's agent models and their versions.
 pub mod agent_models;
+// Plan 16 §11.5 P4: the instance's community-part policy.
+pub mod agent_policy;
 // Plan 19 L5-2 (ADR-0039): the local LLM's requests, advice and feedback.
 pub mod llm;
 // Plan 20 W1 (ADR-0040 §5): a project's wiki link.

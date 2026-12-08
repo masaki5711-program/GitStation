@@ -90,6 +90,8 @@ pub(crate) const GUARD_FUNCTIONS: &[&str] = &[
     // ── Plan 16 §11.3 P2: agent models and their versions (20270123100000) ──
     "forge.agent_models_guard()",
     "forge.agent_model_versions_guard()",
+    // ── Plan 16 §11.5 P4: the community policy's changes (20270124100000) ──
+    "forge.agent_community_policy_changes_guard()",
 ];
 
 /// Guard triggers of state tables (table, trigger, `pg_get_triggerdef`):
@@ -177,6 +179,13 @@ const STATE_GUARD_TRIGGERS: &[(&str, &str, &str)] = &[
         "agent_model_versions",
         "agent_model_versions_forward",
         "CREATE TRIGGER agent_model_versions_forward BEFORE INSERT OR DELETE OR UPDATE ON forge.agent_model_versions FOR EACH ROW EXECUTE FUNCTION forge.agent_model_versions_guard()",
+    ),
+    // ── Plan 16 §11.5 P4: the community policy's changes are append-only
+    // (20270124100000) ──
+    (
+        "agent_community_policy_changes",
+        "agent_community_policy_changes_forward",
+        "CREATE TRIGGER agent_community_policy_changes_forward BEFORE DELETE OR UPDATE ON forge.agent_community_policy_changes FOR EACH ROW EXECUTE FUNCTION forge.agent_community_policy_changes_guard()",
     ),
     // ── M4 C11: a deployment only moves forward (20261214100000) ──
     (
@@ -1384,6 +1393,17 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             ]
             .concat(),
         ),
+        // ── Plan 16 §11.5 P4: the community policy's append-only changes
+        // (20270124100000) ──
+        (
+            "forge.agent_community_policy_changes",
+            [
+                plain(&["forge_app:SELECT"]),
+                columns("forge_app", "INSERT", &["forbidden", "changed_by"]),
+                ro("agent_community_policy_changes")?,
+            ]
+            .concat(),
+        ),
     ])
 }
 
@@ -1730,6 +1750,8 @@ const LATER_TABLES: &[&str] = &[
     // ── Plan 16 §11.3 P2: agent models (20270123100000) ──
     "agent_models",
     "agent_model_versions",
+    // ── Plan 16 §11.5 P4: the community policy (20270124100000) ──
+    "agent_community_policy_changes",
 ];
 
 /// Every table the first migration creates.
