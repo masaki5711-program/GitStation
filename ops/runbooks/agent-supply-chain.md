@@ -106,7 +106,8 @@ Runbook に手順を足す）。
    web セッションだけ（アカウントの設定 → 管理 → 「コミュニティ（未審査）の部品」→ 許可する。確認の画面が影響を出す。監査
    `agent_community_policy.changed`）。エージェント・PAT・ボット・サービスアカウントでは変えられない（403）。`reason=lock` の枝は、
    入れ替えた lock を push するか、禁止を解いた後にもう一度 push して `forge/agent-lock` を確かめ直す（方針を変えても、確かめ直すまで既存の
-   チェックの結果は変わらない）。方針の履歴（読み取りのプール）:
+   チェックの表示は変わらないが、禁止中はマージの依頼・マージのジョブ・マージキューが先頭の lock を読み直して FG-AGENT-0026 `reason=lock`
+   で断る — `detail`: `community_part`（`parts`）・`lock_unreadable` など）。方針の履歴（読み取りのプール）:
    `SELECT id, forbidden, changed_by, created_at FROM forge.agent_community_policy_changes ORDER BY id DESC LIMIT 20`（追記だけ。行は消せない）。
 
 ## 公式のベースを公開する（計画 16 §11.5 P4 B7。人の作業）

@@ -949,6 +949,13 @@ git を知らない人も、ブラウザだけでコミュニティの部品（s
    共通の入口 `sources()`）、`base`（未審査のベース）、`lock`（`forge/agent-lock` が未審査の部品を固定する lock を失敗にする。計画 §11.6 の 5）。
    公開と方針の変更の競争は、公開のトランザクションが共有の advisory lock、方針の変更が排他の advisory lock を取って閉じる。既にある
    チェックの結果は次に確かめるとき（push・risk の評価）に変わる。公開済みの版は消さない。
+   **マージの時にも読み直す**（評価 HIGH）: 禁止の前に緑になった MR も、マージの依頼（`request_merge`）・マージのジョブ（`Merger::prepare`、
+   依頼の後に禁止されたとき `superseded`）・マージキューの列車の段（`train_step`、列から外す `community_parts_disabled`）が、禁止中は
+   先頭の `.gitstation/agent.lock.json` を読み、未審査の部品があれば FG-AGENT-0026 `reason=lock` で断る（読めない lock も断る。許可中は
+   何も読まない）。方針の変更で `forge/agent-lock` を積み直す仕組みは無いので積み直さない（チェックの表示は次の push まで古いが、
+   マージはこの関所が止める）。マイモデルの保存（作成・次の版）は未審査の部品を含むとき、保存のトランザクションの中で方針を共有の
+   advisory lock の下で読み直す（`reason=build`）。preview・ZIP・プロジェクトへの適用の組み立ては何も保存しない読み取りなので、
+   ロックなしの読み取り（`sources()`）のまま（適用の MR はマージの関所が止める）。`GET` の `changed.by` は管理者にだけ返す（他は `null`）。
 3. **doctor `agent.community_policy`**: 状態・最後に変えた人（利用者 ID）と時刻・公開中の未審査の版の数。方針は故障ではないので常に `ok`、
    読めなければ `fail`。
 4. **帯「未審査の部品を含む — 自動マージされません」**: MR は `GET …/merge-requests/{iid}/agent-lock`（`MergeRequestRead`。元の枝の先端の
