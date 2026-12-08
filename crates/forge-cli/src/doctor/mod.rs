@@ -112,7 +112,7 @@ pub struct Report {
 }
 
 /// The checks that need a connected database.
-const DB_CHECKS: [&str; 52] = [
+const DB_CHECKS: [&str; 53] = [
     "db.bootstrap",
     "db.connections",
     // Plan 18 S2: FG-DB-0023 (the server's NOTIFY queue).
@@ -193,6 +193,8 @@ const DB_CHECKS: [&str; 52] = [
     agent::NAME,
     // Plan 16 §8 (A12): revoked part versions still in a tip's lock (warn).
     agent::REVOKED_IN_USE,
+    // Plan 16 §11.5 P4: whether community parts are forbidden (FG-AGENT-0026).
+    agent::COMMUNITY_POLICY,
     // Plan 19 L5-11: FG-LLM-0004 (a request queued past its deadline).
     llm::QUEUE_AGE,
     // Plan 22 stage 1: the AI merge risk layer's response rate (24 h).
@@ -378,6 +380,7 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
     let auth_directory = directory::directory_check(db, cfg).await;
     let agent_keys = agent::signing_keys_check(db, cfg).await;
     let agent_revoked = agent::revoked_in_use_check(db, cfg, root).await;
+    let agent_community = agent::community_policy_check(db).await;
     let llm_queue = llm::queue_check(db, &cfg.llm).await;
     let llm_merge_risk = llm::merge_risk_check(db, &cfg.llm).await;
     let llm_translate = llm::translate_check(db, cfg).await;
@@ -435,6 +438,7 @@ async fn database_checks(db: &Db, cfg: &Config, root: Option<&StorageRoot>) -> V
         auth_directory,
         agent_keys,
         agent_revoked,
+        agent_community,
         llm_queue,
         llm_merge_risk,
         llm_translate,

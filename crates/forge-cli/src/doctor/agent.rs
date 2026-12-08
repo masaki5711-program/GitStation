@@ -24,6 +24,11 @@
 //!   file) and how to update; `warn` too when some could not be looked at
 //!   or the walk was cut short. A lock written by hand (no build recorded)
 //!   is not a candidate: its `forge/agent-lock` check fails instead.
+//! - `agent.community_policy` (plan 16 §11.5 P4) — whether an administrator
+//!   forbade community (unreviewed) parts on the instance, who changed it
+//!   last and when, and how many community versions are published. `ok`
+//!   either way (the policy is a choice, not a fault); while forbidden it
+//!   says what is refused (`FG-AGENT-0026`). A read that fails is `fail`.
 
 use std::time::Duration;
 
@@ -51,6 +56,48 @@ const REVOKED_GIT_TIMEOUT: Duration = Duration::from_secs(20);
 const NAMED_IDS: usize = 20;
 
 pub(super) const NAME: &str = "agent.signing_keys";
+
+/// The instance's community-part policy (plan 16 §11.5 P4).
+pub(super) const COMMUNITY_POLICY: &str = "agent.community_policy";
+
+/// The policy's line (pure: the tests feed it).
+pub(super) fn policy_line(
+    policy: &forge_db::agent_policy::CommunityPolicy,
+    published: i64,
+) -> Check {
+    let since = match (&policy.changed_by, &policy.changed_at) {
+        (Some(by), Some(at)) => format!(" (set by user {} at {at})", by.get()),
+        (Some(by), None) => format!(" (set by user {})", by.get()),
+        _ => " (default, never changed)".to_owned(),
+    };
+    if policy.forbidden {
+        ok(
+            COMMUNITY_POLICY,
+            &format!(
+                "community parts FORBIDDEN{since}: publishing, building, saving and applying with one                  is FG-AGENT-0026 and forge/agent-lock fails a lock that pins one;                  {published} community version(s) published (runbook agent-supply-chain)"
+            ),
+        )
+    } else {
+        ok(
+            COMMUNITY_POLICY,
+            &format!(
+                "community parts allowed{since}; {published} community version(s) published                  (never merged automatically)"
+            ),
+        )
+    }
+}
+
+/// The check.
+pub(super) async fn community_policy_check(db: &Db) -> Check {
+    let policy = match forge_db::agent_policy::community_policy(db).await {
+        Ok(p) => p,
+        Err(e) => return fail(COMMUNITY_POLICY, e),
+    };
+    match forge_db::agent_policy::published_community_versions(db).await {
+        Ok(n) => policy_line(&policy, n),
+        Err(e) => fail(COMMUNITY_POLICY, e),
+    }
+}
 
 /// The check's outcome for the loaded keys and the registered ones (pure:
 /// the tests feed both, and whether this OS checks permissions).
@@ -413,6 +460,34 @@ mod tests {
         assert!(detail.starts_with("25 project(s)"), "{detail}");
         assert!(detail.contains("20, …"), "{detail}");
         assert!(!detail.contains("21"), "{detail}");
+    }
+
+    /// Plan 16 §11.5 P4: the policy's line says the state, who set it and
+    /// what is refused while forbidden.
+    #[test]
+    fn the_community_policy_line_says_the_state() {
+        use forge_db::agent_policy::CommunityPolicy;
+        let Outcome::Ok(detail) = policy_line(&CommunityPolicy::default(), 0).outcome else {
+            panic!("expected ok");
+        };
+        assert!(
+            detail.starts_with("community parts allowed (default"),
+            "{detail}"
+        );
+        let forbidden = CommunityPolicy {
+            forbidden: true,
+            changed_by: Some(forge_core::UserId::new(7)),
+            changed_at: Some("2026-12-08T00:00:00Z".to_owned()),
+        };
+        let Outcome::Ok(detail) = policy_line(&forbidden, 3).outcome else {
+            panic!("expected ok");
+        };
+        assert!(
+            detail.contains("FORBIDDEN (set by user 7 at 2026-12-08T00:00:00Z)"),
+            "{detail}"
+        );
+        assert!(detail.contains("FG-AGENT-0026"), "{detail}");
+        assert!(detail.contains("3 community version(s)"), "{detail}");
     }
 
     /// A walk that could not look at everything is never `ok`.

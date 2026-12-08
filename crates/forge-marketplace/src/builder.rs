@@ -135,7 +135,11 @@ pub(crate) fn check_selection(selection: &[Selected]) -> Result<(), ForgeError> 
                 && t.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
         };
-        if !fine(&s.slug, 64) || !fine(&s.version, 64) {
+        // A community part's slug is namespaced (`@user/name`, plan 16
+        // §10.2): its tier is checked by `compile` and, while the instance
+        // forbids community parts, refused by `sources` (§11.5 P4).
+        let slug_fine = fine(&s.slug, 64) || forge_agent::is_namespaced_slug(&s.slug);
+        if !slug_fine || !fine(&s.version, 64) {
             return Err(unresolved(
                 "part_not_found",
                 &format!("{}@{}", s.slug, s.version),
@@ -261,6 +265,12 @@ impl Marketplace {
                     .with_context("version", v.version.clone())); // clone: as above
             }
             versions.push((s, v));
+        }
+        // Plan 16 §11.5 P4: no community part while the instance forbids
+        // them (compile, Dry-Run, preview, ZIP, save, apply).
+        if let Some((_, v)) = versions.iter().find(|(_, v)| v.tier == "community") {
+            self.refuse_while_community_forbidden("build", &format!("{}@{}", v.slug, v.version))
+                .await?;
         }
         let ids: Vec<i64> = versions.iter().map(|(_, v)| v.id).collect();
         let contents = builds::contents(&self.db, &ids).await?;

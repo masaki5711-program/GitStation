@@ -744,3 +744,52 @@ async fn authoring_version_cap_holds_for_concurrent_requests() {
         1
     );
 }
+
+/// Plan 16 §11.5 P4: while an administrator forbids community parts, the
+/// browser authoring is FG-AGENT-0026 before anything is written (no
+/// `<login>/agent-parts`, no tag); allowed again, it publishes.
+#[tokio::test]
+async fn authoring_is_refused_while_community_parts_are_forbidden() {
+    let w = world().await;
+    forge_db::agent_policy::set_community_policy(
+        &w.t.db,
+        &ChangeContext::new(Actor::User(w.alice), rid("req-forbid")),
+        w.alice,
+        true,
+    )
+    .await
+    .expect("forbid");
+    let err = w
+        .author(
+            "req-a-forbidden",
+            &skill(
+                "Write less.
+",
+                "1.0.0",
+            ),
+        )
+        .await
+        .expect_err("forbidden");
+    assert_eq!(err.code(), ErrorCode::CommunityPartsDisabled);
+    assert_eq!(reason(&err), "publish");
+    assert!(w.parts_project().await.is_none(), "nothing written");
+    forge_db::agent_policy::set_community_policy(
+        &w.t.db,
+        &ChangeContext::new(Actor::User(w.alice), rid("req-allow")),
+        w.alice,
+        false,
+    )
+    .await
+    .expect("allow");
+    w.author(
+        "req-a-allowed",
+        &skill(
+            "Write less.
+",
+            "1.0.0",
+        ),
+    )
+    .await
+    .expect("published");
+    w.t.drop_now().await;
+}

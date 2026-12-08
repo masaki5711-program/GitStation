@@ -543,6 +543,12 @@ impl PartAuthor {
                 )
             }
         };
+        // Plan 16 §11.5 P4: nothing is written while the instance forbids
+        // community parts (the publication decides again in its
+        // transaction).
+        self.market
+            .refuse_while_community_forbidden("publish", &format!("@{login}/{name}"))
+            .await?;
         // Step 1: everything the publication would refuse, before git.
         let rendered = render(&login, name, draft)?;
         charge()?;

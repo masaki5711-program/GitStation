@@ -346,6 +346,52 @@ async fn community_publish_succeeds_for_the_owner_alone() {
     assert_eq!(err.code(), ErrorCode::PartVersionExists);
 }
 
+/// Plan 16 §11.5 P4 (FG-AGENT-0026's test): while an administrator
+/// forbids community parts, a community publication is refused and nothing
+/// is written; allowed again, the same tag publishes.
+#[tokio::test]
+async fn community_publish_is_refused_while_forbidden() {
+    let w = world().await;
+    w.tagged(SLUG, "1.0.0", SKILL, "").await;
+    forge_db::agent_policy::set_community_policy(
+        &w.t.db,
+        &ChangeContext::new(Actor::User(w.bob), rid("req-forbid")),
+        w.bob,
+        true,
+    )
+    .await
+    .expect("forbid");
+    let proof = prove(
+        &session(w.alice, false),
+        Action::AgentPartPublishCommunity,
+        w.load(w.alice, SLUG, "1.0.0").await,
+    )
+    .expect("authorized: the policy is the publication's own rule");
+    let err = w
+        .market
+        .publish_community(&request("req-pub-forbidden"), &proof)
+        .await
+        .expect_err("forbidden");
+    assert_reason(&err, ErrorCode::CommunityPartsDisabled, "publish");
+    assert!(forge_db::agent_marketplace::version(&w.t.db, SLUG, "1.0.0")
+        .await
+        .expect("read")
+        .is_none());
+    forge_db::agent_policy::set_community_policy(
+        &w.t.db,
+        &ChangeContext::new(Actor::User(w.bob), rid("req-allow")),
+        w.bob,
+        false,
+    )
+    .await
+    .expect("allow");
+    w.market
+        .publish_community(&request("req-pub-allowed"), &proof)
+        .await
+        .expect("published");
+    w.t.drop_now().await;
+}
+
 /// Anything but plain Markdown is the official tier's: FG-AGENT-0018, and
 /// nothing is written.
 #[tokio::test]

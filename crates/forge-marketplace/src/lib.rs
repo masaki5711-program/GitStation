@@ -89,11 +89,17 @@ pub use authoring::{AuthorKind, Authored, Draft, PartAuthor, Rendered, Verdict};
 pub mod reasons;
 // Plan 16 §11.3 P2: the builder without a project and a person's models.
 pub mod models;
+// Plan 16 §11.5 P4: the tiers of a lock for the "unreviewed parts" band.
+pub mod lock_view;
 pub use forge_agent::{Recommendation, Recommended};
 pub use forge_db::agent_builder::{
     agent_update_job, agent_update_payload, AgentUpdateRequest, AGENT_UPDATE_JOB,
 };
 pub use forge_db::agent_builder::{BuildOutcome, StoredBuild};
+/// The instance's community-part policy (forge-web does not depend on
+/// forge-db).
+pub use forge_db::agent_policy::CommunityPolicy;
+pub use lock_view::LockTiers;
 pub use models::{ModelBuild, ModelSource, SavedModel, StoredModel, StoredModelVersion};
 pub use reasons::{Reasons, ShownReasons};
 pub use updates::{AgentUpdater, UpdateLine, UpdatePlan, UpdateReport};
@@ -269,6 +275,59 @@ fn current_key(
 impl Marketplace {
     pub fn new(db: Db, browse: Browser, config: AgentConfig) -> Self {
         Self { db, browse, config }
+    }
+
+    /// The instance's community-part policy (plan 16 §11.5 P4).
+    pub async fn community_policy(
+        &self,
+    ) -> Result<forge_db::agent_policy::CommunityPolicy, ForgeError> {
+        forge_db::agent_policy::community_policy(&self.db).await
+    }
+
+    /// Community part versions published and not revoked (the impact an
+    /// administrator's confirmation shows; doctor `agent.community_policy`).
+    pub async fn published_community_versions(&self) -> Result<i64, ForgeError> {
+        forge_db::agent_policy::published_community_versions(&self.db).await
+    }
+
+    /// Set the instance's community-part policy (`AgentCommunityPolicySet`
+    /// on the instance): `true` when it changed (one audited row).
+    pub async fn set_community_policy(
+        &self,
+        request: &MarketplaceRequest,
+        proof: &Authorized<forge_auth::InstanceCtx>,
+        forbidden: bool,
+    ) -> Result<(bool, forge_db::agent_policy::CommunityPolicy), ForgeError> {
+        require(proof.action(), Action::AgentCommunityPolicySet)?;
+        let user = caller(proof.principal(), Action::AgentCommunityPolicySet)?;
+        let ctx = change_context(request, proof.principal(), user);
+        let (changed, policy) =
+            forge_db::agent_policy::set_community_policy(&self.db, &ctx, user, forbidden).await?;
+        if changed {
+            tracing::info!(
+                target: "forge_marketplace",
+                event = "forge.agent.community_policy_changed",
+                request_id = %request.request_id,
+                forbidden,
+                changed_by = user.get(),
+                "community agent parts policy changed"
+            );
+        }
+        Ok((changed, policy))
+    }
+
+    /// `FG-AGENT-0026` with `reason` while the instance forbids community
+    /// parts (plan 16 §11.5 P4); nothing otherwise.
+    pub(crate) async fn refuse_while_community_forbidden(
+        &self,
+        reason: &'static str,
+        subject: &str,
+    ) -> Result<(), ForgeError> {
+        if self.community_policy().await?.forbidden {
+            return Err(forge_db::agent_policy::community_disabled(reason)
+                .with_context("subject", subject.to_owned()));
+        }
+        Ok(())
     }
 
     /// The parts project (`agent.parts_repository`), its repository and

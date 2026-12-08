@@ -322,6 +322,10 @@ impl Marketplace {
                     ForgeError::new(ErrorCode::Internal)
                         .with_context("reason", "stored_tier_invalid")
                 })?;
+                // Plan 16 §11.5 P4: a community base while forbidden.
+                if tier == Tier::Community {
+                    self.refuse_while_community_forbidden("base", base).await?;
+                }
                 let source = BaseSource {
                     slug: row.slug.clone(),       // clone: the base owns it
                     version: row.version.clone(), // clone: as above

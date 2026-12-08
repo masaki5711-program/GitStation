@@ -456,3 +456,61 @@ async fn the_recommendation_names_its_tip_and_its_reasons_wait_for_the_worker() 
     assert_eq!(r.error_code, None);
     w.t.drop_now().await;
 }
+
+/// Plan 16 §11.5 P4: the lock view names the community (unreviewed) parts
+/// a branch's lock pins; no lock is no part; a gone branch is `None`.
+#[tokio::test]
+async fn the_lock_view_names_the_community_parts_of_a_branch() {
+    let w = world().await;
+    let lock = r#"{"schema_version":1,"parts":[
+        {"slug":"claude-code-v2","kind":"adapter","version":"1.0.0","digest":"sha256:00","signature":"s","key_id":"1","files":[]},
+        {"slug":"@alice/notes","kind":"skill","version":"1.2.0","digest":"sha256:00","signature":"s","key_id":"1","tier":"community","files":[]}
+    ]}"#;
+    let main = forge_core::RefName::parse("refs/heads/main").expect("ref");
+    let gone = forge_core::RefName::parse("refs/heads/gone").expect("ref");
+    w.main_with(&[(
+        "README.md",
+        "synthetic
+",
+    )]);
+    let none = w
+        .market
+        .lock_tiers_at_tip(w.repo_id)
+        .await
+        .expect("read")
+        .expect("tip");
+    assert!(!none.has_lock && none.community.is_empty());
+    let commit = w.main_with(&[
+        (
+            "README.md",
+            "synthetic
+",
+        ),
+        (".gitstation/agent.lock.json", lock),
+    ]);
+    let tiers = w
+        .market
+        .lock_tiers_at_ref(w.repo_id, &main)
+        .await
+        .expect("read")
+        .expect("branch");
+    assert_eq!(tiers.commit.as_str(), commit);
+    assert!(tiers.has_lock && tiers.readable);
+    assert_eq!(tiers.parts, 2);
+    assert_eq!(tiers.community, ["@alice/notes@1.2.0"]);
+    assert_eq!(
+        w.market
+            .lock_tiers_at_tip(w.repo_id)
+            .await
+            .expect("read")
+            .expect("tip"),
+        tiers
+    );
+    assert!(w
+        .market
+        .lock_tiers_at_ref(w.repo_id, &gone)
+        .await
+        .expect("read")
+        .is_none());
+    w.t.drop_now().await;
+}
