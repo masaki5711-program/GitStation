@@ -19,6 +19,10 @@
 // - "Create the merge request" after a Dry-Run of the same choice; the
 //   merge request waits for a Maintainer (never auto-merged).
 // - The project's recent builds with their request ids.
+// - Plan 16 §11.4 P3: "Apply from My Model" (a Developer's): one of the
+//   caller's own models and a saved version → the builder bot's merge
+//   request (`POST /api/v1/user/agent-models/{id}/versions/{v}/apply`), and
+//   a link to the marketplace builder where models are assembled.
 //
 // Who sees what comes from the project role the API exposes (forge-auth
 // AgentBuilder*): a Reporter reads the recommendation; the Dry-Run, the
@@ -29,6 +33,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
+import { splitArchived, useApplyModel, useModels, useModelVersions, type BuildCompiled as ModelApplied } from '../../api/agentModels';
 import { useApi } from '../../api/context';
 import {
   mayBuild,
@@ -52,16 +57,19 @@ import {
   type UpdateQueued,
 } from '../../api/marketplace';
 import { projectQuery } from '../../api/namespaces';
+import { SelectField } from '../../components/Field';
 import controls from '../../components/controls.module.css';
 import { Loading } from '../../components/Loading';
 import { QueryError } from '../../components/QueryError';
 import { SkeletonList } from '../../components/Skeleton';
 import { formatDateTime } from '../../features/labels';
-import { CapabilityMarks, ChannelBadge, kindLabel } from '../../features/marketplace/marks';
+import { CapabilityMarks, ChannelBadge, TierBadge, kindLabel, tierOfSlug } from '../../features/marketplace/marks';
 import { encodePath, pullUrl } from '../../features/repoUrls';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useSession } from '../../session/session';
 import { PageHeader } from '../../ui/PageHeader';
+import { AppliedLine } from '../marketplace/ModelActions';
+import { BUILDER_PATH, builderUrl } from '../../features/marketplace/paths';
 import styles from './AgentBuilder.module.css';
 import { Denied } from './common';
 import settings from './Settings.module.css';
@@ -219,6 +227,7 @@ function Builder({ projectId, project, canBuild }: { projectId: number; project:
   return (
     <>
       {canBuild && <UpdateBand projectId={projectId} project={project} />}
+      {canBuild && <FromModel projectId={projectId} project={project} />}
       {rec.isSuccess && (
         <AiNote
           llm={rec.data.llm}
@@ -269,6 +278,117 @@ function Builder({ projectId, project, canBuild }: { projectId: number; project:
       )}
       {canBuild && <History projectId={projectId} project={project} />}
     </>
+  );
+}
+
+/** Plan 16 §11.4 P3: apply one of the caller's saved models to this
+ * project (the builder bot's merge request, never auto-merged). */
+function FromModel({ projectId, project }: { projectId: number; project: string }) {
+  const { t } = useTranslation();
+  const id = useId();
+  const models = useModels();
+  const [modelId, setModelId] = useState<number | null>(null);
+  const [version, setVersion] = useState<number | null>(null);
+  const [applied, setApplied] = useState<ModelApplied | null>(null);
+  const apply = useApplyModel();
+  const active = models.isSuccess ? splitArchived(models.data.models).active : [];
+  const chosen = active.find((m) => m.id === modelId) ?? active[0] ?? null;
+  const versions = useModelVersions(chosen?.id ?? null);
+  const v = version ?? chosen?.latest_version ?? null;
+  const result = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (applied !== null) result.current?.focus();
+  }, [applied]);
+  const builderLink = (
+    <Link to={chosen === null || v === null ? BUILDER_PATH : builderUrl({ model: chosen.id, version: v })}>
+      {t('agentBuilder.fromModel.builder')}
+    </Link>
+  );
+  return (
+    <section className={styles.section} aria-labelledby={id}>
+      <h2 id={id} className={styles.sectionTitle}>
+        {t('agentBuilder.fromModel.title')}
+      </h2>
+      {models.isPending && <SkeletonList rows={2} />}
+      {models.isError && (
+        <QueryError
+          error={models.error}
+          onRetry={() => {
+            void models.refetch();
+          }}
+        />
+      )}
+      {models.isSuccess && chosen === null && (
+        <p className={styles.hint}>
+          {t('agentBuilder.fromModel.none')} {builderLink}
+        </p>
+      )}
+      {chosen !== null && v !== null && (
+        <>
+          <p className={styles.hint}>{t('agentBuilder.fromModel.explain')}</p>
+          <div className={styles.fromModel}>
+            <SelectField
+              label={t('agentBuilder.fromModel.model')}
+              value={String(chosen.id)}
+              onChange={(x) => {
+                setModelId(Number(x));
+                setVersion(null);
+                setApplied(null);
+                apply.reset();
+              }}
+            >
+              {active.map((m) => (
+                <option key={m.id} value={String(m.id)}>
+                  {m.name}
+                </option>
+              ))}
+            </SelectField>
+            <SelectField
+              label={t('agentBuilder.fromModel.version')}
+              value={String(v)}
+              onChange={(x) => {
+                setVersion(Number(x));
+                setApplied(null);
+                apply.reset();
+              }}
+            >
+              {(versions.isSuccess ? versions.data.versions.map((x) => x.version) : [chosen.latest_version]).map((n) => (
+                <option key={n} value={String(n)}>
+                  {t('models.versionN', { version: n })}
+                </option>
+              ))}
+            </SelectField>
+          </div>
+          {versions.isError && <Denied error={versions.error} />}
+          <div className={styles.actions}>
+            <button
+              type="button"
+              className={controls.primary}
+              aria-disabled={apply.isPending ? 'true' : undefined}
+              onClick={() => {
+                if (apply.isPending) return;
+                setApplied(null);
+                apply.mutate(
+                  { id: chosen.id, version: v, projectId },
+                  {
+                    onSuccess: (body) => {
+                      setApplied(body);
+                    },
+                  },
+                );
+              }}
+            >
+              {apply.isPending ? t('agentBuilder.compiling') : t('agentBuilder.fromModel.apply')}
+            </button>
+            {builderLink}
+          </div>
+          {apply.isError && <Denied error={apply.error} />}
+          <div role="status" className={styles.result} ref={result} tabIndex={-1}>
+            {applied !== null && <AppliedLine project={project} compiled={applied} />}
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -659,6 +779,7 @@ function ChoiceRow({
         </label>
         <div id={`${id}-about`} className={styles.about}>
           <span className={styles.meta}>{kindLabel(t, c.kind)}</span>
+          <TierBadge tier={tierOfSlug(c.slug)} />
           {c.channel !== null && <ChannelBadge channel={c.channel} />}
           {c.reason !== null && <span className={styles.reason}>{reasonText(t, c.reason)}</span>}
         </div>

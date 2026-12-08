@@ -17,9 +17,10 @@ import controls from '../../components/controls.module.css';
 import { QueryError } from '../../components/QueryError';
 import { SkeletonList } from '../../components/Skeleton';
 import { formatDateTime } from '../../features/labels';
-import { CapabilityMarks, ChannelBadge, kindLabel } from '../../features/marketplace/marks';
+import { CapabilityMarks, ChannelBadge, TierBadge, kindLabel } from '../../features/marketplace/marks';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useSession } from '../../session/session';
+import { AUTHOR_PATH, BUILDER_PATH, MARKETPLACE_PATH, MODELS_PATH, partUrl } from '../../features/marketplace/paths';
 import { EmptyState } from '../../ui/EmptyState';
 import { PageHeader } from '../../ui/PageHeader';
 import tabStyles from '../settings/Settings.module.css';
@@ -27,14 +28,7 @@ import styles from './Marketplace.module.css';
 import { CommunityPublishDialog } from './CommunityPublishDialog';
 import { PublishDialog } from './PublishDialog';
 
-export const MARKETPLACE_PATH = '/-/marketplace';
-
-export const partUrl = (slug: string) => `${MARKETPLACE_PATH}/${encodeURIComponent(slug)}`;
-
-/** "部品を作る" (plan 16 §11.2 P1): a new part, or a new version of `name`. */
-export const AUTHOR_PATH = `${MARKETPLACE_PATH}/-/author`;
-export const authorUrl = (name?: string) =>
-  name === undefined ? AUTHOR_PATH : `${AUTHOR_PATH}?name=${encodeURIComponent(name)}`;
+export { AUTHOR_PATH, BUILDER_PATH, MARKETPLACE_PATH, MODELS_PATH, authorUrl, builderUrl, partUrl } from '../../features/marketplace/paths';
 
 function listUrl(kind: string | null, channel: string | null, q: string): string {
   const p = new URLSearchParams();
@@ -109,7 +103,13 @@ export function MarketplaceScreen() {
         subtitle={t('market.subtitle')}
         actions={
           <>
-            <Link to={AUTHOR_PATH} className={canPublish ? controls.button : controls.primary}>
+            <Link to={BUILDER_PATH} className={controls.primary}>
+              {t('market.builderOpen')}
+            </Link>
+            <Link to={MODELS_PATH} className={controls.button}>
+              {t('market.modelsOpen')}
+            </Link>
+            <Link to={AUTHOR_PATH} className={controls.button}>
               {t('market.author.open')}
             </Link>
             <button
@@ -124,7 +124,7 @@ export function MarketplaceScreen() {
             {canPublish && (
               <button
                 type="button"
-                className={controls.primary}
+                className={controls.button}
                 onClick={() => {
                   setPublishing(true);
                 }}
@@ -254,8 +254,12 @@ function PartCard({ part }: { part: PartSummary }) {
             {part.slug}
           </Link>
         </h2>
-        {v !== null && <ChannelBadge channel={v.channel} />}
-        {v?.tier === 'community' && <span className={styles.community}>{t('market.community.badge')}</span>}
+        {v !== null && (
+          <span className={styles.cardBadges}>
+            <TierBadge tier={v.tier} />
+            <ChannelBadge channel={v.channel} />
+          </span>
+        )}
       </div>
       {v?.tier === 'community' && v.owner_username !== null && (
         <p className={styles.meta}>{t('market.community.owner', { user: v.owner_username })}</p>

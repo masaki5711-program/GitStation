@@ -2441,7 +2441,8 @@
       "revokeExplain": "Pencabutan bersifat final. Proyek yang memakai versi ini gagal di forge/agent-lock sampai diperbarui.",
       "reason": "Alasan",
       "reasonEmpty": "Masukkan alasan pencabutan.",
-      "reasonLong": "Alasan paling banyak 500 karakter."
+      "reasonLong": "Alasan paling banyak 500 karakter.",
+      "useInBuilder": "Rakit agen dari basis ini"
     },
     "community": {
       "open": "Terbitkan bagian saya",
@@ -2459,7 +2460,6 @@
       "after": "Versi yang terbit dapat dicabut, tetapi versi yang sama tidak dapat dibuat lagi.",
       "done": "{{slug}} {{version}} terbit sebagai bagian komunitas (belum ditinjau).",
       "view": "Buka halaman bagian",
-      "badge": "Komunitas",
       "unreviewed": "Ini bagian komunitas: pembuatnya menerbitkannya sendiri dan belum ada yang meninjaunya. Periksa isinya sebelum digunakan.",
       "noNamespace": "Nama pengguna {{user}} tidak dapat menerbitkan bagian komunitas (nama dengan \".\" atau \"_\", serta forge, admin, official, gitstation, dan system, tidak dapat dipakai). Hubungi administrator.",
       "owner": "Pemilik: {{user}}",
@@ -2496,6 +2496,12 @@
       "files": "File yang ditulis server",
       "where": "Disimpan di {{project}} sebagai tag {{tag}}.",
       "newVersion": "Buat versi baru"
+    },
+    "builderOpen": "Rakit agen",
+    "modelsOpen": "Model saya",
+    "tier": {
+      "official": "Resmi",
+      "community": "Belum ditinjau"
     }
   },
   "agentBuilder": {
@@ -2593,6 +2599,15 @@
         "other": "alasannya tidak diketahui"
       },
       "reading": "Membaca ulang…"
+    },
+    "fromModel": {
+      "title": "Terapkan dari Model saya",
+      "explain": "Pilih versi model yang Anda simpan di marketplace: bot pembuat membuka merge request di proyek ini (tidak pernah digabung otomatis).",
+      "none": "Anda belum punya model.",
+      "builder": "Rakit di pembuat marketplace",
+      "model": "Model",
+      "version": "Versi",
+      "apply": "Buka merge request dengan versi ini"
     }
   },
   "aiAdvice": {
@@ -2784,5 +2799,123 @@
     "revokeTitle": "Putuskan PC ini?",
     "revokeBody": "gstn dan Claude Code di {{name}} langsung berhenti bekerja dengan GitStation. Untuk menggunakannya lagi, jalankan gstn setup di PC tersebut.",
     "revokedOn": "Diputus {{date}}"
+  },
+  "modelBuilder": {
+    "title": "Rakit agen",
+    "subtitle": "Pilih basis, tukar bagian per slot, dan jadikan model agen Anda sendiri.",
+    "versionMissing": "Versi model ini tidak ditemukan.",
+    "versionMissingHint": "Pilih lagi versinya dari Model saya.",
+    "editing": "Membuka versi {{version}} dari model \"{{name}}\".",
+    "editingArchived": "Model ini diarsipkan sehingga tidak bisa menerima versi baru: simpan sebagai model baru.",
+    "step1": "1. Pilih basis",
+    "step2": "2. Pilih bagian per slot",
+    "step3": "3. Rakit dan periksa",
+    "step4": "4. Simpan, unduh, terapkan",
+    "chooseBaseFirst": "Pilih basis di \"1. Pilih basis\" terlebih dahulu.",
+    "check": "Periksa",
+    "checking": "Merakit…",
+    "checkFirst": "Tekan \"Periksa\" sebelum menyimpan, mengunduh, atau menerapkan (tidak menulis apa pun).",
+    "noBases": "Belum ada basis yang bisa dipakai.",
+    "noBasesHint": "Basis (jenis \"Model dasar\") muncul di sini setelah diterbitkan.",
+    "seeBases": "Lihat basis di marketplace",
+    "baseLegend": "Basis",
+    "olderBase": "Bukan versi terbaru",
+    "noSpec": "Basis ini tidak memuat informasi perakitan: tidak bisa dipakai sampai diterbitkan ulang.",
+    "fixedParts": "Bagian yang selalu ada di basis",
+    "slots": "Slot yang bisa ditukar",
+    "noSlots": "Basis ini tidak punya slot yang bisa ditukar.",
+    "slotLabel": "Slot {{name}} · {{kind}}",
+    "slotDefault": "Tetap bawaan ({{slug}})",
+    "slotNoDefault": "Tanpa bawaan (kosong)",
+    "slotEmpty": "Kosongkan",
+    "candidate": "{{slug}} · {{version}} · {{tier}}",
+    "additions": "Bagian tambahan",
+    "noAdditions": "Tidak ada bagian tambahan di luar basis.",
+    "removeAddition": "Hapus",
+    "removeAdditionOf": "Hapus {{slug}}",
+    "addLabel": "Bagian yang ditambahkan",
+    "addPick": "Pilih satu",
+    "addCandidate": "{{slug}} · {{kind}} · {{tier}}",
+    "add": "Tambah",
+    "pinnedTitle": "Bagian yang dipatok",
+    "pinnedNote": "Versi ini disimpan tanpa basis, dengan setiap bagian dipatok ke versi tertentu: periksa, simpan, atau terapkan apa adanya.",
+    "resultTitle": "Hasil perakitan",
+    "resultLead": "{{parts}} bagian, {{files}} berkas.",
+    "communityWarning": "Ada bagian yang belum ditinjau ({{slugs}}). Merge request yang menerapkannya tidak pernah digabung otomatis: harus disetujui orang.",
+    "diffTitle": "Perubahan dari basis",
+    "diffNone": "Tidak ada perubahan dari basis.",
+    "diffPicked": "Dipilih",
+    "diffEmptied": "Dikosongkan",
+    "diffEmptiedSlot": "Slot {{slot}}",
+    "files": "Berkas ({{n}})",
+    "saveTitle": "Simpan ke Model saya",
+    "saveVersion": "Simpan sebagai versi {{version}} dari \"{{name}}\"",
+    "saving": "Menyimpan…",
+    "name": "Nama model",
+    "nameAsNew": "Nama, untuk menyimpan sebagai model lain",
+    "nameHelp": "Hingga 100 karakter. Hanya Anda yang bisa melihat model Anda.",
+    "nameEmpty": "Masukkan nama model.",
+    "nameInvalid": "Nama paling banyak 100 karakter, tanpa karakter kontrol seperti baris baru.",
+    "saveNew": "Simpan sebagai model baru",
+    "saved": "Versi {{version}} dari \"{{name}}\" disimpan.",
+    "zipTitle": "Unduh sebagai ZIP",
+    "zipHint": "Berisi berkas dan .gitstation/agent.lock.json; pasang secara lokal dengan gstn agent install --zip.",
+    "zip": "Unduh ZIP",
+    "applyTitle": "Terapkan ke proyek (merge request)",
+    "applyNeedsSave": "Simpan rakitan ini ke Model saya terlebih dahulu untuk menerapkannya ke proyek."
+  },
+  "models": {
+    "title": "Model saya",
+    "subtitle": "Model agen yang Anda simpan di pembuat, hanya terlihat oleh Anda. Unduh versi sebagai ZIP atau terapkan ke proyek.",
+    "empty": "Anda belum punya model.",
+    "emptyHint": "Rakit dari basis di pembuat lalu simpan: model akan muncul di sini.",
+    "active": "Model aktif ({{n}})",
+    "allArchived": "Tidak ada model aktif: rakit yang baru, atau buka model arsip di pembuat dan simpan sebagai model baru.",
+    "archived": "Diarsipkan ({{n}})",
+    "archivedHint": "Anda bisa membaca dan mengunduhnya sebagai ZIP, tetapi tidak bisa menyimpan versi baru.",
+    "meta": "Versi {{version}} · disimpan {{at}}",
+    "metaNoDate": "Versi {{version}}",
+    "archivedAt": "Diarsipkan {{at}}",
+    "openInBuilder": "Buka di pembuat",
+    "openInBuilderOf": "Buka di pembuat: {{name}}",
+    "openVersionOf": "Buka di pembuat: versi {{version}}",
+    "applyOf": "Terapkan ke proyek: {{name}}",
+    "applyVersionOf": "Terapkan ke proyek: versi {{version}}",
+    "showVersions": "Tampilkan versi",
+    "hideVersions": "Sembunyikan versi",
+    "versionsOf": "Versi \"{{name}}\"",
+    "versionN": "Versi {{version}}",
+    "col": {
+      "version": "Versi",
+      "saved": "Disimpan",
+      "digest": "Ringkasan lock"
+    },
+    "zip": {
+      "label": "ZIP",
+      "busy": "Membuat ZIP…",
+      "done": "{{name}} diunduh."
+    },
+    "apply": {
+      "open": "Terapkan ke proyek",
+      "title": "Terapkan versi {{version}} dari \"{{name}}\" ke proyek",
+      "explain": "Bot pembuat meng-commit bagian dari versi {{version}} di sebuah cabang dan membuka merge request untuk Anda; menunggu persetujuan Maintainer.",
+      "project": "Jalur proyek",
+      "projectHelp": "Contoh acme/forge-web (proyek tempat Anda minimal Developer)",
+      "projectEmpty": "Masukkan jalur proyek.",
+      "projectInvalid": "Masukkan jalur proyek dalam bentuk grup/proyek.",
+      "notProject": "{{path}} bukan proyek: masukkan jalur proyek.",
+      "submit": "Buka merge request",
+      "busy": "Membuka merge request…",
+      "done": "Merge request !{{iid}} dibuka di {{project}}; menunggu persetujuan orang."
+    },
+    "archive": {
+      "open": "Arsipkan",
+      "of": "Arsipkan \"{{name}}\"",
+      "title": "Arsipkan \"{{name}}\"?",
+      "explain": "Model yang diarsipkan tetap bisa dibaca dan diunduh, tetapi tidak menerima versi baru. Ini tidak bisa dibatalkan.",
+      "confirm": "Arsipkan",
+      "busy": "Mengarsipkan…",
+      "done": "\"{{name}}\" diarsipkan."
+    }
   }
 }

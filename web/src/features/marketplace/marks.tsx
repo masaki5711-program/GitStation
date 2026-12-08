@@ -124,6 +124,28 @@ export function ChannelBadge({ channel }: { channel: string }) {
   );
 }
 
+/** The tier of a part version: `official` (reviewed by two people) or
+ * `community` (published by its owner alone, unreviewed; plan 16 §10.1). */
+export type Tier = 'official' | 'community';
+
+/** The tier a slug names: community slugs are namespaced (`@user/name`,
+ * plan 16 §10.2), every other slug is official. For builds, whose parts
+ * carry no tier field. */
+export function tierOfSlug(slug: string): Tier {
+  return slug.startsWith('@') ? 'community' : 'official';
+}
+
+/** 「公式」 / 「未審査」 as a word on a colour (never a colour alone). */
+export function TierBadge({ tier }: { tier: string }) {
+  const { t } = useTranslation();
+  const community = tier === 'community';
+  return (
+    <span className={community ? styles.community : styles.official} data-tier={community ? 'community' : 'official'}>
+      {community ? t('market.tier.community') : t('market.tier.official')}
+    </span>
+  );
+}
+
 /** A revoked version: a word, never a colour alone. */
 export function RevokedBadge() {
   const { t } = useTranslation();

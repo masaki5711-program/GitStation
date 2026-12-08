@@ -107,6 +107,9 @@ const defaults: Record<string, Handler> = {
     }),
   // ADR-0038 §2: the members screen's org bindings (none unless a test
   // gives some) of the usual project and group.
+  // Plan 16 §11.4 P3: the project's agent settings read the caller's own
+  // models ("Apply from My models"): none unless a test gives some.
+  'GET /api/v1/user/agent-models': () => json(200, { models: [] }),
   'GET /api/v1/projects/7/org-bindings': () => json(200, NO_ORG_BINDINGS),
   'GET /api/v1/groups/3/org-bindings': () => json(200, NO_ORG_BINDINGS),
 };
