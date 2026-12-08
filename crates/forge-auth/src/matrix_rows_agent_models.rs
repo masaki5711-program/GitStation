@@ -129,6 +129,35 @@ pub(crate) const AGENT_MODEL_ROWS: &[Row] = &[
     row(A::AgentModelApply, W::NonMember, F::PrivateProject, deny(E::NotFound)),
     row(A::AgentModelApply, W::Developer, F::DeletedProject, deny(E::PendingDeletion)),
     row(A::AgentModelApply, W::Anonymous, F::PrivateProject, deny(E::Unauthenticated)),
+
+    // --- AgentCommunityPolicyRead (plan 16 §11.5 P4): every signed-in
+    // account, read_api ---
+    row(A::AgentCommunityPolicyRead, W::NonMember, F::Instance, Allow),
+    row(A::AgentCommunityPolicyRead, W::NonMemberTokenReadApi, F::Instance, Allow),
+    row(A::AgentCommunityPolicyRead, W::AgentTokenReadApi, F::Instance, Allow),
+    row(A::AgentCommunityPolicyRead, W::Admin, F::Instance, Allow),
+    row(A::AgentCommunityPolicyRead, W::Anonymous, F::Instance, deny(E::Unauthenticated)),
+    row(A::AgentCommunityPolicyRead, W::Disabled, F::Instance, deny(E::AccountDisabled)),
+    row(A::AgentCommunityPolicyRead, W::DevTokenUserEmail, F::Instance, deny(E::InsufficientScope)),
+    row(A::AgentCommunityPolicyRead, W::Developer, F::PrivateProject, deny(E::Internal)),
+
+    // --- AgentCommunityPolicySet: an administrator, a person, in a web
+    // session only ---
+    row(A::AgentCommunityPolicySet, W::Admin, F::Instance, Allow),
+    // Tokens: a session only (an administrator's PAT and agent token alike).
+    row(A::AgentCommunityPolicySet, W::AdminTokenAdmin, F::Instance, deny(E::InsufficientScope)),
+    row(A::AgentCommunityPolicySet, W::AgentAdminTokenAdmin, F::Instance, deny(E::InsufficientScope)),
+    // A service account's or a bot's session: people only.
+    row(A::AgentCommunityPolicySet, W::ServiceAccountAdminSession, F::Instance, deny(E::Forbidden)),
+    row(A::AgentCommunityPolicySet, W::BotAdminSession, F::Instance, deny(E::Forbidden)),
+    // Not an administrator.
+    row(A::AgentCommunityPolicySet, W::Owner, F::Instance, deny(E::Forbidden)),
+    row(A::AgentCommunityPolicySet, W::Maintainer, F::Instance, deny(E::Forbidden)),
+    row(A::AgentCommunityPolicySet, W::NonMember, F::Instance, deny(E::Forbidden)),
+    row(A::AgentCommunityPolicySet, W::AutoMerge, F::Instance, deny(E::Forbidden)),
+    row(A::AgentCommunityPolicySet, W::Anonymous, F::Instance, deny(E::Unauthenticated)),
+    row(A::AgentCommunityPolicySet, W::DisabledAdmin, F::Instance, deny(E::AccountDisabled)),
+    row(A::AgentCommunityPolicySet, W::Admin, F::PrivateProject, deny(E::Internal)),
 ];
 
 #[cfg(test)]
@@ -186,6 +215,33 @@ mod tests {
         )
         .is_ok());
         assert!(decided(A::AgentModelRead, W::AgentTokenReadApi, F::OwnNamespace).is_ok());
+    }
+
+    /// Plan 16 §11.5 P4: only an administrator's own web session sets the
+    /// policy; an agent, a token, a service account or a bot never does.
+    #[test]
+    fn the_community_policy_is_an_administrators_session_only() {
+        assert!(decided(A::AgentCommunityPolicySet, W::Admin, F::Instance).is_ok());
+        for (actor, want) in [
+            (W::AdminTokenAdmin, E::InsufficientScope),
+            (W::AgentAdminTokenAdmin, E::InsufficientScope),
+            (W::ServiceAccountAdminSession, E::Forbidden),
+            (W::BotAdminSession, E::Forbidden),
+            (W::Owner, E::Forbidden),
+            (W::NonMember, E::Forbidden),
+        ] {
+            assert_eq!(
+                code(decided(A::AgentCommunityPolicySet, actor, F::Instance)),
+                want,
+                "{actor:?}"
+            );
+        }
+        assert!(decided(
+            A::AgentCommunityPolicyRead,
+            W::AgentTokenReadApi,
+            F::Instance
+        )
+        .is_ok());
     }
 
     #[test]

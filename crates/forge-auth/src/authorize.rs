@@ -1948,6 +1948,14 @@ pub(crate) fn decide(
         // Plan 16 §11.3 P2: the builder without a project writes nothing
         // (every signed-in account).
         (Action::AgentBuilderPreview, Resource::Instance) => Ok(()),
+        // Plan 16 §11.5 P4: the instance's community policy — read by every
+        // signed-in account; set by an administrator, a person in a session
+        // (`is_session_only`).
+        (Action::AgentCommunityPolicyRead, Resource::Instance) => Ok(()),
+        (Action::AgentCommunityPolicySet, Resource::Instance) => {
+            people_only()?;
+            admin_only()
+        }
         // A person's agent models: the caller's own list (the route reads
         // the caller's rows only; an account that saves none lists none).
         (Action::AgentModelList, Resource::Instance) => Ok(()),
@@ -2180,6 +2188,8 @@ pub(crate) fn decide(
             | Action::AgentModelSave
             | Action::AgentModelArchive
             | Action::AgentModelApply
+            | Action::AgentCommunityPolicyRead
+            | Action::AgentCommunityPolicySet
             | Action::RuleInjectLesson
             | Action::Metrics,
             Resource::Instance
