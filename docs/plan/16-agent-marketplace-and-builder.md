@@ -275,6 +275,12 @@ Claude も git も使わない人もブラウザだけで公開できるよう�
 公式ベース `claude-code-v2-standard`・`claude-code-tmux-standard`（`kind = base`、公式の 2 人承認。中の部品の種まきが前提）、MR と lock の「未審査の部品を含む」の帯、
 管理者の全体禁止 `AgentCommunityPolicySet`（人・セッション、監査。禁止中は新 0024 `CommunityPartsDisabled`。doctor `agent.community_policy`）。
 評価: `security-reviewer`、`authz-matrix-auditor`。
+- **実装済み（2026-12-08、ADR-0032 Amendment 2026-12-08 P4）**。コードは 0024 ではなく **FG-AGENT-0026**（0024・0025 は既に使用）。
+  全体禁止（`AgentCommunityPolicyRead`・`Set`、`forge.agent_community_policy_changes` 追記だけ・監査、管理の画面の切り替えと影響を出す確認）、
+  禁止中の公開・作成・ビルダー（preview・保存・適用・ZIP）・未審査のベースの拒否と `forge/agent-lock` の失敗、doctor `agent.community_policy`、
+  MR（`GET …/merge-requests/{iid}/agent-lock`）とプロジェクトの「エージェント」（`updates.locked_community`）の帯、公式ベース 2 つの元
+  （`ops/agent-parts/bases/`）とその検査のテスト、Runbook `agent-supply-chain` の公開の手順。**残り（人）**: 中の部品の種まきとベース 2 つの
+  公開（2 人の承認）。
 
 ### 11.6 決めたこと（推奨どおり、2026-12-07）
 
