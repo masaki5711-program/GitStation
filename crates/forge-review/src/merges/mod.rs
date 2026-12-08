@@ -46,6 +46,7 @@ use forge_git::{Git, StorageRoot};
 mod attribution;
 mod auto;
 mod carried;
+mod community;
 pub mod conditions;
 pub mod evaluate;
 mod execute;

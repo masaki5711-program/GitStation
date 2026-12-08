@@ -160,6 +160,17 @@ impl ModelBuild {
         selection_json(&self.selection)
     }
 
+    /// The build pins a community (unreviewed) part (its lock says so; a
+    /// lock that does not parse counts as one: the save then re-reads the
+    /// policy under its lock).
+    pub fn has_community(&self) -> bool {
+        forge_agent::Lock::parse(&self.compiled.lock).map_or(true, |l| {
+            l.parts
+                .iter()
+                .any(|p| p.tier.as_deref() == Some(forge_agent::Tier::Community.as_str()))
+        })
+    }
+
     /// The deterministic ZIP of the build (`forge_agent::export_zip`).
     pub fn zip(&self) -> Result<Vec<u8>, ForgeError> {
         export_zip(&self.compiled).map_err(|p| problems_error(&[p]))
@@ -322,6 +333,10 @@ impl Marketplace {
                     ForgeError::new(ErrorCode::Internal)
                         .with_context("reason", "stored_tier_invalid")
                 })?;
+                // Plan 16 §11.5 P4: a community base while forbidden.
+                if tier == Tier::Community {
+                    self.refuse_while_community_forbidden("base", base).await?;
+                }
                 let source = BaseSource {
                     slug: row.slug.clone(),       // clone: the base owns it
                     version: row.version.clone(), // clone: as above
@@ -467,6 +482,7 @@ impl Marketplace {
                 source,
                 selection: &selection,
                 lock_digest: &built.compiled.lock_digest,
+                community: built.has_community(),
             },
         )
         .await?;
@@ -501,6 +517,7 @@ impl Marketplace {
                 source,
                 selection: &selection,
                 lock_digest: &built.compiled.lock_digest,
+                community: built.has_community(),
             },
         )
         .await?;

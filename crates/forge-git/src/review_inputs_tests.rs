@@ -499,3 +499,45 @@ async fn a_forward_move_lists_the_commits_it_added() {
     assert_eq!(moved(&elsewhere, &t3, 10).await, None, "unrelated");
     assert_eq!(moved(&t1, &t3, 1).await, None, "past the cap");
 }
+
+/// Plan 16 §11.5 P4: one named file of a commit (the agent lock the merge
+/// gate reads): absent, found, past the cap, not a regular file.
+#[tokio::test]
+async fn a_named_file_is_read_from_the_commit() {
+    let f = fixture().await;
+    const LOCK: &str = ".gitstation/agent.lock.json";
+    let none = f.commit(&[("README", b"r\n")], None);
+    assert_eq!(
+        f.git
+            .file_at(&f.root, f.id, &none, LOCK, 1024, T)
+            .await
+            .expect("read"),
+        CodeownersFile::Absent
+    );
+    let with = f.commit(&[(LOCK, b"{}\n"), ("README", b"r\n")], None);
+    assert_eq!(
+        f.git
+            .file_at(&f.root, f.id, &with, LOCK, 1024, T)
+            .await
+            .expect("read"),
+        CodeownersFile::Found {
+            path: LOCK,
+            bytes: b"{}\n".to_vec()
+        }
+    );
+    assert_eq!(
+        f.git
+            .file_at(&f.root, f.id, &with, LOCK, 1, T)
+            .await
+            .expect("read"),
+        CodeownersFile::TooLarge { path: LOCK }
+    );
+    let link = f.commit_modes(&[(LOCK, b"elsewhere", "120000")], None);
+    assert_eq!(
+        f.git
+            .file_at(&f.root, f.id, &link, LOCK, 1024, T)
+            .await
+            .expect("read"),
+        CodeownersFile::NotAFile { path: LOCK }
+    );
+}

@@ -64,6 +64,8 @@ import { QueryError } from '../../components/QueryError';
 import { SkeletonList } from '../../components/Skeleton';
 import { formatDateTime } from '../../features/labels';
 import { CapabilityMarks, ChannelBadge, TierBadge, kindLabel, tierOfSlug } from '../../features/marketplace/marks';
+import { UnreviewedBand } from '../../features/marketplace/UnreviewedBand';
+import { useCommunityPolicy } from '../../api/agentPolicy';
 import { encodePath, pullUrl } from '../../features/repoUrls';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useSession } from '../../session/session';
@@ -228,6 +230,7 @@ function Builder({ projectId, project, canBuild }: { projectId: number; project:
   return (
     <>
       {canBuild && <UpdateBand projectId={projectId} project={project} />}
+      {canBuild && <TipUnreviewedBand projectId={projectId} />}
       {canBuild && <FromModel projectId={projectId} project={project} />}
       {rec.isSuccess && (
         <AiNote
@@ -435,6 +438,16 @@ function updateLine(t: TFunction, p: UpdatePart): string {
   if (p.locked_version === null) return t('agentBuilder.update.itemAdded', { slug: p.slug, to });
   if (p.next_version === null) return t('agentBuilder.update.itemDropped', { slug: p.slug, from });
   return t('agentBuilder.update.item', { slug: p.slug, from, to });
+}
+
+/** Plan 16 §11.5 P4: the community parts the default branch's lock pins
+ * (the same read as the update band; shown whether or not an update is
+ * available). */
+function TipUnreviewedBand({ projectId }: { projectId: number }) {
+  const updates = useUpdates(projectId, true);
+  const parts = updates.data?.locked_community ?? [];
+  const policy = useCommunityPolicy(parts.length > 0);
+  return <UnreviewedBand parts={parts} forbidden={policy.data?.forbidden === true} />;
 }
 
 /** The update band (a Developer's read): what the update changes and, when

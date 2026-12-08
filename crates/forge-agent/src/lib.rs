@@ -209,3 +209,7 @@ mod destructive_tests;
 #[cfg(test)]
 #[path = "zip_tests.rs"]
 mod zip_tests;
+
+#[cfg(test)]
+#[path = "official_bases_tests.rs"]
+mod official_bases_tests;

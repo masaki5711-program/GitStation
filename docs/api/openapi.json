@@ -4150,6 +4150,44 @@
         ],
         "type": "object"
       },
+      "CommunityPolicyBody": {
+        "additionalProperties": false,
+        "description": "The instance's community-part policy.",
+        "properties": {
+          "changed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PolicyChangeBody",
+                "description": "The last change (`null`: never changed — allowed, the default)."
+              }
+            ]
+          },
+          "forbidden": {
+            "description": "Community parts are forbidden: publishing, building, saving and\napplying with one is FG-AGENT-0026, and `forge/agent-lock` fails a\nlock that pins one.",
+            "type": "boolean"
+          },
+          "published_community_versions": {
+            "description": "Community part versions published and not revoked now.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated": {
+            "description": "This request changed it (`PUT` only; `false` on `GET`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "forbidden",
+          "changed",
+          "published_community_versions",
+          "updated"
+        ],
+        "type": "object"
+      },
       "CommunityPublishBody": {
         "additionalProperties": false,
         "description": "`POST /api/v1/community-parts/{user}/{name}/versions`.",
@@ -9963,6 +10001,63 @@
         ],
         "type": "object"
       },
+      "MergeRequestAgentLockBody": {
+        "additionalProperties": false,
+        "description": "The source branch's agent lock, by tier.",
+        "properties": {
+          "community_forbidden": {
+            "description": "The instance forbids community parts now: `forge/agent-lock` fails\nsuch a lock (FG-AGENT-0026).",
+            "type": "boolean"
+          },
+          "community_parts": {
+            "description": "The community (unreviewed) part versions, `slug@version`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "has_lock": {
+            "description": "The commit has `.gitstation/agent.lock.json`.",
+            "type": "boolean"
+          },
+          "head_sha": {
+            "description": "The source branch's tip read (`null`: the branch is gone).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "iid": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "parts": {
+            "description": "Every part version the lock pins.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "readable": {
+            "description": "The lock parses (`false`: `forge/agent-lock` fails it).",
+            "type": "boolean"
+          },
+          "unreviewed": {
+            "description": "The lock holds a community part: auto-merge leaves this merge\nrequest to a person (`forge/risk` keeps `agent_config` a stop).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "iid",
+          "head_sha",
+          "has_lock",
+          "readable",
+          "parts",
+          "community_parts",
+          "unreviewed",
+          "community_forbidden"
+        ],
+        "type": "object"
+      },
       "MergeRequestAutoMergeBody": {
         "additionalProperties": false,
         "description": "A merge request's auto-merge.",
@@ -12132,6 +12227,33 @@
         ],
         "type": "object"
       },
+      "PolicyChangeBody": {
+        "additionalProperties": false,
+        "description": "Who changed the policy last, and when.",
+        "properties": {
+          "at": {
+            "description": "UTC, RFC 3339.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "description": "The administrator's user id — shown to administrators only\n(`null` for everyone else).",
+            "format": "int64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "by",
+          "at"
+        ],
+        "type": "object"
+      },
       "PositionBody": {
         "additionalProperties": false,
         "description": "Where an inline discussion sits: a line of one side of one version's\ndiff (`GET …/versions/{version}/diff`).",
@@ -12768,6 +12890,20 @@
         },
         "required": [
           "enforced"
+        ],
+        "type": "object"
+      },
+      "PutCommunityPolicy": {
+        "additionalProperties": false,
+        "description": "`PUT /api/v1/admin/agent-community-policy`.",
+        "properties": {
+          "forbidden": {
+            "description": "Forbid community (unreviewed) parts on the whole instance.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "forbidden"
         ],
         "type": "object"
       },
@@ -17282,6 +17418,13 @@
             "description": "The caller may ask for the update merge request (`POST …/update`:\n`AgentBuilderCompile`, a person and a Developer). A hint for the\nscreen's button; the route decides again.",
             "type": "boolean"
           },
+          "locked_community": {
+            "description": "Plan 16 §11.5 P4: the community (unreviewed) part versions the lock\nat the default branch's tip pins, `slug@version` (empty: none, or no\nlock). Such a configuration is never merged automatically.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "parts": {
             "description": "Each locked part and what the update picks (empty when not available).",
             "items": {
@@ -17313,7 +17456,8 @@
           "reason",
           "parts",
           "preview",
-          "can_update"
+          "can_update",
+          "locked_community"
         ],
         "type": "object"
       },
@@ -20116,6 +20260,46 @@
         "x-forge-action": "PortalWidgetRead"
       }
     },
+    "/api/v1/admin/agent-community-policy": {
+      "put": {
+        "operationId": "put_api_v1_admin_agent_community_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutCommunityPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommunityPolicyBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Forbid or allow community (unreviewed) agent parts on the whole instance ({\"forbidden\": bool}); audited when it changes (updated=true). While forbidden, publishing a community part (tag, browser, gstn part publish --community) and building, previewing, saving or applying with one is 409 FG-AGENT-0026, and forge/agent-lock fails a lock that pins one. An administrator, a person in a web session only (a token, an agent, a service account or a bot: 403)",
+        "x-forge-action": "AgentCommunityPolicySet",
+        "x-forge-max-body-bytes": 256
+      }
+    },
     "/api/v1/admin/auto-merge/allow-full-auto": {
       "put": {
         "operationId": "put_api_v1_admin_auto_merge_allow_full_auto",
@@ -21371,6 +21555,35 @@
         "summary": "The agent builder's Dry-Run without a project ({\"source\": {\"base\": \"slug@version\", \"overrides\"?: {slot: require|null}, \"additions\"?: [require]} or {\"selection\": [{\"slug\", \"version\"}]}}): the base verified and resolved to the newest stable versions in its ranges, every part verified (digest, signature, tier) and built (forge-agent compile; the lock names no project): the pinned selection, each part's capabilities, the lock and the files. Writes nothing. Every signed-in account, read_api; 60 a minute (429 FG-WEB-0010); 422 FG-AGENT-0008 for a source that cannot be built, 409 FG-AGENT-0006 for a revoked version",
         "x-forge-action": "AgentBuilderPreview",
         "x-forge-max-body-bytes": 65536
+      }
+    },
+    "/api/v1/agent-community-policy": {
+      "get": {
+        "operationId": "get_api_v1_agent_community_policy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommunityPolicyBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Whether community (unreviewed) agent parts are forbidden on this instance, who changed it last and when (null: never, allowed), and how many community versions are published now. Every signed-in account, read_api",
+        "x-forge-action": "AgentCommunityPolicyRead"
       }
     },
     "/api/v1/agent-keys": {
@@ -27376,6 +27589,55 @@
         },
         "summary": "What the act-as confirmation screen shows: the merge request, its head and the target's tip, whether sha is the head, the receiving integration (a person's web session; the intent's action allowed for them)",
         "x-forge-action": "ActAsConfirmView"
+      }
+    },
+    "/api/v1/projects/{id}/merge-requests/{iid}/agent-lock": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_merge_requests_iid_agent_lock",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "iid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeRequestAgentLockBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "The agent lock (.gitstation/agent.lock.json) at the source branch's tip, by tier: how many part versions it pins, the community (unreviewed) ones as slug@version, unreviewed=true when it holds one (auto-merge then leaves the merge request to a person) and whether the instance forbids community parts now (forge/agent-lock fails such a lock, FG-AGENT-0026). Read only; head_sha null when the branch is gone (as the repository browse API)",
+        "x-forge-action": "MergeRequestRead"
       }
     },
     "/api/v1/projects/{id}/merge-requests/{iid}/ai-draft": {

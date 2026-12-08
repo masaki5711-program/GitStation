@@ -107,3 +107,29 @@
   background: var(--gs-color-warning-surface);
   color: var(--gs-color-warning-text);
 }
+
+/* Plan 16 §11.5 P4: the "unreviewed parts" band (a warning: a person must
+   approve; the words carry it, the colour only repeats it). */
+.unreviewedBand {
+  margin: var(--gs-space-3) 0;
+  padding: var(--gs-space-3) var(--gs-space-4);
+  border: 1px solid var(--gs-color-border);
+  border-left: var(--gs-accent-border-width) solid var(--gs-color-attention);
+  border-radius: var(--gs-radius-md);
+  background: var(--gs-color-warning-surface);
+  color: var(--gs-color-warning-text);
+}
+
+.unreviewedTitle {
+  margin: 0 0 var(--gs-space-1);
+  font-size: var(--gs-font-size-md);
+}
+
+.unreviewedText {
+  margin: var(--gs-space-1) 0;
+}
+
+.unreviewedList {
+  margin: var(--gs-space-1) 0;
+  padding-left: var(--gs-space-5);
+}

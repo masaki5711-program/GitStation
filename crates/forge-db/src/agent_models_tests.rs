@@ -66,6 +66,7 @@ async fn a_model_is_created_with_its_first_version_and_audited() {
         source: &source,
         selection: &sel,
         lock_digest: DIGEST,
+        community: false,
     };
     let id = create(
         &t.db,
@@ -101,12 +102,14 @@ async fn concurrent_save_of_same_version_conflicts() {
         source: &source,
         selection: &sel,
         lock_digest: DIGEST,
+        community: false,
     };
     let id = create(&t.db, &ctx(olga, "req-create"), olga, "m", &v)
         .await
         .expect("create");
     let next = NewModelVersion {
         lock_digest: DIGEST_2,
+        community: false,
         ..v
     };
     // Two saves that both saw version 1, on two real connections: the
@@ -178,6 +181,7 @@ async fn another_persons_model_is_not_found_and_archive_is_final() {
         source: &source,
         selection: &sel,
         lock_digest: DIGEST,
+        community: false,
     };
     let id = create(&t.db, &ctx(olga, "req-create"), olga, "m", &v)
         .await
@@ -221,6 +225,7 @@ async fn agent_model_versions_update_and_delete_refused() {
         source: &source,
         selection: &sel,
         lock_digest: DIGEST,
+        community: false,
     };
     let id = create(&t.db, &ctx(olga, "req-create"), olga, "m", &v)
         .await
@@ -287,6 +292,7 @@ async fn the_models_per_owner_are_capped_and_all_listed() {
         source: &source,
         selection: &sel,
         lock_digest: DIGEST,
+        community: false,
     };
     let err = create(&t.db, &ctx(olga, "req-over"), olga, "one more", &v)
         .await
@@ -304,5 +310,43 @@ async fn the_models_per_owner_are_capped_and_all_listed() {
     create(&t.db, &ctx(dave, "req-dave"), dave, "m", &v)
         .await
         .expect("dave creates");
+    t.drop_now().await;
+}
+
+/// Plan 16 §11.5 P4 (review LOW): a save that pins a community part reads
+/// the policy under its shared lock: refused while forbidden, nothing
+/// written; a save without one is not affected.
+#[tokio::test]
+async fn a_community_save_is_refused_while_forbidden() {
+    let t = FreshDb::migrated().await;
+    let olga = person(&t, "olga").await;
+    let (source, sel) = (json!({}), selection());
+    let (changed, _) =
+        crate::agent_policy::set_community_policy(&t.db, &ctx(olga, "req-forbid"), olga, true)
+            .await
+            .expect("forbid");
+    assert!(changed);
+    let community = NewModelVersion {
+        source: &source,
+        selection: &sel,
+        lock_digest: DIGEST,
+        community: true,
+    };
+    let err = create(&t.db, &ctx(olga, "req-c"), olga, "Notes", &community)
+        .await
+        .expect_err("refused");
+    assert_eq!(err.code(), ErrorCode::CommunityPartsDisabled);
+    assert!(list(&t.db, olga, true).await.expect("list").is_empty());
+    let official = NewModelVersion {
+        community: false,
+        ..community
+    };
+    let id = create(&t.db, &ctx(olga, "req-o"), olga, "Plain", &official)
+        .await
+        .expect("create");
+    let err = save_version(&t.db, &ctx(olga, "req-v"), olga, id, 1, &community)
+        .await
+        .expect_err("refused");
+    assert_eq!(err.code(), ErrorCode::CommunityPartsDisabled);
     t.drop_now().await;
 }

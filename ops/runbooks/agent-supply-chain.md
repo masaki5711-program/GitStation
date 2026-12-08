@@ -1,4 +1,4 @@
-# Runbook: agent-supply-chain（FG-AGENT-0002、FG-AGENT-0016、FG-AGENT-0017。関連: FG-AGENT-0003、FG-AGENT-0005、FG-AGENT-0006、FG-AGENT-0007、FG-AGENT-0013）
+# Runbook: agent-supply-chain（FG-AGENT-0002、FG-AGENT-0016、FG-AGENT-0017、FG-AGENT-0026。関連: FG-AGENT-0003、FG-AGENT-0005、FG-AGENT-0006、FG-AGENT-0007、FG-AGENT-0013）
 
 計画 16（ADR-0032）のエージェントの部品の署名か要約が合わないとき。リポジトリの `.claude/`・`CLAUDE.md`・`.mcp.json` は開発者の PC で
 `node` として動くので、**改ざんの疑いとして扱う**（SEV2 から始め、影響の範囲が分かってから下げる）。
@@ -26,6 +26,11 @@ Runbook に手順を足す）。
   ジョブ `forge-hook-test`）の成功を待っている・試験が失敗した。`reason`: `started`（この公開が試験を積んだ）、`running`、`failed`
   （`status`・`job_error_code`。時間切れは FG-CI-0010）、`not_configured`（`agent.hook_test_image` が無い: 何も公開できない）。
   `failed` は**悪意か壊れたフックの疑い**として扱う（フックが 3 秒で終わらない・壊れた入力で 0 以外・ネットワークを待つ）。
+
+- （P4）`FG-AGENT-0026` CommunityPartsDisabled: 管理者がコミュニティ（未審査）の部品をサーバー全体で禁止している。`reason`: `publish`
+  （コミュニティの公開・ブラウザでの作成）、`build`（ビルダーの組み立て・preview・保存・適用に未審査の部品）、`base`（未審査のベース）、
+  `lock`（`forge/agent-lock` が未審査の部品を固定する lock を失敗にした）。**故障ではなく方針**。`forge doctor` の `agent.community_policy`
+  が今の状態・最後に変えた人（利用者 ID）と時刻・公開中の未審査の版の数を出す。
 
 ## Impact
 
@@ -97,6 +102,56 @@ Runbook に手順を足す）。
      （または `FORGE_AGENT_HOOK_TEST_IMAGE`）を設定して forge を再起動する。Runner の `image_registries` にそのレジストリが要る。
      イメージを替えると、まだ公開していない版は新しいイメージで試験し直す（前の合格は数えない）。
 
+8. （P4）`FG-AGENT-0026`: 禁止が意図どおりなら、未審査の部品を公式の部品に入れ替える（ビルダーで枠を入れ替えて適用の MR）。禁止を解くのは管理者の
+   web セッションだけ（アカウントの設定 → 管理 → 「コミュニティ（未審査）の部品」→ 許可する。確認の画面が影響を出す。監査
+   `agent_community_policy.changed`）。エージェント・PAT・ボット・サービスアカウントでは変えられない（403）。`reason=lock` の枝は、
+   入れ替えた lock を push するか、禁止を解いた後にもう一度 push して `forge/agent-lock` を確かめ直す（方針を変えても、確かめ直すまで既存の
+   チェックの表示は変わらないが、禁止中はマージの依頼・マージのジョブ・マージキューが先頭の lock を読み直して FG-AGENT-0026 `reason=lock`
+   で断る — `detail`: `community_part`（`parts`）・`lock_unreadable` など）。方針の履歴（読み取りのプール）:
+   `SELECT id, forbidden, changed_by, created_at FROM forge.agent_community_policy_changes ORDER BY id DESC LIMIT 20`（追記だけ。行は消せない）。
+
+## 公式のベースを公開する（計画 16 §11.5 P4 B7。人の作業）
+
+公式のベース `claude-code-v2-standard`・`claude-code-tmux-standard` の元は product リポジトリの
+`ops/agent-parts/bases/<slug>/part.toml`（`kind = "base"`、ファイルなし、アダプター・既定の部品の範囲・入れ替えられる枠）。形は
+`forge-agent` のテスト `official_bases_tests`（parse・lint・中の部品からの compile・枠の入れ替え）が確かめる。**公開は人が 2 人で行う**:
+タグを付けた・push した・コミットした人は公開できない（FG-AGENT-0009）。**エージェント（Claude を含む）は公開も承認もしない**。
+
+ベースは中の部品を参照するだけなので、**中の部品を先に公開する**（無い部品を指すベースはビルダーで FG-AGENT-0008 `SelectionUnresolved`。
+半端なモデルは作らない）。中の部品の slug（`gstn part import` の `<kind>-<id>` の規則）:
+
+| 部品 | 種類 | 元 | 使うベース |
+|---|---|---|---|
+| `adapter-claude-code-v2` | adapter | W1 `marketplace/`（`gstn part import --format marketplace` がアダプターを作る） | v2 |
+| `adapter-claude-code-tmux` | adapter | 同上 | tmux |
+| `agent-planner`・`agent-code-reviewer`・`agent-tdd-guide` | agent | 元のリポジトリの `.claude/agents/`（`--format claude`） | 両方 |
+| `agent-team-lead` | agent | TMUX 版の `.claude/agents/` | tmux |
+| `command-team` | command | TMUX 版の `.claude/commands/` | tmux |
+| `skill-tdd-workflow` | skill | `.claude/skills/` | 両方 |
+| `rule-git-workflow` | rule | `.claude/rules/` | 両方 |
+| `command-kanflow`・`hook-kanflow-claim`・`mcp-kanflow` | command・hook・mcp | W1 `marketplace/` | 両方 |
+
+元のリポジトリで名前が違うときは、部品の slug を変えずに `part.toml` の `parts` を直す MR を作る（公開した slug は不変）。
+
+1. **中の部品を作る（作者、自分の PC）**: 元のリポジトリで `gstn part import --format marketplace --out <空のディレクトリ>`（と
+   `--format claude`）。`--declare-from-scan` は要る能力だけ（フックは `exec`、MCP は `network`。`permissions` は作者が自分で書く）。
+   `import-report.json` の `inferred_from` を MR に貼る。
+2. **部品のリポジトリへ MR（作者）**: 公開のグループの部品のプロジェクトに `<slug>/` を足す MR。CI（フックの部品は `forge-hook-test`、
+   FG-AGENT-0017）を緑にし、**作者ではない Maintainer** が中身を読んで承認・マージする（`agent_config` の止めにより自動マージはしない）。
+3. **タグ（作者）**: マージしたコミットに `<slug>/<version>`（例 `agent-planner/1.0.0`）の注釈つきタグを付けて push。
+4. **公開（作者・tag を付けた人・push した人以外の Maintainer か管理者。web セッション）**: `/-/marketplace/<slug>` の「公開」で
+   タグを選ぶ（`gstn part publish` は開く画面を出すだけ）。CI が緑でない・`main` に無いコミットは FG-AGENT-0004、自分のタグは FG-AGENT-0009。
+   中の部品すべてで繰り返す（アダプターを最初に）。
+5. **ベースの MR とタグ（作者）**: `ops/agent-parts/bases/<slug>/` を部品のリポジトリの `<slug>/` に写して MR（ファイルは `part.toml` だけ。
+   中身の無いベースはフックの試験なしで公開できる — 計画 16 §11.6 の 6）。別の Maintainer が承認・マージし、作者が
+   `claude-code-v2-standard/1.0.0`・`claude-code-tmux-standard/1.0.0` をタグにして push。
+6. **ベースの公開（2 人目）**: 4 と同じく作者以外が `/-/marketplace/claude-code-v2-standard`・`…/claude-code-tmux-standard` で公開。
+   公開の段は公式（`tier=official`）。
+7. **確かめる**: `/-/marketplace/-/builder?base=claude-code-v2-standard@1.0.0` で「確かめる」が既定の枠で通り、結果がすべて「公式」で
+   「自動ではマージされない」の行が無いこと。tmux も同じ。`agent_part.version_published` の監査の行がベースと中の部品の分だけある。
+
+版を上げるとき（中の部品の範囲を変える・枠を足す）は、`ops/agent-parts/bases/` を直してテストを通し、上の 5〜7 を新しい版で行う。
+
 ## Verify
 
 - 開発者の作業ツリーと `main` の両方で `gstn agent verify` が終了コード 0、`problems: []`。
@@ -105,6 +160,8 @@ Runbook に手順を足す）。
   `dead` のジョブが残っていない（残るものは 6 の手で頼んだ更新で置き換わっている）。
 - （A12）`forge doctor` の `agent.revoked_in_use` が `ok`。
 - （A5b）試験のパイプラインが `succeeded` で、公開が通った（`agent_part.version_published` の監査の行）。
+- （P4）`forge doctor` の `agent.community_policy` が意図した状態（`allowed` / `FORBIDDEN`）。禁止中は、未審査の部品を含む lock の枝の
+  `forge/agent-lock` が失敗し、MR の画面に「未審査の部品を含む — 自動マージされません」の帯と禁止の行が出る。
 
 ## 関連
 

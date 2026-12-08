@@ -20,6 +20,7 @@ import { formatDateTime } from '../../features/labels';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { SESSION_KEY, useSession } from '../../session/session';
 import { AdminUsers } from './AdminUsers';
+import { CommunityPolicy } from './CommunityPolicy';
 import { DelegationSection } from './Delegation';
 import { Devices } from './Devices';
 import { Integrations } from './Integrations';
@@ -86,7 +87,12 @@ export function Account({ path }: { path: string }) {
       {tab === 'sessions' && <Sessions />}
       {tab === 'notifications' && <Notifications />}
       {tab === 'trash' && <Trash />}
-      {tab === 'admin' && <AdminUsers />}
+      {tab === 'admin' && (
+        <>
+          <AdminUsers />
+          <CommunityPolicy />
+        </>
+      )}
       {tab === 'service-accounts' && <ServiceAccounts base={base} />}
       {tab === 'integrations' && <Integrations base={base} />}
     </>

@@ -239,8 +239,25 @@ export function mrRoutes(over: Record<string, Handler> = {}): Record<string, Han
     [`GET ${MR_API}/3/ai-review`]: () => json(200, aiReview()),
     // Plan 23: an instance that does not translate (no line, no request).
     [`GET ${MR_API}/3/translations`]: () => json(200, translations()),
+    // Plan 16 §11.5 P4: a source branch without an agent lock (no band).
+    [`GET ${MR_API}/3/agent-lock`]: () => json(200, agentLock()),
     ...over,
   });
+}
+
+/** `GET …/agent-lock` (plan 16 §11.5 P4): by default no lock. */
+export function agentLock(over: Record<string, unknown> = {}) {
+  return {
+    iid: 3,
+    head_sha: 'b'.repeat(40),
+    has_lock: false,
+    readable: true,
+    parts: 0,
+    community_parts: [],
+    unreviewed: false,
+    community_forbidden: false,
+    ...over,
+  };
 }
 
 /** `GET …/translations` (plan 23): by default translation is off. */

@@ -96,6 +96,15 @@ fn mismatch(reason: &'static str, subject: impl Into<String>) -> Problem {
     problem(ErrorCode::AgentLockMismatch, reason, subject)
 }
 
+/// One `FG-AGENT-0026 lock` problem per community part (`slug@version`)
+/// of a lock the instance's policy forbids (plan 16 §11.5 P4).
+pub fn community_forbidden(parts: Vec<String>) -> Vec<Problem> {
+    parts
+        .into_iter()
+        .map(|p| problem(ErrorCode::CommunityPartsDisabled, "lock", p))
+        .collect()
+}
+
 /// The verifier (forge-checks' handle on the database and the browser).
 #[derive(Clone)]
 pub struct AgentLock {
@@ -165,11 +174,22 @@ impl AgentLock {
         if problems.is_empty() {
             // `verify_lock` refused any tier but absent (official) and
             // `community`, and verified each part's signature in its tier.
-            let community = lock
+            let community: Vec<String> = lock
                 .parts
                 .iter()
                 .filter(|p| p.tier.as_deref() == Some(forge_agent::Tier::Community.as_str()))
-                .count();
+                .map(|p| format!("{}@{}", p.slug, p.version))
+                .collect();
+            // Plan 16 §11.6-5 (§11.5 P4): while the instance forbids
+            // community parts, a lock that pins one is red.
+            if !community.is_empty()
+                && forge_db::agent_policy::community_policy(&self.db)
+                    .await?
+                    .forbidden
+            {
+                return Ok(LockVerdict::Failed(community_forbidden(community)));
+            }
+            let community = community.len();
             return Ok(LockVerdict::Verified {
                 parts: report.parts,
                 files: report.files,
@@ -329,6 +349,27 @@ mod tests {
             custom,
             community,
         }
+    }
+
+    /// Plan 16 §11.5 P4: a lock with community parts while forbidden is a
+    /// failed run naming FG-AGENT-0026 and each part, and keeps the stop.
+    #[test]
+    fn forbidden_community_lock_is_a_failed_run() {
+        let v = LockVerdict::Failed(community_forbidden(vec![
+            "@ada/review@1.0.0".to_owned(),
+            "@bob/tdd@2.0.0".to_owned(),
+        ]));
+        assert!(!v.is_green());
+        assert!(!v.lifts_agent_config_stop());
+        let run = run_of(&v).expect("run");
+        assert_eq!(run.conclusion, Some(CheckConclusion::Failure));
+        assert!(
+            run.summary
+                .contains("- FG-AGENT-0026 lock @ada/review@1.0.0"),
+            "{}",
+            run.summary
+        );
+        assert!(run.summary.contains("- FG-AGENT-0026 lock @bob/tdd@2.0.0"));
     }
 
     #[test]

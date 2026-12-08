@@ -491,6 +491,19 @@ impl Merger {
         subject: &Subject,
     ) -> Result<MergeReport, ForgeError> {
         let tips = self.tips(lock, attempt, subject.repo, &subject.mr).await?;
+        // Plan 16 §11.5 P4: the community-part policy as it is when the
+        // job merges (it may have been forbidden since the request).
+        if let Err(refusal) = super::community::refuse_forbidden_community(
+            &self.db,
+            (&self.git, &self.storage),
+            subject.repo,
+            &attempt.head_sha,
+            self.bounded(self.timeouts.read, lock)?,
+        )
+        .await
+        {
+            return self.refused(attempt, &[MergeState::Queued], refusal).await;
+        }
         // tx1a: decide before any object is written.
         let first = merges::merge_gate_decided(
             &self.db,

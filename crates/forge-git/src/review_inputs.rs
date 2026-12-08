@@ -472,6 +472,44 @@ impl Git {
         Ok(CodeownersFile::Absent)
     }
 
+    /// The file `path` of `commit` (plan 16 §11.5 P4: the agent lock the
+    /// merge gate reads while community parts are forbidden), at most
+    /// `max_bytes`; the same outcomes as [`Self::codeowners_file`].
+    pub async fn file_at(
+        &self,
+        storage: &StorageRoot,
+        id: RepoId,
+        commit: &ObjectId,
+        path: &'static str,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<CodeownersFile, ForgeError> {
+        let repo = Self::repo_dir(storage, id)?;
+        let listed = self
+            .command("ls-tree")
+            .arg("-z")
+            .revision(Revision::object_id(commit.as_str())?)
+            .path(path)
+            .repo(&repo)
+            .timeout(timeout)
+            .output()
+            .await
+            .map_err(|e| e.with_context("repo_id", id.get()))?;
+        let entries = parse_ls_tree(&listed.stdout)?;
+        let Some((mode, kind, oid)) = entries
+            .iter()
+            .find(|(_, _, _, p)| p == path)
+            .map(|(mode, kind, oid, _)| (mode.as_str(), kind.as_str(), oid))
+        else {
+            return Ok(CodeownersFile::Absent);
+        };
+        if kind != "blob" || !matches!(mode, "100644" | "100755") {
+            return Ok(CodeownersFile::NotAFile { path });
+        }
+        self.blob_capped(&repo, id, oid, path, max_bytes, timeout)
+            .await
+    }
+
     async fn blob_capped(
         &self,
         repo: &Path,

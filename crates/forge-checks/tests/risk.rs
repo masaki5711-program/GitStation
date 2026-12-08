@@ -1597,6 +1597,64 @@ async fn a_revoked_part_or_a_lock_beside_unpinned_files_is_not_verified() {
     w.t.drop_now().await;
 }
 
+/// Plan 16 §11.6-5 (§11.5 P4): while an administrator forbids community
+/// parts, a lock that pins one is a red `forge/agent-lock` naming
+/// FG-AGENT-0026 and the part; allowed again, the same lock verifies.
+#[tokio::test]
+async fn forbidden_community_policy_turns_the_lock_red() {
+    let (w, base) = world_with_main().await;
+    let mut parts = builder_parts();
+    parts.push(community_skill());
+    w.publish(&parts).await;
+    let files = built(&w, &parts);
+    let mut all: Vec<(&str, &str)> = base_files();
+    all.extend(files.iter().map(|(p, c)| (p.as_str(), c.as_str())));
+    let head = w.commit(&all, Some(&base));
+    let admin = ChangeContext::new(
+        Actor::User(w.owner),
+        RequestId::parse("req-policy-forbid").expect("id"),
+    );
+    forge_db::agent_policy::set_community_policy(&w.t.db, &admin, w.owner, true)
+        .await
+        .expect("forbid");
+    let run = w.assess(&head).await;
+    let lock = w
+        .run_named(&head, forge_core::checks::AGENT_LOCK_CHECK)
+        .await;
+    assert_eq!(
+        lock.conclusion,
+        Some(CheckConclusion::Failure),
+        "{}",
+        lock.summary
+    );
+    assert!(
+        lock.summary
+            .contains("- FG-AGENT-0026 lock @alice/notes@1.0.0"),
+        "{}",
+        lock.summary
+    );
+    assert!(run.summary.contains("stop agent_config"), "{}", run.summary);
+
+    let allow = ChangeContext::new(
+        Actor::User(w.owner),
+        RequestId::parse("req-policy-allow").expect("id"),
+    );
+    forge_db::agent_policy::set_community_policy(&w.t.db, &allow, w.owner, false)
+        .await
+        .expect("allow");
+    w.assess(&head).await;
+    let lock = w
+        .run_named(&head, forge_core::checks::AGENT_LOCK_CHECK)
+        .await;
+    assert_eq!(
+        lock.conclusion,
+        Some(CheckConclusion::Success),
+        "{}",
+        lock.summary
+    );
+    w.t.drop_now().await;
+}
+
 /// Plan 16 §11.1 P0: a lock with a community (unreviewed) part verifies,
 /// but `forge/risk` keeps the `agent_config` stop — a person approves.
 #[tokio::test]

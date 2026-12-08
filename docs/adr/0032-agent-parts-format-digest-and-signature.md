@@ -935,3 +935,41 @@ git を知らない人も、ブラウザだけでコミュニティの部品（s
 ### 残すこと
 
 - 画面（P3 `feat/ui-marketplace-builder-models`）。適用の MR まで通す結合テスト（実リポジトリ）。
+
+## Amendment（2026-12-08 P4、計画 16 §11.5 B7 `feat/cross-marketplace-official-bases`: 未審査の部品の全体禁止・帯・公式ベース）
+
+1. **全体禁止（`AgentCommunityPolicySet`）**: 管理者・人・web セッションだけ（トークンは `InsufficientScope`、サービスアカウント・ボットの
+   セッションは `Forbidden`）。読むのは `AgentCommunityPolicyRead`（サインインした全員、`read_api`）。経路は
+   `GET /api/v1/agent-community-policy`・`PUT /api/v1/admin/agent-community-policy` `{"forbidden": bool}`。
+   方針は `forge.agent_community_policy_changes`（`20270124100000_agent_community_policy`、追記だけ。UPDATE / DELETE はガードが断る。
+   `('agent_community_policy', id)` で監査 `agent_community_policy.changed`、`details` に `forbidden`・`previous`）の最新の行。行が無ければ
+   許可（既定）。同じ値への変更は何も書かない（`updated: false`）。
+2. **禁止中に断るもの — 新コード FG-AGENT-0026 `CommunityPartsDisabled`（409、info）**（計画の「0024」は P2 が使ったので 0026）:
+   `reason=publish`（タグからのコミュニティの公開、ブラウザでの作成 — git に書く前）、`build`（ビルダーの組み立て・preview・保存・適用・ZIP。
+   共通の入口 `sources()`）、`base`（未審査のベース）、`lock`（`forge/agent-lock` が未審査の部品を固定する lock を失敗にする。計画 §11.6 の 5）。
+   公開と方針の変更の競争は、公開のトランザクションが共有の advisory lock、方針の変更が排他の advisory lock を取って閉じる。既にある
+   チェックの結果は次に確かめるとき（push・risk の評価）に変わる。公開済みの版は消さない。
+   **マージの時にも読み直す**（評価 HIGH）: 禁止の前に緑になった MR も、マージの依頼（`request_merge`）・マージのジョブ（`Merger::prepare`、
+   依頼の後に禁止されたとき `superseded`）・マージキューの列車の段（`train_step`、列から外す `community_parts_disabled`）が、禁止中は
+   先頭の `.gitstation/agent.lock.json` を読み、未審査の部品があれば FG-AGENT-0026 `reason=lock` で断る（読めない lock も断る。許可中は
+   何も読まない）。方針の変更で `forge/agent-lock` を積み直す仕組みは無いので積み直さない（チェックの表示は次の push まで古いが、
+   マージはこの関所が止める）。マイモデルの保存（作成・次の版）は未審査の部品を含むとき、保存のトランザクションの中で方針を共有の
+   advisory lock の下で読み直す（`reason=build`）。preview・ZIP・プロジェクトへの適用の組み立ては何も保存しない読み取りなので、
+   ロックなしの読み取り（`sources()`）のまま（適用の MR はマージの関所が止める）。`GET` の `changed.by` は管理者にだけ返す（他は `null`）。
+3. **doctor `agent.community_policy`**: 状態・最後に変えた人（利用者 ID）と時刻・公開中の未審査の版の数。方針は故障ではないので常に `ok`、
+   読めなければ `fail`。
+4. **帯「未審査の部品を含む — 自動マージされません」**: MR は `GET …/merge-requests/{iid}/agent-lock`（`MergeRequestRead`。元の枝の先端の
+   lock を読むだけで、検証は `forge/agent-lock`）の `unreviewed`・`community_parts`・`community_forbidden`。プロジェクトの設定の
+   「エージェント」は `GET …/agent-builder/updates` の `locked_community`（既定の枝の先端）。自動マージの止め（P0 の `agent_config`）は
+   帯とは別に `forge/risk` が決める。
+5. **ビルダーの選択は名前空間つきの slug を受ける**（`check_selection`。P3 まで `@user/name` を `part_not_found` にしていた穴）。
+6. **公式のベース**: `claude-code-v2-standard`・`claude-code-tmux-standard` 1.0.0 の元は product の `ops/agent-parts/bases/<slug>/part.toml`。
+   アダプター `adapter-claude-code-v2@^1` / `adapter-claude-code-tmux@^1`（A6 の `<kind>-<id>`）、既定の部品（tmux は `agent-team-lead`・
+   `command-team` を足す）、枠 `planner`・`reviewer`・`tdd`（任意）・`kanflow-mcp`（任意）・`extra-rule`（任意、既定なし）。
+   `forge-agent` の `official_bases_tests` が parse・lint・合成の中の部品からの compile・枠の入れ替え・中の部品が無いときの
+   FG-AGENT-0008 を確かめる。**公開は人の 2 人**（Runbook `agent-supply-chain`「公式のベースを公開する」、FG-AGENT-0009）。
+
+### 残すこと
+
+- 中の部品の種まきと 2 つのベースの公開（人。Runbook の手順）。`forge_agent::recommend::DEFAULT_ADAPTER` は `claude-code-v2` のままで、
+  A6 の取り込みが作るアダプターの slug（`adapter-claude-code-v2`）と違う — 種まきの slug を決めるときに揃える。

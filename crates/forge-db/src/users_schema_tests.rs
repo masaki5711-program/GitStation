@@ -52,6 +52,14 @@ async fn every_audited_table_has_its_audit_trigger() {
                 unaudited_columns: vec![],
                 txn_audited_columns: vec![],
             },
+            // Plan 16 §11.5 P4: the community policy (20270124100000).
+            AuditedTable {
+                name: "agent_community_policy_changes".into(),
+                audit_resource: AuditResource::Literal("agent_community_policy".into()),
+                audit_id_column: "id".into(),
+                unaudited_columns: vec![],
+                txn_audited_columns: vec![],
+            },
             // Plan 16 §11.3 P2: agent models (20270123100000).
             AuditedTable {
                 name: "agent_model_versions".into(),

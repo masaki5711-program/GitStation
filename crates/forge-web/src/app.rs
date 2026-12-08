@@ -1071,6 +1071,26 @@ fn agent_model_routes(registry: Registry<AppState>) -> Registry<AppState> {
             g::preview,
         )
         .responds::<g::ModelPreviewBody>(Verb::Post, g::PREVIEW)
+        // Plan 16 §11.5 P4: the instance's community-part policy.
+        .route_with(
+            Verb::Get,
+            routes::agent_policy::POLICY,
+            Action::AgentCommunityPolicyRead,
+            "Whether community (unreviewed) agent parts are forbidden on this instance, who changed it last and when (null: never, allowed), and how many community versions are published now. Every signed-in account, read_api",
+            routes::agent_policy::OnInstance,
+            routes::agent_policy::read,
+        )
+        .responds::<routes::agent_policy::CommunityPolicyBody>(Verb::Get, routes::agent_policy::POLICY)
+        .route_with_body(
+            Verb::Put,
+            routes::agent_policy::ADMIN_POLICY,
+            Action::AgentCommunityPolicySet,
+            "Forbid or allow community (unreviewed) agent parts on the whole instance ({\"forbidden\": bool}); audited when it changes (updated=true). While forbidden, publishing a community part (tag, browser, gstn part publish --community) and building, previewing, saving or applying with one is 409 FG-AGENT-0026, and forge/agent-lock fails a lock that pins one. An administrator, a person in a web session only (a token, an agent, a service account or a bot: 403)",
+            routes::agent_policy::MAX_BODY,
+            routes::agent_policy::OnInstance,
+            routes::agent_policy::put,
+        )
+        .responds::<routes::agent_policy::CommunityPolicyBody>(Verb::Put, routes::agent_policy::ADMIN_POLICY)
         .route_with_body(
             Verb::Post,
             g::EXPORT,
@@ -3969,6 +3989,16 @@ fn merge_request_routes(registry: Registry<AppState>) -> Registry<AppState> {
             mr::status,
         )
         .responds::<mr::MergeRequestStatusBody>(Verb::Get, mr::STATUS)
+        // Plan 16 §11.5 P4: the tiers of the source branch's agent lock.
+        .route_with(
+            Verb::Get,
+            mr::MR_AGENT_LOCK,
+            Action::MergeRequestRead,
+            "The agent lock (.gitstation/agent.lock.json) at the source branch's tip, by tier: how many part versions it pins, the community (unreviewed) ones as slug@version, unreviewed=true when it holds one (auto-merge then leaves the merge request to a person) and whether the instance forbids community parts now (forge/agent-lock fails such a lock, FG-AGENT-0026). Read only; head_sha null when the branch is gone (as the repository browse API)",
+            mr::AGENT_LOCK_OF,
+            mr::agent_lock,
+        )
+        .responds::<mr::MergeRequestAgentLockBody>(Verb::Get, mr::MR_AGENT_LOCK)
         .route_with(
             Verb::Get,
             mr::MERGE_SETTINGS,

@@ -197,6 +197,23 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
         "/api/v1/user/agent-models/{id}/versions/{version}/apply",
         Coverage::NotForCli("the models screen applies a saved version as the builder's merge request (plan 16 §11.4 P3); gstn agent apply builds an exact selection"),
     ),
+    // Plan 16 §11.5 P4: the instance's community-part policy and the
+    // merge request's "unreviewed parts" band.
+    (
+        "GET",
+        "/api/v1/agent-community-policy",
+        Coverage::NotForCli("the administration screen's switch and its confirmation read it (plan 16 §11.5 P4); gstn meets the policy as FG-AGENT-0026, and forge doctor agent.community_policy shows it"),
+    ),
+    (
+        "PUT",
+        "/api/v1/admin/agent-community-policy",
+        Coverage::BrowserOnly("an administrator's web session only: a token never changes the community-part policy (FG-AUTH-0002 session_required)"),
+    ),
+    (
+        "GET",
+        "/api/v1/projects/{id}/merge-requests/{iid}/agent-lock",
+        Coverage::NotForCli("the merge request screen's unreviewed-parts band (plan 16 §11.5 P4); gstn agent verify reads the lock itself"),
+    ),
     ("GET", "/api/v1/user", Coverage::Command("auth status")),
     // The gstn distribution: the browser download and the desktop setup
     // tool fetch it; `gstn self-update` is reserved, not implemented.

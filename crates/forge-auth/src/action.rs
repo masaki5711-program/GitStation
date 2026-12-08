@@ -911,6 +911,16 @@ actions! {
     /// on the project like `AgentBuilderCompile` (a Developer, a person);
     /// the route also proves `AgentModelRead` on the model.
     AgentModelApply,
+    /// `GET /api/v1/agent-community-policy` (plan 16 §11.5 P4): whether
+    /// community (unreviewed) parts are forbidden on the instance. Every
+    /// signed-in account, `read_api`, on the instance.
+    AgentCommunityPolicyRead,
+    /// `PUT /api/v1/admin/agent-community-policy` `{"forbidden": bool}`
+    /// (plan 16 §10.1-4, §11.5 P4): forbid or allow community parts on the
+    /// whole instance. An administrator, a person in a web session only
+    /// (an agent's token, a PAT, a service account and a bot: 403);
+    /// audited.
+    AgentCommunityPolicySet,
     /// `POST /api/v1/repos/{id}/rules/inject-lesson`: only kanflow acting
     /// for a person (ADR-0025, `ActAsRule::ProposeWithoutAssertion`), the
     /// person a Developer, the lesson confirmed (`FG-AGENT-0010`); any
@@ -998,6 +1008,9 @@ impl Action {
                 // by that person in the browser.
                 | Action::AgentModelSave
                 | Action::AgentModelArchive
+                // Plan 16 §11.5 P4: the instance's community policy is an
+                // administrator's, in the browser.
+                | Action::AgentCommunityPolicySet
         )
     }
 
@@ -1111,6 +1124,7 @@ impl Action {
                 | Action::AgentModelSave
                 | Action::AgentModelArchive
                 | Action::AgentModelApply
+                | Action::AgentCommunityPolicySet
         )
     }
 
@@ -1182,6 +1196,7 @@ impl Action {
             | Action::AgentPartAuthorPublish
             | Action::AgentModelSave
             | Action::AgentModelArchive
+            | Action::AgentCommunityPolicySet
             | Action::OidcBackchannelLogout => None,
             // M3 S2: the claim needs the act-as scope itself.
             Action::ActAsAssertionClaim => Some(Scope::ActAs),
@@ -1247,6 +1262,7 @@ impl Action {
             | Action::AgentModelList
             | Action::AgentModelRead
             | Action::AgentModelExport
+            | Action::AgentCommunityPolicyRead
             | Action::Metrics => Some(Scope::ReadApi),
             Action::ProjectCreate
             | Action::ProjectUpdate
@@ -1567,6 +1583,8 @@ impl Action {
             | Action::AgentModelSave
             | Action::AgentModelArchive
             | Action::AgentModelApply
+            | Action::AgentCommunityPolicyRead
+            | Action::AgentCommunityPolicySet
             // ADR-0036: the portal's widgets are no act-as action.
             | Action::PortalWidgetRead => ActAsRule::Denied,
         }
@@ -1782,6 +1800,8 @@ impl Action {
             | Action::AgentModelSave
             | Action::AgentModelArchive
             | Action::AgentModelApply
+            | Action::AgentCommunityPolicyRead
+            | Action::AgentCommunityPolicySet
             | Action::RuleInjectLesson
             // ADR-0036: nor the portal's widgets.
             | Action::PortalWidgetRead => CiRule::Denied,

@@ -231,6 +231,11 @@ impl Marketplace {
         if target.source_sha.is_empty() {
             return Err(internal("publish_without_commit"));
         }
+        // Plan 16 §11.5 P4: refused before git while the instance forbids
+        // community parts (decided again inside the publication's
+        // transaction, under the policy's lock).
+        self.refuse_while_community_forbidden("publish", &target.slug)
+            .await?;
         let (_, name) = namespace(&target.slug)?;
         let record = forge_db::resolve::load_project(&self.db, target.source_project, Some(user))
             .await?

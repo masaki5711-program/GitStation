@@ -173,6 +173,12 @@ impl ReviewGit {
         self
     }
 
+    /// The git and the storage root (plan 16 §11.5 P4: the merge gate
+    /// reads the head's agent lock with them).
+    pub(crate) fn git_and_storage(&self) -> (&Git, &StorageRoot) {
+        (&self.git, &self.storage)
+    }
+
     /// Have git keep the `--raw` diff of (`from`, `to`) when the browser
     /// answers it (Amendment k; nothing happens otherwise).
     pub(crate) async fn prime(

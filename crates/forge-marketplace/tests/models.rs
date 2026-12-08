@@ -102,6 +102,20 @@ impl World {
     /// Publish (stable) the part of `toml` and `files`, with `extra` in the
     /// stored manifest (a base's own fields, as `manifest_json` stores them).
     async fn publish(&self, toml: &str, files: &[(&str, &str)], extra: serde_json::Value) {
+        self.publish_as(toml, files, extra, forge_agent::Tier::Official)
+            .await;
+    }
+
+    /// [`Self::publish`] at `tier` (a community version is olga's, signed
+    /// with the community statement, without a pipeline).
+    async fn publish_as(
+        &self,
+        toml: &str,
+        files: &[(&str, &str)],
+        extra: serde_json::Value,
+        tier: forge_agent::Tier,
+    ) {
+        let community = tier == forge_agent::Tier::Community;
         let mut entries = vec![forge_agent::TreeEntry::file(forge_agent::MANIFEST, toml)];
         for (p, c) in files {
             entries.push(forge_agent::TreeEntry::file(p, *c));
@@ -115,19 +129,26 @@ impl World {
         if let (Some(o), Some(e)) = (manifest.as_object_mut(), extra.as_object()) {
             o.extend(e.clone());
         }
-        let signature = forge_agent::sign_digest(&SEED, &part.digest).expect("sign");
+        let signature = if community {
+            forge_agent::sign_part(&SEED, &part.digest, tier).expect("sign")
+        } else {
+            forge_agent::sign_digest(&SEED, &part.digest).expect("sign")
+        };
         let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
         let tag = version.replace('.', "-");
         forge_db::agent_marketplace::publish_version(
             &self.t.db,
-            &ctx(Some(self.olga), &format!("req-pub-{slug}-{tag}")),
+            &ctx(
+                Some(self.olga),
+                &format!("req-pub-{}-{tag}", slug.replace(['@', '/'], "")),
+            ),
             &forge_db::agent_marketplace::NewPartVersion {
                 slug: slug.clone(),
                 kind: kind.to_owned(),
                 source_project: self.project,
                 version: version.clone(),
                 source_sha: "a".repeat(40),
-                tag: format!("{slug}/v{version}"),
+                tag: format!("{}/v{version}", slug.rsplit('/').next().unwrap_or(&slug)),
                 tag_object: "a".repeat(40),
                 tag_pusher: Some(self.olga),
                 tag_authors: Vec::new(),
@@ -137,9 +158,9 @@ impl World {
                 key_id: "1".to_owned(),
                 capabilities: Vec::new(),
                 published_by: self.olga,
-                ci_pipeline_id: Some(1),
-                tier: "official",
-                owner: None,
+                ci_pipeline_id: (!community).then_some(1),
+                tier: tier.as_str(),
+                owner: community.then_some(self.olga),
                 hook_test_pipeline_id: None,
                 files: part
                     .files
@@ -157,7 +178,10 @@ impl World {
         .expect("publish");
         forge_db::agent_marketplace::set_channel_stable(
             &self.t.db,
-            &ctx(Some(self.olga), &format!("req-stable-{slug}-{tag}")),
+            &ctx(
+                Some(self.olga),
+                &format!("req-stable-{}-{tag}", slug.replace(['@', '/'], "")),
+            ),
             &slug,
             &version,
         )
@@ -357,5 +381,115 @@ async fn a_model_is_saved_versioned_and_archived_by_its_owner_only() {
         .expect("rebuild");
     assert_eq!(rebuilt.compiled.lock_digest, v1.lock_digest);
     assert_eq!(w.market.models(w.dave, true).await.expect("list").len(), 0);
+    w.t.drop_now().await;
+}
+
+/// Plan 16 §11.5 P4: while an administrator forbids community parts, a
+/// preview, a ZIP and a saved model that hold one are FG-AGENT-0026 (and
+/// so is a community base); allowed again, the same selection builds.
+#[tokio::test]
+async fn community_parts_are_refused_while_forbidden() {
+    let w = world().await;
+    w.catalog().await;
+    w.publish_as(
+        "slug = \"@olga/notes\"
+kind = \"skill\"
+version = \"1.0.0\"
+         files = [\".claude/skills/notes/SKILL.md\"]
+",
+        &[(
+            ".claude/skills/notes/SKILL.md",
+            "---
+name: notes
+description: Summarise a diff.
+---
+# Notes
+",
+        )],
+        json!({}),
+        forge_agent::Tier::Community,
+    )
+    .await;
+    w.publish_as(
+        "slug = \"@olga/std\"
+kind = \"base\"
+version = \"1.0.0\"
+         adapter = \"claude-code-v2@^1\"
+parts = [\"rust-reviewer@^1\"]
+",
+        &[],
+        json!({"adapter": "claude-code-v2@^1", "parts": ["rust-reviewer@^1"], "slots": []}),
+        forge_agent::Tier::Community,
+    )
+    .await;
+    let pinned = json!({"selection": [
+        {"slug": "claude-code-v2", "version": "1.0.0"},
+        {"slug": "@olga/notes", "version": "1.0.0"},
+    ]});
+    let source = ModelSource::parse(&pinned).expect("source");
+    let community_base = ModelSource::parse(&json!({"base": "@olga/std@1.0.0"})).expect("base");
+    w.market.preview_model(&source).await.expect("allowed");
+    w.market
+        .preview_model(&community_base)
+        .await
+        .expect("allowed base");
+
+    forge_db::agent_policy::set_community_policy(
+        &w.t.db,
+        &ctx(Some(w.dave), "req-forbid"),
+        w.dave,
+        true,
+    )
+    .await
+    .expect("forbid");
+    let err = w
+        .market
+        .preview_model(&source)
+        .await
+        .expect_err("forbidden");
+    assert_eq!(err.code(), ErrorCode::CommunityPartsDisabled);
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("build") && text.contains("@olga/notes@1.0.0"),
+        "{text}"
+    );
+    let err = w
+        .market
+        .preview_model(&community_base)
+        .await
+        .expect_err("forbidden base");
+    assert_eq!(err.code(), ErrorCode::CommunityPartsDisabled);
+    assert!(format!("{err:?}").contains("base"), "{err:?}");
+    let create = prove(&session(w.olga), Action::AgentModelSave, InstanceCtx).expect("proof");
+    let err = w
+        .market
+        .create_model(&request("req-create-forbidden"), &create, "Notes", &pinned)
+        .await
+        .expect_err("not saved");
+    assert_eq!(err.code(), ErrorCode::CommunityPartsDisabled);
+    assert!(w
+        .market
+        .models(w.olga, true)
+        .await
+        .expect("list")
+        .is_empty());
+    // An official-only selection still builds.
+    w.market
+        .preview_model(&ModelSource::parse(&base_source(None)).expect("src"))
+        .await
+        .expect("official only");
+
+    forge_db::agent_policy::set_community_policy(
+        &w.t.db,
+        &ctx(Some(w.dave), "req-allow"),
+        w.dave,
+        false,
+    )
+    .await
+    .expect("allow");
+    w.market
+        .preview_model(&source)
+        .await
+        .expect("allowed again");
     w.t.drop_now().await;
 }
