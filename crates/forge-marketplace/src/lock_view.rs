@@ -72,7 +72,8 @@ impl Marketplace {
         branch: &RefName,
     ) -> Result<Option<LockTiers>, ForgeError> {
         bounded("agent_lock_tiers", async {
-            self.browse.forget_refs(repo);
+            // The browse API's ref list as cached (invalidated by pushes):
+            // a screen read never forces a refresh.
             let commit = match self.browse.find_ref(repo, branch).await? {
                 RefLookup::Commit(rev) => ObjectId::parse(&rev.commit).map_err(|_| {
                     ForgeError::new(ErrorCode::Internal).with_context("reason", "invalid_commit_id")

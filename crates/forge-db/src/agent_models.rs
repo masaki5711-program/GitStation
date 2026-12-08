@@ -48,6 +48,23 @@ pub struct NewModelVersion<'a> {
     pub selection: &'a serde_json::Value,
     /// `sha256:<hex>` of the project-less build's lock.
     pub lock_digest: &'a str,
+    /// The selection pins a community (unreviewed) part: the save reads
+    /// the instance's policy under its shared lock (plan 16 §11.5 P4), so
+    /// it never races an administrator's forbid (`FG-AGENT-0026
+    /// reason=build`).
+    pub community: bool,
+}
+
+/// `FG-AGENT-0026 reason=build` when `version` pins a community part and
+/// the policy (read under its shared lock, in `tx`) forbids them.
+async fn refuse_forbidden(
+    tx: &mut ChangeTx,
+    version: &NewModelVersion<'_>,
+) -> Result<(), ForgeError> {
+    if version.community && tx.step(crate::agent_policy::forbidden_locked).await? {
+        return Err(crate::agent_policy::community_disabled("build"));
+    }
+    Ok(())
 }
 
 /// A model's row.
@@ -151,6 +168,7 @@ pub async fn create(
 ) -> Result<i64, ForgeError> {
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
+        refuse_forbidden(&mut tx, first).await?;
         // Counted under the owner's lock: two creates cannot both pass.
         let count: i64 = tx
             .step(|c| async move {
@@ -245,6 +263,7 @@ pub async fn save_version(
 ) -> Result<i32, ForgeError> {
     let mut tx = ChangeTx::begin(db, ctx).await?;
     let outcome = async {
+        refuse_forbidden(&mut tx, next).await?;
         // The model's row: an archive cannot slip in between.
         let row: Option<bool> = tx
             .step(|c| async move {
