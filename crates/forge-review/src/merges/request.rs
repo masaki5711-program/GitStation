@@ -189,6 +189,18 @@ impl Review {
                 &mut crate::approvals::Budget::new(crate::approvals::REQUEST_BUDGET),
             )
             .await?;
+        // Plan 16 §11.5 P4: the community-part policy as it is now, on the
+        // head's lock (a check that went green before a forbid counts
+        // for nothing here).
+        super::community::refuse_forbidden_community(
+            &self.db,
+            self.review_git()?.git_and_storage(),
+            asker.repo,
+            &ask.sha,
+            crate::approvals::REQUEST_BUDGET.0,
+        )
+        .await
+        .map_err(|e| e.with_context("merge_request_id", current.id.get()))?;
         let ctx = change_context(request, proof.principal(), user)?;
         let new = NewMerge {
             method,

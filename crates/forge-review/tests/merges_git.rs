@@ -60,6 +60,7 @@ fn plumb(repo: &Path, args: &[&str], input: Option<&[u8]>) -> String {
 /// A commit whose tree holds `files` on top of `parent`.
 fn commit(repo: &Path, files: &[(&str, &str)], parent: Option<&str>) -> String {
     let mut listing = String::new();
+    let mut dirs: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
     let mut sorted: Vec<&(&str, &str)> = files.iter().collect();
     sorted.sort_by_key(|(name, _)| *name);
     for (name, content) in sorted {
@@ -68,7 +69,18 @@ fn commit(repo: &Path, files: &[(&str, &str)], parent: Option<&str>) -> String {
             &["hash-object", "-w", "--stdin"],
             Some(content.as_bytes()),
         );
-        listing.push_str(&format!("100644 blob {blob}\t{name}\n"));
+        match name.split_once('/') {
+            // One directory level (the agent lock's `.gitstation/`).
+            Some((dir, file)) => dirs
+                .entry(dir)
+                .or_default()
+                .push_str(&format!("100644 blob {blob}\t{file}\n")),
+            None => listing.push_str(&format!("100644 blob {blob}\t{name}\n")),
+        }
+    }
+    for (dir, entries) in dirs {
+        let sub = plumb(repo, &["mktree"], Some(entries.as_bytes()));
+        listing.push_str(&format!("040000 tree {sub}\t{dir}\n"));
     }
     let tree = plumb(repo, &["mktree"], Some(listing.as_bytes()));
     let mut args = vec!["commit-tree", tree.as_str(), "-m", "synthetic"];
@@ -130,6 +142,11 @@ struct World {
 /// `acme/web` with `main` at base and `feature` one commit ahead (a new
 /// file); olga owns it, dave is a Developer and opens the merge request.
 async fn world() -> World {
+    world_with(&[("feature.txt", "f\n")]).await
+}
+
+/// As [`world`], the feature commit adding `files`.
+async fn world_with(files: &[(&str, &str)]) -> World {
     let t = FreshDb::migrated().await;
     let owner = user(&t, "olga").await;
     let dev = user(&t, "dave").await;
@@ -146,11 +163,9 @@ async fn world() -> World {
         .await
         .expect("init");
     let base = commit(&path, &[("README.md", "base\n")], None);
-    let head = commit(
-        &path,
-        &[("README.md", "base\n"), ("feature.txt", "f\n")],
-        Some(&base),
-    );
+    let mut head_files = vec![("README.md", "base\n")];
+    head_files.extend_from_slice(files);
+    let head = commit(&path, &head_files, Some(&base));
     plumb(&path, &["update-ref", "refs/heads/main", &base], None);
     plumb(&path, &["update-ref", "refs/heads/feature", &head], None);
     let browser = Browser::new(git.clone(), storage.clone(), BrowseLimits::default());
@@ -1272,5 +1287,57 @@ async fn a_fast_forward_of_a_target_already_at_the_head_has_nothing_to_merge() {
     assert_eq!(report.outcome, "superseded");
     assert_eq!(report.error_code, Some(ErrorCode::MergeBlocked));
     assert!(w.events("repository.pushed").await.is_empty());
+    w.t.drop_now().await;
+}
+
+/// A lock that pins one community (unreviewed) part (synthetic).
+const COMMUNITY_LOCK: &str = r#"{"schema_version":1,"parts":[
+  {"slug":"@olga/notes","kind":"skill","version":"1.2.0","digest":"sha256:00","signature":"s","key_id":"1","tier":"community","files":[]}
+]}"#;
+
+async fn forbid_community(w: &World) {
+    let (changed, _) =
+        forge_db::agent_policy::set_community_policy(&w.t.db, &system("req-forbid"), w.owner, true)
+            .await
+            .expect("forbid");
+    assert!(changed);
+}
+
+/// Plan 16 §11.5 P4 (security review HIGH): the policy is read again when
+/// the merge is asked for and when the job merges — a merge request whose
+/// checks went green while community parts were allowed is not merged
+/// once an administrator forbids them (FG-AGENT-0026 reason=lock).
+#[tokio::test]
+async fn forbid_after_green_then_merge_is_refused() {
+    let mut w = world_with(&[
+        ("feature.txt", "f\n"),
+        (".gitstation/agent.lock.json", COMMUNITY_LOCK),
+    ])
+    .await;
+    w.checked().await;
+    // Queued while allowed; forbidden before the job runs.
+    let attempt = w.ask(None, false).await.expect("queued");
+    forbid_community(&w).await;
+    let report = w.merger.execute(attempt.id).await.expect("decided");
+    assert_eq!(report.outcome, "superseded");
+    assert_eq!(report.error_code, Some(ErrorCode::CommunityPartsDisabled));
+    assert_eq!(w.tip("main").as_deref(), Some(w.base.as_str()));
+    // Asked again while forbidden: refused at the request.
+    let err = w.ask(None, false).await.expect_err("refused");
+    assert_eq!(code(&err), ErrorCode::CommunityPartsDisabled);
+    assert_eq!(reason(&err), "lock");
+    w.t.drop_now().await;
+}
+
+/// The gate looks at the head's lock only: a head without community parts
+/// merges while they are forbidden.
+#[tokio::test]
+async fn a_head_without_community_parts_merges_while_forbidden() {
+    let mut w = world().await;
+    w.checked().await;
+    forbid_community(&w).await;
+    let attempt = w.ask(None, false).await.expect("queued");
+    let report = w.merger.execute(attempt.id).await.expect("merge");
+    assert_eq!(report.outcome, "applied");
     w.t.drop_now().await;
 }

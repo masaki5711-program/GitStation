@@ -1456,6 +1456,7 @@ dependencies = [
 name = "forge-review"
 version = "0.1.0"
 dependencies = [
+ "forge-agent",
  "forge-auth",
  "forge-checks",
  "forge-ci",

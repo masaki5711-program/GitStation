@@ -1458,6 +1458,26 @@ impl MergeQueue {
     ) -> Result<Result<ObjectId, StepRefused>, ForgeError> {
         let git = &self.merger.git;
         let storage = &self.merger.storage;
+        // Plan 16 §11.5 P4: an entry whose head pins a community part
+        // leaves the queue while the instance forbids them.
+        match super::super::community::refuse_forbidden_community(
+            &self.merger.db,
+            (git, storage),
+            repo,
+            &entry.head_sha,
+            self.merger.timeouts.read,
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(e) if is_refusal(&e) => {
+                return Ok(Err(StepRefused::Remove(
+                    "community_parts_disabled",
+                    e.code(),
+                )))
+            }
+            Err(e) => return Err(e),
+        }
         match entry.method {
             MergeMethod::FastForward => {
                 if prev == &entry.head_sha {
