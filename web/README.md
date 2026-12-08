@@ -16,6 +16,8 @@ npm run licenses             # 依存のライセンスの許可リスト
 npm run i18n:report          # id の欠けたキーの数（失敗にしない）
 npm run smoke                # Chromium で CSP の違反・コンソールのエラーがないこと（playwright が要る）
 npm run journey              # Chromium でログイン → ホーム → プロジェクト → 作成 → ログアウト。axe を全ルールで実行（SHOTS=dir で画面を保存）
+npm run journey:builder      # ビルダー → 保存 → ZIP → 適用 → マイモデル → アーカイブ（plan 16 §11.4 P3、build の後）
+npm run journey:author       # 部品を作る → 確かめる → 公開 → 部品のページの「未審査」（build の後）
 npm run dev                  # Vite。/api と /-/auth を FORGE_DEV_SERVER（既定 http://127.0.0.1:8080）へ中継
 ```
 
