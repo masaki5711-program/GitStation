@@ -1,0 +1,46 @@
+# Official base (plan 16 §10.2, §11.5 P4 B7): the Claude Code Ver2 model
+# (one session). Installs no file of its own; it names the adapter, the
+# default part set and the slots a person may swap in the builder.
+# Publishing it is a human two-person act (runbook agent-supply-chain,
+# "公式のベースを公開する"); the inner parts must be published first.
+slug = "claude-code-v2-standard"
+kind = "base"
+version = "1.0.0"
+adapter = "adapter-claude-code-v2@^1"
+parts = [
+  "agent-planner@^1",
+  "agent-code-reviewer@^1",
+  "agent-tdd-guide@^1",
+  "skill-tdd-workflow@^1",
+  "rule-git-workflow@^1",
+  "command-kanflow@^1",
+  "hook-kanflow-claim@^1",
+  "mcp-kanflow@^1",
+]
+
+[[slots]]
+name = "planner"
+kind = "agent"
+default = "agent-planner"
+
+[[slots]]
+name = "reviewer"
+kind = "agent"
+default = "agent-code-reviewer"
+
+[[slots]]
+name = "tdd"
+kind = "agent"
+default = "agent-tdd-guide"
+optional = true
+
+[[slots]]
+name = "kanflow-mcp"
+kind = "mcp"
+default = "mcp-kanflow"
+optional = true
+
+[[slots]]
+name = "extra-rule"
+kind = "rule"
+optional = true
