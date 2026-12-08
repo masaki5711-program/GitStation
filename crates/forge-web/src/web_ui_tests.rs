@@ -180,6 +180,9 @@ const SHELL_PATHS: &[&str] = &[
     "/-/cli",
     // Writing a part in the browser (plan 16 §11.2 P1).
     "/-/marketplace/-/author",
+    // The builder and the caller's models (plan 16 §11.4 P3).
+    "/-/marketplace/-/builder",
+    "/-/marketplace/-/models",
 ];
 
 #[tokio::test]

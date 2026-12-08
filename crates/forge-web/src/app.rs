@@ -4353,6 +4353,22 @@ fn shell_routes(mut registry: Registry<AppState>) -> Registry<AppState> {
                 "SPA shell: write a community part in the browser",
                 shell,
             )
+            // The builder and the caller's own models (plan 16 §11.4 P3),
+            // under `-/` so no part slug can shadow them.
+            .route(
+                verb,
+                MARKETPLACE_BUILDER_PAGE,
+                Action::WebShell,
+                "SPA shell: build an agent model from a base",
+                shell,
+            )
+            .route(
+                verb,
+                MARKETPLACE_MODELS_PAGE,
+                Action::WebShell,
+                "SPA shell: the caller's own agent models",
+                shell,
+            )
             // Connecting a PC (plan 24 P3, ADR-0044): gstn opens the
             // loopback consent; a PC without a browser shows the device-code
             // entry's address.
@@ -4633,3 +4649,9 @@ pub const CLI_PAGE: &str = "/-/cli";
 /// "部品を作る" (plan 16 §11.2 P1; the API is
 /// `POST /api/v1/community-parts/{user}/{name}/author`).
 pub const MARKETPLACE_AUTHOR_PAGE: &str = "/-/marketplace/-/author";
+/// The builder (plan 16 §11.4 P3; the APIs are `POST
+/// /api/v1/agent-builder/preview|export.zip` and `/api/v1/user/agent-models`).
+pub const MARKETPLACE_BUILDER_PAGE: &str = "/-/marketplace/-/builder";
+/// The caller's own agent models (plan 16 §11.4 P3; the API is
+/// `GET /api/v1/user/agent-models`).
+pub const MARKETPLACE_MODELS_PAGE: &str = "/-/marketplace/-/models";

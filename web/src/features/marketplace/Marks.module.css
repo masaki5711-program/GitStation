@@ -90,3 +90,20 @@
   background: var(--gs-color-danger-surface);
   color: var(--gs-color-danger-text);
 }
+
+/* Plan 16 §10.1: the tier — 「公式」 (two-person reviewed) or 「未審査」
+ * (a community part its owner published alone). The word is the mark; the
+ * dashed edge sets 未審査 apart from the beta chip of the same tone. */
+.official {
+  composes: badge;
+  background: var(--gs-color-info-surface);
+  color: var(--gs-color-info-text);
+}
+
+.community {
+  composes: badge;
+  border-style: dashed;
+  border-color: var(--gs-color-warning-text);
+  background: var(--gs-color-warning-surface);
+  color: var(--gs-color-warning-text);
+}

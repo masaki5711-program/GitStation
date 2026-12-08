@@ -27,7 +27,7 @@ import { QueryError } from '../../components/QueryError';
 import { SkeletonList } from '../../components/Skeleton';
 import { ErrorSummary } from '../../features/CreateDialogs';
 import { formatBytes, formatDateTime } from '../../features/labels';
-import { CapabilityMarks, ChannelBadge, RevokedBadge, kindLabel } from '../../features/marketplace/marks';
+import { CapabilityMarks, ChannelBadge, RevokedBadge, TierBadge, kindLabel } from '../../features/marketplace/marks';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useSession } from '../../session/session';
 import { Modal } from '../../ui/Modal';
@@ -35,7 +35,7 @@ import { PageHeader } from '../../ui/PageHeader';
 import { Denied } from '../settings/common';
 import settings from '../settings/Settings.module.css';
 import styles from './Marketplace.module.css';
-import { MARKETPLACE_PATH, authorUrl } from './MarketplaceScreen';
+import { MARKETPLACE_PATH, authorUrl, builderUrl } from './MarketplaceScreen';
 
 /** `/-/marketplace/:slug`: the part the address names. */
 export function PartRoute() {
@@ -94,6 +94,7 @@ export function PartScreen({ slug }: { slug: string }) {
       {back}
       <PageHeader title={slug} subtitle={kindLabel(t, kind)}>
         <div className={styles.headMarks}>
+          {versions[0] !== undefined && <TierBadge tier={versions[0].tier} />}
           {live === null ? <RevokedBadge /> : <ChannelBadge channel={live.channel} />}
           {live !== null && <CapabilityMarks caps={live.capabilities} />}
         </div>
@@ -103,6 +104,13 @@ export function PartScreen({ slug }: { slug: string }) {
         <p className={styles.meta}>{t('market.community.owner', { user: versions[0].owner_username })}</p>
       )}
       {community && <p className={styles.warning}>{t('market.community.unreviewed')}</p>}
+      {kind === 'base' && live !== null && (
+        <p>
+          <Link to={builderUrl({ base: `${slug}@${live.version}` })} className={controls.primary}>
+            {t('market.part.useInBuilder')}
+          </Link>
+        </p>
+      )}
       {community && versions[0]?.owner_username === session.user.username && communitySlug(slug) !== null && (
         <p>
           <Link to={authorUrl(communitySlug(slug)?.name)} className={controls.button}>

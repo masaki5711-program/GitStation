@@ -259,6 +259,16 @@ Claude も git も使わない人もブラウザだけで公開できるよう�
 
 `/-/marketplace/builder`（ベース → 枠の入れ替え → 差分と能力の印 → 保存・ZIP・適用の MR）、`/-/marketplace/models`、プロジェクト設定の「エージェント」はマイモデルからの適用に。
 「公式 / 未審査」の印。Playwright `builder-journey.spec.ts`・`part-authoring.spec.ts`。評価: `design-reviewer`、`a11y-architect`。
+- **済み（2026-12-08）**。画面の住所は作者の画面と同じく `-/` の下: `/-/marketplace/-/builder`（`?base=<slug@版>`・`?model=<id>&version=<n>`）と
+  `/-/marketplace/-/models`（`/-/marketplace/{slug}` の部品名に隠されないため。forge-web の SPA の殻の経路 `MARKETPLACE_BUILDER_PAGE`・
+  `MARKETPLACE_MODELS_PAGE`）。ビルダーは 1. ベース → 2. 枠ごとの入れ替え（任意の枠は空にできる）と追加 → 3. 確かめる（preview、何も書かない）
+  → 4. マイモデルに保存（新しいモデル / 開いた版の次の版、`expected_version` で競合は 409 FG-AGENT-0023 の文）・ZIP・保存した版の
+  プロジェクトへの適用（ボットの MR）。結果には部品ごとの「公式 / 未審査」・能力の印・ベースからの差分・権限を広げる部品の行・未審査を含むときの
+  「自動ではマージされない」の行。マイモデルは使えるものとアーカイブ済みを分け、アーカイブは確認のダイアログの後。プロジェクト設定の
+  「エージェント」に「マイモデルから適用」とビルダーへのリンク（今の生成の流れはそのまま）。部品の一覧・部品のページ・ビルダーの選択肢に
+  「公式 / 未審査」の印（build の部品は段を持たないので slug の `@` で判別）。Playwright は今の形（`@playwright/test` ではなく
+  `scripts/journey-*.mjs` の stand-in）に合わせて `npm run journey:builder`・`npm run journey:author`（`web/scripts/journey-builder.mjs`・
+  `journey-part-authoring.mjs`、共通の fake は `journey-agent-fake.mjs`）。
 
 ### 11.5 P4 B7 `feat/cross-marketplace-official-bases`
 

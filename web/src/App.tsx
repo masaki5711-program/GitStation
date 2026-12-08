@@ -19,6 +19,8 @@ import {
   ConnectDevice,
   ConnectPc,
   MarketplaceAuthor,
+  MarketplaceBuilder,
+  MarketplaceModels,
   MarketplacePart,
   MarketplaceScreen,
   NotesScreen,
@@ -85,6 +87,8 @@ export function AppRoutes() {
         <Route path="-/marketplace" element={<MarketplaceScreen />} />
         <Route path="-/marketplace/:slug" element={<MarketplacePart />} />
         <Route path="-/marketplace/-/author" element={<MarketplaceAuthor />} />
+        <Route path="-/marketplace/-/builder" element={<MarketplaceBuilder />} />
+        <Route path="-/marketplace/-/models" element={<MarketplaceModels />} />
         <Route path="-/*" element={<NotFound />} />
         <Route path="*" element={<NamespaceRoute />} />
       </Route>

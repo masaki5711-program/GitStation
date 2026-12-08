@@ -18,7 +18,9 @@
     "licenses": "node scripts/check-licenses.mjs",
     "smoke": "node scripts/smoke.mjs",
     "journey": "node scripts/journey.mjs && node scripts/journey-keycloak.mjs",
-    "journey:keycloak": "node scripts/journey-keycloak.mjs"
+    "journey:keycloak": "node scripts/journey-keycloak.mjs",
+    "journey:builder": "node scripts/journey-builder.mjs",
+    "journey:author": "node scripts/journey-part-authoring.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.104.4",

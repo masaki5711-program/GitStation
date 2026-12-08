@@ -314,3 +314,11 @@
   font-size: var(--gs-font-size-sm);
   overflow-wrap: anywhere;
 }
+
+/* Plan 16 §11.4 P3: "Apply from My Model" — the model and its version side
+ * by side, wrapping on a narrow screen. */
+.fromModel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gs-space-3);
+}
