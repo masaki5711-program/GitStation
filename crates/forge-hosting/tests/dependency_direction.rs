@@ -58,10 +58,13 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ),
     // M3 R1a (ADR-0024 §11): merge requests, beside forge-hosting (and
     // never depending on it, nor on forge-checks). M4 C14: the pure
-    // forge-ci for the autofix fixers of the target branch's file.
+    // forge-ci for the autofix fixers of the target branch's file. Plan 16
+    // §11.5 P4: the pure forge-agent to read a head's agent lock in the
+    // merge gate while community parts are forbidden (FG-AGENT-0026).
     (
         "forge-review",
         &[
+            "forge-agent",
             "forge-auth",
             "forge-git",
             "forge-db",
