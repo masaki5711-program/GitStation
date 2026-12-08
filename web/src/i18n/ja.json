@@ -2607,7 +2607,10 @@
       "builder": "マーケットプレイスのビルダーで組み立てる",
       "model": "マイモデル",
       "version": "版",
-      "apply": "この版で MR を作る"
+      "apply": "この版で MR を作る",
+      "applying": "MR を作っています…",
+      "noneHint": "マーケットプレイスのビルダーでベースから組み立てて保存すると、ここで選べます。",
+      "versionsLoading": "版を読んでいます…"
     }
   },
   "aiAdvice": {
@@ -2893,7 +2896,9 @@
     "zip": {
       "label": "ZIP",
       "busy": "ZIP を作っています…",
-      "done": "{{name}} をダウンロードしました。"
+      "done": "{{name}} をダウンロードしました。",
+      "of": "ZIP: {{name}}",
+      "ofVersion": "ZIP: 版 {{version}}"
     },
     "apply": {
       "open": "プロジェクトに適用",

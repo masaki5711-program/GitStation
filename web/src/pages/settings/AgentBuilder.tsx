@@ -67,6 +67,7 @@ import { CapabilityMarks, ChannelBadge, TierBadge, kindLabel, tierOfSlug } from 
 import { encodePath, pullUrl } from '../../features/repoUrls';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useSession } from '../../session/session';
+import { EmptyState } from '../../ui/EmptyState';
 import { PageHeader } from '../../ui/PageHeader';
 import { AppliedLine } from '../marketplace/ModelActions';
 import { BUILDER_PATH, builderUrl } from '../../features/marketplace/paths';
@@ -304,6 +305,8 @@ function FromModel({ projectId, project }: { projectId: number; project: string 
       {t('agentBuilder.fromModel.builder')}
     </Link>
   );
+  // The versions of the chosen model; nothing is applied before they are read.
+  const ready = versions.isSuccess;
   return (
     <section className={styles.section} aria-labelledby={id}>
       <h2 id={id} className={styles.sectionTitle}>
@@ -319,9 +322,17 @@ function FromModel({ projectId, project }: { projectId: number; project: string 
         />
       )}
       {models.isSuccess && chosen === null && (
-        <p className={styles.hint}>
-          {t('agentBuilder.fromModel.none')} {builderLink}
-        </p>
+        <EmptyState
+          icon="folder"
+          compact
+          reason={t('agentBuilder.fromModel.none')}
+          hints={[t('agentBuilder.fromModel.noneHint')]}
+          action={
+            <Link to={BUILDER_PATH} className={controls.primary}>
+              {t('agentBuilder.fromModel.builder')}
+            </Link>
+          }
+        />
       )}
       {chosen !== null && v !== null && (
         <>
@@ -343,24 +354,40 @@ function FromModel({ projectId, project }: { projectId: number; project: string 
                 </option>
               ))}
             </SelectField>
-            <SelectField
-              label={t('agentBuilder.fromModel.version')}
-              value={String(v)}
-              onChange={(x) => {
-                setVersion(Number(x));
-                setApplied(null);
-                apply.reset();
-              }}
-            >
-              {(versions.isSuccess ? versions.data.versions.map((x) => x.version) : [chosen.latest_version]).map((n) => (
-                <option key={n} value={String(n)}>
-                  {t('models.versionN', { version: n })}
-                </option>
-              ))}
-            </SelectField>
+            {ready ? (
+              <SelectField
+                label={t('agentBuilder.fromModel.version')}
+                value={String(v)}
+                onChange={(x) => {
+                  setVersion(Number(x));
+                  setApplied(null);
+                  apply.reset();
+                }}
+              >
+                {versions.data.versions.map((x) => (
+                  <option key={x.version} value={String(x.version)}>
+                    {t('models.versionN', { version: x.version })}
+                  </option>
+                ))}
+              </SelectField>
+            ) : (
+              versions.isPending && (
+                <p className={styles.hint} role="status">
+                  {t('agentBuilder.fromModel.versionsLoading')}
+                </p>
+              )
+            )}
           </div>
-          {versions.isError && <Denied error={versions.error} />}
+          {versions.isError && (
+            <QueryError
+              error={versions.error}
+              onRetry={() => {
+                void versions.refetch();
+              }}
+            />
+          )}
           <div className={styles.actions}>
+            {ready && (
             <button
               type="button"
               className={controls.primary}
@@ -378,14 +405,18 @@ function FromModel({ projectId, project }: { projectId: number; project: string 
                 );
               }}
             >
-              {apply.isPending ? t('agentBuilder.compiling') : t('agentBuilder.fromModel.apply')}
+              {apply.isPending ? t('agentBuilder.fromModel.applying') : t('agentBuilder.fromModel.apply')}
             </button>
+            )}
             {builderLink}
           </div>
           {apply.isError && <Denied error={apply.error} />}
-          <div role="status" className={styles.result} ref={result} tabIndex={-1}>
-            {applied !== null && <AppliedLine project={project} compiled={applied} />}
-          </div>
+          {/* The answer takes the focus (and so is read); not a live region too. */}
+          {applied !== null && (
+            <div className={styles.result} ref={result} tabIndex={-1}>
+              <AppliedLine project={project} compiled={applied} />
+            </div>
+          )}
         </>
       )}
     </section>

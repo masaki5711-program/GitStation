@@ -22,8 +22,12 @@ export function ZipButton({
   name,
   fetchZip,
   primary = false,
+  ariaLabel,
 }: {
   label: string;
+  /** The accessible name when the visible label alone is ambiguous (it must
+   * contain the visible label, WCAG 2.5.3). */
+  ariaLabel?: string;
   /** The file name the download gets. */
   name: string;
   fetchZip: () => Promise<Blob>;
@@ -51,20 +55,23 @@ export function ZipButton({
       });
   };
   return (
-    <span className={styles.zip}>
-      <button
-        type="button"
-        className={primary ? controls.primary : controls.button}
-        aria-disabled={busy ? 'true' : undefined}
-        onClick={click}
-      >
-        {busy ? t('models.zip.busy') : label}
-      </button>
-      <span role="status" className={styles.statusLine}>
-        {done}
-      </span>
+    <div>
+      <div className={styles.zip}>
+        <button
+          type="button"
+          className={primary ? controls.primary : controls.button}
+          aria-disabled={busy ? 'true' : undefined}
+          aria-label={busy || ariaLabel === undefined ? undefined : ariaLabel}
+          onClick={click}
+        >
+          {busy ? t('models.zip.busy') : label}
+        </button>
+        <span role="status" className={styles.statusLine}>
+          {done}
+        </span>
+      </div>
       {error !== null && <Denied error={error} />}
-    </span>
+    </div>
   );
 }
 

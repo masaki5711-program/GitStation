@@ -192,6 +192,9 @@ function Builder({ initial, editing }: { initial: Choice; editing: Editing | nul
   const key = source === null ? null : sourceKey(source);
   const preview = useBuilderPreview();
   const [previewed, setPreviewed] = useState<{ key: string; body: ModelPreview } | null>(null);
+  // Counts the checks the person pressed: the build's heading takes the focus
+  // only after one of them (never when a saved version merely loads).
+  const [checks, setChecks] = useState(0);
   const current = previewed !== null && previewed.key === key ? previewed.body : null;
   // The saved version that holds exactly this choice (apply needs one).
   const [saved, setSaved] = useState<{ id: number; name: string; version: number; key: string } | null>(() => {
@@ -244,7 +247,7 @@ function Builder({ initial, editing }: { initial: Choice; editing: Editing | nul
         {source === null ? (
           <p className={styles.next}>{t('modelBuilder.chooseBaseFirst')}</p>
         ) : (
-          <div className={styles.actions}>
+          <div className={styles.actions} aria-busy={preview.isPending ? 'true' : undefined}>
             <button
               type="button"
               className={current === null ? controls.primary : controls.button}
@@ -254,6 +257,7 @@ function Builder({ initial, editing }: { initial: Choice; editing: Editing | nul
                 preview.mutate(source, {
                   onSuccess: (body) => {
                     setPreviewed({ key, body });
+                    setChecks((n) => n + 1);
                   },
                 });
               }}
@@ -263,11 +267,15 @@ function Builder({ initial, editing }: { initial: Choice; editing: Editing | nul
             {current === null && <span className={styles.next}>{t('modelBuilder.checkFirst')}</span>}
           </div>
         )}
+        {/* Always mounted, so the wait is announced when it starts. */}
+        <p role="status" className={styles.srOnly}>
+          {preview.isPending ? t('modelBuilder.checking') : ''}
+        </p>
         {preview.isError && <Denied error={preview.error} />}
       </section>
       {current !== null && source !== null && key !== null && (
         <>
-          <BuildResult body={current} choice={choice} />
+          <BuildResult body={current} choice={choice} focusKey={checks} />
           <ActionsStep
             source={source}
             sourceKey={key}
@@ -597,12 +605,12 @@ function PinnedStep({ pinned }: { pinned: PinnedPart[] }) {
 /** The build: what differs from the base, the warnings, the parts with
  * their marks, the files and the lock digest. Its heading takes the focus
  * when a new build arrives (so it is heard). */
-function BuildResult({ body, choice }: { body: ModelPreview; choice: Choice }) {
+function BuildResult({ body, choice, focusKey }: { body: ModelPreview; choice: Choice; focusKey: number }) {
   const { t, i18n } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    heading.current?.focus();
-  }, [body]);
+    if (focusKey > 0) heading.current?.focus();
+  }, [focusKey]);
   const community = body.parts.filter((p) => tierOfSlug(p.slug) === 'community');
   const widening = body.parts.filter((p) => p.capabilities.includes('permissions'));
   const userPicked = body.selection.filter((s) => s.selected_by === 'user');

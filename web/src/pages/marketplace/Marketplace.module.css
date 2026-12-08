@@ -326,8 +326,9 @@
 
 .box {
   flex: none;
-  width: var(--gs-space-5);
-  height: var(--gs-space-5);
+  /* 24 px: the target size of WCAG 2.2 SC 2.5.8. */
+  width: var(--gs-space-6);
+  height: var(--gs-space-6);
   margin: 0;
   accent-color: var(--gs-color-action);
 }
@@ -480,4 +481,8 @@
   font-size: var(--gs-font-size-md);
   font-weight: var(--gs-font-weight-semibold);
   overflow-wrap: anywhere;
+}
+
+.srOnly {
+  composes: srOnly from '../../components/controls.module.css';
 }

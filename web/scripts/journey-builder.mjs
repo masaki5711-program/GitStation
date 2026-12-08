@@ -11,6 +11,17 @@ import { runJourney } from './journey-agent-fake.mjs';
 
 await runJourney('journey-builder', async (page, base, { check, problems, noSideScroll }) => {
   const h1 = (name) => page.getByRole('heading', { level: 1, name }).waitFor({ timeout: 10_000 });
+  /** At a narrow width the primary actions stay on screen: scrolled to, fully inside the viewport's width. */
+  const reachable = async (step, locators) => {
+    const width = page.viewportSize()?.width ?? 0;
+    for (const [label, loc] of locators) {
+      await loc.scrollIntoViewIfNeeded();
+      const box = await loc.boundingBox();
+      if (box === null || box.x < 0 || box.x + box.width > width + 0.5 || box.width < 24 || box.height < 24) {
+        problems.push(`${step}: ${label} is not reachable at ${width}px (${JSON.stringify(box)})`);
+      }
+    }
+  };
 
   // 1. The catalog says the tier in words.
   await page.goto(`${base}/-/marketplace`, { waitUntil: 'networkidle' });
@@ -66,6 +77,14 @@ await runJourney('journey-builder', async (page, base, { check, problems, noSide
   await check('b05-saved-applied');
   await page.setViewportSize({ width: 375, height: 800 });
   await noSideScroll('b05-builder-375');
+  await reachable('b05-builder-375', [
+    ['Check', page.getByRole('button', { name: 'Check', exact: true })],
+    ['Save as version 2', page.getByRole('button', { name: 'Save as version 2 of "Journey model"' })],
+    ['Save as a new model', page.getByRole('button', { name: 'Save as a new model' })],
+    ['Download the ZIP', page.getByRole('button', { name: 'Download the ZIP' })],
+    ['Open the merge request', page.getByRole('button', { name: 'Open the merge request' })],
+  ]);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/b05-builder-375.png`, fullPage: true });
   await page.setViewportSize({ width: 1100, height: 800 });
 
   // 7. My models: versions, archive after the confirm.
@@ -85,6 +104,12 @@ await runJourney('journey-builder', async (page, base, { check, problems, noSide
   await check('b08-archived');
   await page.setViewportSize({ width: 375, height: 800 });
   await noSideScroll('b08-models-375');
+  await reachable('b08-models-375', [
+    ['Build an agent', page.getByRole('link', { name: 'Build an agent' }).first()],
+    ['Open in the builder', page.getByRole('link', { name: 'Open in the builder: Journey model' })],
+    ['Show the versions', page.getByRole('button', { name: /Show the versions|Hide the versions/ })],
+  ]);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/b08-models-375.png`, fullPage: true });
 
   // 8. The archived model opens in the builder read-only for new versions.
   await page.setViewportSize({ width: 1100, height: 800 });

@@ -309,6 +309,28 @@ describe('the builder', () => {
     });
   });
 
+  it('the wait for a check is announced in a region that is always there', async () => {
+    let release: (r: Response) => void = () => undefined;
+    await openBuilder({
+      'POST /api/v1/agent-builder/preview': () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    });
+    await compose();
+    const region = screen
+      .getAllByRole('status')
+      .find((el) => el.closest('section')?.getAttribute('aria-labelledby') === 'builder-check');
+    expect(region?.textContent).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: '確かめる' }));
+    await waitFor(() => {
+      expect(region?.textContent).toBe('組み立てています…');
+    });
+    release(json(200, PREVIEW));
+    await screen.findByRole('heading', { name: '組み立ての結果' });
+    expect(region?.textContent).toBe('');
+  });
+
   it('a refused build, no bases and a missing version are said in words', async () => {
     await openBuilder({
       'POST /api/v1/agent-builder/preview': () =>
@@ -385,7 +407,8 @@ describe('My models', () => {
     expect(within(table).getAllByRole('row')).toHaveLength(4);
     const row = within(table).getByRole('rowheader', { name: '版 2' }).closest('tr');
     if (row === null) throw new Error('row');
-    fireEvent.click(within(row).getByRole('button', { name: 'ZIP' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'ZIP: 版 2' }));
+    expect(within(activeSection).getByRole('button', { name: 'ZIP: My reviewer' })).toBeTruthy();
     await waitFor(() => {
       expect(server.to('GET', '/api/v1/user/agent-models/1/versions/2/export.zip')).toHaveLength(1);
     });
@@ -513,6 +536,24 @@ describe('the project’s agent settings: apply from My models', () => {
     expect(await screen.findByText('acme/forge-web に MR !31 を作りました。人の承認を待ちます。')).toBeTruthy();
     expect(server.to('POST', '/api/v1/user/agent-models/1/versions/2/apply')[0]?.body).toEqual({ project_id: 7 });
     expect(await violations(document.body)).toEqual([]);
+  });
+
+  it('nothing is applied before the versions are read; a failed read offers a retry', async () => {
+    let fail = true;
+    const server = mockServer(
+      projectRoutes({
+        'GET /api/v1/user/agent-models': () => json(200, { models: [MODEL] }),
+        'GET /api/v1/user/agent-models/1/versions': () =>
+          fail ? apiError(500, '版を読めませんでした。', 'req-ver-1') : json(200, { versions: VERSIONS }),
+      }),
+    );
+    await renderApp({ fetch: server.fetch, path: '/acme/forge-web/-/settings/agent', lang: 'ja' });
+    expect(await screen.findByText('版を読めませんでした。')).toBeTruthy();
+    expect(screen.getByText('req-ver-1')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'この版で MR を作る' })).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'もう一度試す' }));
+    expect(await screen.findByRole('button', { name: 'この版で MR を作る' })).toBeTruthy();
   });
 
   it('no model yet: a line with the way to the builder; the generate flow stays', async () => {

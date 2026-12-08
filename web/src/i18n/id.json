@@ -2607,7 +2607,10 @@
       "builder": "Rakit di pembuat marketplace",
       "model": "Model",
       "version": "Versi",
-      "apply": "Buka merge request dengan versi ini"
+      "apply": "Buka merge request dengan versi ini",
+      "applying": "Membuka merge request…",
+      "noneHint": "Rakit dari basis di pembuat marketplace lalu simpan: Anda bisa memilihnya di sini.",
+      "versionsLoading": "Membaca versi…"
     }
   },
   "aiAdvice": {
@@ -2893,7 +2896,9 @@
     "zip": {
       "label": "ZIP",
       "busy": "Membuat ZIP…",
-      "done": "{{name}} diunduh."
+      "done": "{{name}} diunduh.",
+      "of": "ZIP: {{name}}",
+      "ofVersion": "ZIP: versi {{version}}"
     },
     "apply": {
       "open": "Terapkan ke proyek",

@@ -2607,7 +2607,10 @@
       "builder": "Build one in the marketplace builder",
       "model": "Model",
       "version": "Version",
-      "apply": "Open the merge request with this version"
+      "apply": "Open the merge request with this version",
+      "applying": "Opening the merge request…",
+      "noneHint": "Build one from a base in the marketplace builder and save it: you can pick it here.",
+      "versionsLoading": "Reading the versions…"
     }
   },
   "aiAdvice": {
@@ -2893,7 +2896,9 @@
     "zip": {
       "label": "ZIP",
       "busy": "Building the ZIP…",
-      "done": "Downloaded {{name}}."
+      "done": "Downloaded {{name}}.",
+      "of": "ZIP: {{name}}",
+      "ofVersion": "ZIP: version {{version}}"
     },
     "apply": {
       "open": "Apply to a project",

@@ -60,9 +60,12 @@ export function ModelsScreen() {
           </Link>
         }
       />
-      <p role="status" className={styles.statusLine} ref={status} tabIndex={-1}>
-        {archived}
-      </p>
+      {/* The answer takes the focus (and so is read); not a live region too. */}
+      {archived !== '' && (
+        <p className={styles.statusLine} ref={status} tabIndex={-1}>
+          {archived}
+        </p>
+      )}
       {models.isPending && <SkeletonList rows={3} />}
       {models.isError && (
         <QueryError
@@ -209,6 +212,7 @@ function ModelCard({
         {digest !== null && (
           <ZipButton
             label={t('models.zip.label')}
+            ariaLabel={t('models.zip.of', { name: model.name })}
             name={zipName(digest)}
             fetchZip={() => versionZip(api, model.id, latest)}
           />
@@ -286,6 +290,7 @@ function Versions({ model, onApply }: { model: AgentModel; onApply: ((version: n
                   </Link>
                   <ZipButton
                     label={t('models.zip.label')}
+                    ariaLabel={t('models.zip.ofVersion', { version: v.version })}
                     name={zipName(v.lock_digest)}
                     fetchZip={() => versionZip(api, model.id, v.version)}
                   />
