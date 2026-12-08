@@ -585,6 +585,15 @@
     "word": "fixed"
   },
   {
+    "action": "AgentCommunityPolicySet",
+    "method": "PUT",
+    "path": "/api/v1/admin/agent-community-policy",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
     "action": "AutoMergeFullAutoManage",
     "method": "PUT",
     "path": "/api/v1/admin/auto-merge/allow-full-auto",
@@ -858,6 +867,15 @@
     "action": "AgentBuilderPreview",
     "method": "POST",
     "path": "/api/v1/agent-builder/preview",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "AgentCommunityPolicyRead",
+    "method": "GET",
+    "path": "/api/v1/agent-community-policy",
     "people_only": false,
     "public": false,
     "scope": "fixed",
@@ -1921,6 +1939,15 @@
     "method": "GET",
     "path": "/api/v1/projects/{id}/merge-requests/{iid}/act-as-confirmation",
     "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "MergeRequestRead",
+    "method": "GET",
+    "path": "/api/v1/projects/{id}/merge-requests/{iid}/agent-lock",
+    "people_only": false,
     "public": false,
     "scope": "fixed",
     "word": "fixed"

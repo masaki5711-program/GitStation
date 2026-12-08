@@ -52,6 +52,7 @@ use crate::body::param_invalid;
 use crate::registry::{Dispatched, QueryParam, WriteParts};
 use crate::routes::write::{bounded, json, no_store};
 
+mod agent_lock;
 mod ai_draft;
 mod ai_review;
 // Plan 22 stage 1: the auto-merge AI risk record (shadow).
@@ -141,6 +142,10 @@ pub use settings::{
     MergeSettingsViewerBody, PutCodeownersEnforcement, PutMergeSettings, SettingsChangeOf,
     SettingsProject, CODEOWNERS as CODEOWNERS_ENFORCEMENT, MAX_BODY as SETTINGS_MAX_BODY,
     SETTINGS as MERGE_SETTINGS,
+};
+// Plan 16 §11.5 P4: the "unreviewed parts" band.
+pub use agent_lock::{
+    agent_lock, MergeRequestAgentLockBody, AGENT_LOCK as MR_AGENT_LOCK, AGENT_LOCK_OF,
 };
 pub use status::{
     status, MergeRequestStatusBody, StatusApprovalBody, StatusApprovalsBody, StatusCheckBody,

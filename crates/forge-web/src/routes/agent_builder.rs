@@ -174,6 +174,10 @@ pub struct UpdatesBody {
     /// `AgentBuilderCompile`, a person and a Developer). A hint for the
     /// screen's button; the route decides again.
     pub can_update: bool,
+    /// Plan 16 §11.5 P4: the community (unreviewed) part versions the lock
+    /// at the default branch's tip pins, `slug@version` (empty: none, or no
+    /// lock). Such a configuration is never merged automatically.
+    pub locked_community: Vec<String>,
 }
 
 /// `POST …/update` (202).
@@ -865,7 +869,15 @@ pub async fn updates(state: AppState, request: Dispatched<ProjectCtx>) -> Respon
     drop(request.into_write());
     let built = async {
         let target = target?;
-        let planned = marketplace(&state)?
+        let market = marketplace(&state)?;
+        // Plan 16 §11.5 P4: the "unreviewed parts" band of the lock view.
+        let locked_community = market
+            .lock_tiers_at_tip(target.repository.id)
+            .await
+            .map_err(|e| e.with_context("project_id", target.project.get()))?
+            .map(|t| t.community)
+            .unwrap_or_default();
+        let planned = market
             .plan_update(target.project, target.repository.id, None)
             .await;
         match planned {
@@ -875,6 +887,7 @@ pub async fn updates(state: AppState, request: Dispatched<ProjectCtx>) -> Respon
                 parts: update_parts(&plan),
                 preview: Some(preview_body(&plan.build)),
                 can_update,
+                locked_community,
             }),
             Err(e) => match not_needed_reason(&e) {
                 Some(reason) => json(UpdatesBody {
@@ -883,6 +896,7 @@ pub async fn updates(state: AppState, request: Dispatched<ProjectCtx>) -> Respon
                     parts: Vec::new(),
                     preview: None,
                     can_update,
+                    locked_community,
                 }),
                 None => Err(e.with_context("project_id", target.project.get())),
             },

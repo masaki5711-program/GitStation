@@ -186,6 +186,8 @@
   { "action": "AgentModelSave", "allow": 3, "deny": 24, "public": false, "git_operation": false },
   { "action": "AgentModelArchive", "allow": 2, "deny": 20, "public": false, "git_operation": false },
   { "action": "AgentModelApply", "allow": 3, "deny": 21, "public": false, "git_operation": false },
+  { "action": "AgentCommunityPolicyRead", "allow": 4, "deny": 16, "public": false, "git_operation": false },
+  { "action": "AgentCommunityPolicySet", "allow": 1, "deny": 23, "public": false, "git_operation": false },
   { "action": "RuleInjectLesson", "allow": 2, "deny": 28, "public": false, "git_operation": false },
   { "action": "PortalWidgetRead", "allow": 5, "deny": 32, "public": false, "git_operation": false }
 ]

@@ -11,6 +11,8 @@ pub mod agent_builder;
 pub mod agent_models;
 // Plan 16 A5: the agent marketplace.
 pub mod agent_parts;
+// Plan 16 §11.5 P4: the instance's community-part policy.
+pub mod agent_policy;
 // Plan 16 §11.2 P1: browser part authoring.
 pub mod assets;
 pub mod auth;
