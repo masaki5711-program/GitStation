@@ -431,7 +431,25 @@
     "user": "Pengguna",
     "kindHuman": "Orang",
     "kindBot": "Bot",
-    "kindService": "Akun layanan"
+    "kindService": "Akun layanan",
+    "community": {
+      "title": "Komponen komunitas (belum ditinjau)",
+      "explain": "Komponen komunitas adalah komponen agen yang diterbitkan pembuatnya sendiri, tanpa tinjauan. Di sini Anda dapat melarangnya di seluruh server.",
+      "nowAllowed": "Sekarang: diizinkan",
+      "nowForbidden": "Sekarang: dilarang",
+      "neverChanged": "(bawaan; belum pernah diubah)",
+      "changed": "(terakhir diubah {{at}})",
+      "published": "Versi komponen belum ditinjau yang terbit: {{n}}",
+      "forbid": "Larang",
+      "allow": "Izinkan",
+      "forbidTitle": "Larang komponen komunitas?",
+      "allowTitle": "Izinkan komponen komunitas?",
+      "forbidImpact": "Ada {{n}} versi komponen belum ditinjau yang terbit. Selama dilarang, menerbitkan komponen belum ditinjau serta merakit, menyimpan, atau menerapkannya di builder semuanya ditolak (FG-AGENT-0026).",
+      "forbidLocks": "agent.lock.json yang memakai komponen belum ditinjau akan gagal di forge/agent-lock sejak pemeriksaan berikutnya. Versi yang sudah terbit tidak dihapus.",
+      "allowImpact": "Jika diizinkan, komponen belum ditinjau dapat diterbitkan dan dipakai lagi. Merge request yang memakainya tidak pernah digabung otomatis: seseorang harus menyetujuinya.",
+      "forbiddenDone": "Komponen komunitas sekarang dilarang.",
+      "allowedDone": "Komponen komunitas sekarang diizinkan."
+    }
   },
   "members": {
     "add": "Tambah anggota",
@@ -2502,6 +2520,12 @@
     "tier": {
       "official": "Resmi",
       "community": "Belum ditinjau"
+    },
+    "unreviewedBand": {
+      "title": "Berisi komponen belum ditinjau — tidak digabung otomatis",
+      "why": "agent.lock.json ini memakai {{n}} komponen komunitas yang belum ditinjau siapa pun. Periksa isinya, lalu seseorang menyetujui dan menggabungkannya.",
+      "listLabel": "Komponen belum ditinjau",
+      "forbidden": "Administrator telah melarang komponen komunitas, sehingga forge/agent-lock gagal. Ganti dengan komponen resmi."
     }
   },
   "agentBuilder": {

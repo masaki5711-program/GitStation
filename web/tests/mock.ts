@@ -110,6 +110,9 @@ const defaults: Record<string, Handler> = {
   // Plan 16 §11.4 P3: the project's agent settings read the caller's own
   // models ("Apply from My models"): none unless a test gives some.
   'GET /api/v1/user/agent-models': () => json(200, { models: [] }),
+  // Plan 16 §11.5 P4: community parts allowed (the default; never changed).
+  'GET /api/v1/agent-community-policy': () =>
+    json(200, { forbidden: false, changed: null, published_community_versions: 0, updated: false }),
   'GET /api/v1/projects/7/org-bindings': () => json(200, NO_ORG_BINDINGS),
   'GET /api/v1/groups/3/org-bindings': () => json(200, NO_ORG_BINDINGS),
 };

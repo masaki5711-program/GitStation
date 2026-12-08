@@ -431,7 +431,25 @@
     "user": "User",
     "kindHuman": "Person",
     "kindBot": "Bot",
-    "kindService": "Service account"
+    "kindService": "Service account",
+    "community": {
+      "title": "Community (unreviewed) parts",
+      "explain": "Community parts are agent parts their authors published alone, without review. Here you can forbid them on the whole server.",
+      "nowAllowed": "Now: allowed",
+      "nowForbidden": "Now: forbidden",
+      "neverChanged": "(the default; never changed)",
+      "changed": "(last changed {{at}})",
+      "published": "Unreviewed part versions published: {{n}}",
+      "forbid": "Forbid",
+      "allow": "Allow",
+      "forbidTitle": "Forbid community parts?",
+      "allowTitle": "Allow community parts?",
+      "forbidImpact": "{{n}} unreviewed part version(s) are published. While forbidden, publishing an unreviewed part and building, saving or applying one in the builder are all refused (FG-AGENT-0026).",
+      "forbidLocks": "An agent.lock.json that uses an unreviewed part fails forge/agent-lock from its next check. Published versions are not removed.",
+      "allowImpact": "Allowed, unreviewed parts can be published and used again. A merge request that uses one is never merged automatically: a person approves it.",
+      "forbiddenDone": "Community parts are now forbidden.",
+      "allowedDone": "Community parts are now allowed."
+    }
   },
   "members": {
     "add": "Add a member",
@@ -2502,6 +2520,12 @@
     "tier": {
       "official": "Official",
       "community": "Unreviewed"
+    },
+    "unreviewedBand": {
+      "title": "Contains unreviewed parts — not merged automatically",
+      "why": "This agent.lock.json uses {{n}} community part(s) nobody reviewed. Check them, then a person approves and merges.",
+      "listLabel": "Unreviewed parts",
+      "forbidden": "An administrator has forbidden community parts, so forge/agent-lock fails. Replace them with official parts."
     }
   },
   "agentBuilder": {

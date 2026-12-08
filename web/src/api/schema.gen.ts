@@ -737,6 +737,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/agent-community-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Forbid or allow community (unreviewed) agent parts on the whole instance ({"forbidden": bool}); audited when it changes (updated=true). While forbidden, publishing a community part (tag, browser, gstn part publish --community) and building, previewing, saving or applying with one is 409 FG-AGENT-0026, and forge/agent-lock fails a lock that pins one. An administrator, a person in a web session only (a token, an agent, a service account or a bot: 403) */
+        put: operations["put_api_v1_admin_agent_community_policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/auto-merge/allow-full-auto": {
         parameters: {
             query?: never;
@@ -1130,6 +1147,23 @@ export interface paths {
         put?: never;
         /** The agent builder's Dry-Run without a project ({"source": {"base": "slug@version", "overrides"?: {slot: require|null}, "additions"?: [require]} or {"selection": [{"slug", "version"}]}}): the base verified and resolved to the newest stable versions in its ranges, every part verified (digest, signature, tier) and built (forge-agent compile; the lock names no project): the pinned selection, each part's capabilities, the lock and the files. Writes nothing. Every signed-in account, read_api; 60 a minute (429 FG-WEB-0010); 422 FG-AGENT-0008 for a source that cannot be built, 409 FG-AGENT-0006 for a revoked version */
         post: operations["post_api_v1_agent_builder_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-community-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether community (unreviewed) agent parts are forbidden on this instance, who changed it last and when (null: never, allowed), and how many community versions are published now. Every signed-in account, read_api */
+        get: operations["get_api_v1_agent_community_policy"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2702,6 +2736,23 @@ export interface paths {
         };
         /** What the act-as confirmation screen shows: the merge request, its head and the target's tip, whether sha is the head, the receiving integration (a person's web session; the intent's action allowed for them) */
         get: operations["get_api_v1_projects_id_merge_requests_iid_act_as_confirmation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/merge-requests/{iid}/agent-lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The agent lock (.gitstation/agent.lock.json) at the source branch's tip, by tier: how many part versions it pins, the community (unreviewed) ones as slug@version, unreviewed=true when it holds one (auto-merge then leaves the merge request to a person) and whether the instance forbids community parts now (forge/agent-lock fails such a lock, FG-AGENT-0026). Read only; head_sha null when the branch is gone (as the repository browse API) */
+        get: operations["get_api_v1_projects_id_merge_requests_iid_agent_lock"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6346,6 +6397,23 @@ export interface components {
             path: string;
             ref: components["schemas"]["RevBody"];
         };
+        /** @description The instance's community-part policy. */
+        CommunityPolicyBody: {
+            changed: null | components["schemas"]["PolicyChangeBody"];
+            /**
+             * @description Community parts are forbidden: publishing, building, saving and
+             *     applying with one is FG-AGENT-0026, and `forge/agent-lock` fails a
+             *     lock that pins one.
+             */
+            forbidden: boolean;
+            /**
+             * Format: int64
+             * @description Community part versions published and not revoked now.
+             */
+            published_community_versions: number;
+            /** @description This request changed it (`PUT` only; `false` on `GET`). */
+            updated: boolean;
+        };
         /** @description `POST /api/v1/community-parts/{user}/{name}/versions`. */
         CommunityPublishBody: {
             /**
@@ -8474,6 +8542,31 @@ export interface components {
             target_branch: string;
             viewer: components["schemas"]["QueueViewerBody"];
         };
+        /** @description The source branch's agent lock, by tier. */
+        MergeRequestAgentLockBody: {
+            /**
+             * @description The instance forbids community parts now: `forge/agent-lock` fails
+             *     such a lock (FG-AGENT-0026).
+             */
+            community_forbidden: boolean;
+            /** @description The community (unreviewed) part versions, `slug@version`. */
+            community_parts: string[];
+            /** @description The commit has `.gitstation/agent.lock.json`. */
+            has_lock: boolean;
+            /** @description The source branch's tip read (`null`: the branch is gone). */
+            head_sha: string | null;
+            /** Format: int64 */
+            iid: number;
+            /** @description Every part version the lock pins. */
+            parts: number;
+            /** @description The lock parses (`false`: `forge/agent-lock` fails it). */
+            readable: boolean;
+            /**
+             * @description The lock holds a community part: auto-merge leaves this merge
+             *     request to a person (`forge/risk` keeps `agent_config` a stop).
+             */
+            unreviewed: boolean;
+        };
         /** @description A merge request's auto-merge. */
         MergeRequestAutoMergeBody: {
             /** @description The auto-merge principal acts in this mode. */
@@ -9310,6 +9403,13 @@ export interface components {
         PipelineScheduleList: {
             schedules: components["schemas"]["PipelineScheduleBody"][];
         };
+        /** @description Who changed the policy last, and when. */
+        PolicyChangeBody: {
+            /** @description UTC, RFC 3339. */
+            at: string | null;
+            /** Format: int64 */
+            by: number;
+        };
         /**
          * @description Where an inline discussion sits: a line of one side of one version's
          *     diff (`GET …/versions/{version}/diff`).
@@ -9601,6 +9701,11 @@ export interface components {
              *     comes back by itself at the expiry).
              */
             for_minutes?: number | null;
+        };
+        /** @description `PUT /api/v1/admin/agent-community-policy`. */
+        PutCommunityPolicy: {
+            /** @description Forbid community (unreviewed) parts on the whole instance. */
+            forbidden: boolean;
         };
         /** @description `PUT /api/v1/user/approval-delegation`. */
         PutDelegation: {
@@ -11329,6 +11434,12 @@ export interface components {
              *     screen's button; the route decides again.
              */
             can_update: boolean;
+            /**
+             * @description Plan 16 §11.5 P4: the community (unreviewed) part versions the lock
+             *     at the default branch's tip pins, `slug@version` (empty: none, or no
+             *     lock). Such a configuration is never merged automatically.
+             */
+            locked_community: string[];
             /** @description Each locked part and what the update picks (empty when not available). */
             parts: components["schemas"]["UpdatePartBody"][];
             preview: null | components["schemas"]["BuildPreviewBody"];
@@ -13113,6 +13224,39 @@ export interface operations {
             };
         };
     };
+    put_api_v1_admin_agent_community_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutCommunityPolicy"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommunityPolicyBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     put_api_v1_admin_auto_merge_allow_full_auto: {
         parameters: {
             query?: never;
@@ -14074,6 +14218,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelPreviewBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_agent_community_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommunityPolicyBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */
@@ -18050,6 +18223,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfirmationBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_merge_requests_iid_agent_lock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+                iid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeRequestAgentLockBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */
