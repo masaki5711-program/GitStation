@@ -19158,6 +19158,82 @@
         "x-forge-action": "WebShell"
       }
     },
+    "/-/marketplace/-/builder": {
+      "get": {
+        "operationId": "get_marketplace_builder",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: build an agent model from a base",
+        "x-forge-action": "WebShell"
+      },
+      "head": {
+        "operationId": "head_marketplace_builder",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: build an agent model from a base",
+        "x-forge-action": "WebShell"
+      }
+    },
+    "/-/marketplace/-/models": {
+      "get": {
+        "operationId": "get_marketplace_models",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: the caller's own agent models",
+        "x-forge-action": "WebShell"
+      },
+      "head": {
+        "operationId": "head_marketplace_models",
+        "responses": {
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "security": [],
+        "summary": "SPA shell: the caller's own agent models",
+        "x-forge-action": "WebShell"
+      }
+    },
     "/-/marketplace/{slug}": {
       "get": {
         "operationId": "get_marketplace_slug",
