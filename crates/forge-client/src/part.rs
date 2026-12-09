@@ -387,12 +387,15 @@ fn community_publish(
         let client_ = client(cli, env, io)?;
         let tag = format!("{name}/v{version}");
         let (id, path) = resolve_project(&client_, project, &tag)?;
+        // The resolve route takes a URL tail (short ref name, then a path),
+        // never a full `refs/…` name; the exact check below tells the tag
+        // from a branch or a longer match of the same name.
         let full = format!("refs/tags/{tag}");
         let resolved = match call(
             &client_,
             Method::Get,
             &format!("/api/v1/projects/{id}/repository/resolve"),
-            &[("spec".to_owned(), full.clone())], // clone: compared below
+            &[("spec".to_owned(), tag.clone())], // clone: named in errors below
             None,
         ) {
             Ok(r) => r,
