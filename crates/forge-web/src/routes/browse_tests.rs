@@ -367,6 +367,23 @@ async fn resolve_splits_a_spec_into_the_longest_ref_and_a_path() {
     reason_logged_never(&none, "nope");
 }
 
+/// The spec is a URL tail: a short ref name, never a full `refs/…` name
+/// (`gstn part publish --community` sends the short tag name).
+#[tokio::test]
+async fn resolve_takes_a_short_tag_name_and_refuses_a_full_ref_name() {
+    let r = repo().await;
+    let a = get(&r, &format!("{API}/resolve?spec=v1")).await;
+    assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
+    assert_eq!(a.json()["ref"]["type"], "tag");
+    assert_eq!(a.json()["ref"]["full_name"], "refs/tags/v1");
+    assert_eq!(a.json()["path"], "");
+    for spec in ["refs/tags/v1", "refs%2Ftags%2Fv1", "refs/heads/main"] {
+        let full = get(&r, &format!("{API}/resolve?spec={spec}")).await;
+        assert_eq!(full.status, StatusCode::NOT_FOUND, "{spec}");
+        assert_eq!(full.code(), ErrorCode::RepositoryPathNotResolved.id());
+    }
+}
+
 #[tokio::test]
 async fn tree_lists_one_level_and_refuses_bad_parameters() {
     let r = repo().await;

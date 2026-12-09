@@ -27,21 +27,33 @@ fn server() -> Mock {
                 200,
                 r#"{"namespace_id":3,"kind":"group","canonical_path":"alice/team","moved":false,"project_id":null,"group_id":3,"user_id":null,"remainder":null}"#,
             ),
-            "/api/v1/projects/42/repository/resolve"
-                if query == "spec=refs%2Ftags%2Fnotes%2Fv1.0.0" =>
-            {
+            // Like the real route: the spec is a URL tail (short ref name,
+            // then a path); a full `refs/…` name resolves to nothing.
+            "/api/v1/projects/42/repository/resolve" if query.starts_with("spec=refs%2F") => {
+                Resp::json(
+                    404,
+                    r#"{"error_code":"FG-REPO-0023","user_message":"x","request_id":"req-404"}"#,
+                )
+            }
+            "/api/v1/projects/42/repository/resolve" if query == "spec=notes%2Fv1.0.0" => {
                 Resp::json(
                     200,
                     r#"{"ref":{"type":"tag","name":"notes/v1.0.0","full_name":"refs/tags/notes/v1.0.0","commit":"0123456789abcdef0123456789abcdef01234567"},"path":""}"#,
                 )
             }
-            // A branch of that name is not the tag.
-            "/api/v1/projects/42/repository/resolve"
-                if query == "spec=refs%2Ftags%2Fnotes%2Fv2.0.0" =>
-            {
+            // A branch `notes` with a path is not the tag.
+            "/api/v1/projects/42/repository/resolve" if query == "spec=notes%2Fv2.0.0" => {
                 Resp::json(
                     200,
                     r#"{"ref":{"type":"branch","name":"notes","full_name":"refs/heads/notes","commit":"0123456789abcdef0123456789abcdef01234567"},"path":"v2.0.0"}"#,
+                )
+            }
+            // A branch of exactly the tag's name (branches resolve first)
+            // is not the tag either.
+            "/api/v1/projects/42/repository/resolve" if query == "spec=notes%2Fv3.0.0" => {
+                Resp::json(
+                    200,
+                    r#"{"ref":{"type":"branch","name":"notes/v3.0.0","full_name":"refs/heads/notes/v3.0.0","commit":"0123456789abcdef0123456789abcdef01234567"},"path":""}"#,
                 )
             }
             _ => not_found(),
@@ -112,7 +124,7 @@ fn part_publish_community_checks_project_and_tag_and_never_publishes() {
         after_login(&srv),
         [
             "/api/v1/namespaces/resolve?path=alice%2Fparts",
-            "/api/v1/projects/42/repository/resolve?spec=refs%2Ftags%2Fnotes%2Fv1.0.0",
+            "/api/v1/projects/42/repository/resolve?spec=notes%2Fv1.0.0",
         ]
     );
     let human = sb.run_env(
@@ -153,6 +165,10 @@ fn part_publish_community_refuses_a_missing_tag() {
         // A branch where the tag should be is not the tag.
         (
             ["--project", "alice/parts", "--version", "2.0.0"],
+            "reason=tag_not_found",
+        ),
+        (
+            ["--project", "alice/parts", "--version", "3.0.0"],
             "reason=tag_not_found",
         ),
         (
