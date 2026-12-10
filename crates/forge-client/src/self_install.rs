@@ -212,17 +212,45 @@ pub struct Placed {
     pub mark_kept: bool,
 }
 
+/// Why [`place_exe`] stopped: the kind decides what the person is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceFailureKind {
+    /// The installed gstn.exe is in use (a running gstn).
+    Locked,
+    Other,
+}
+
+/// A failed [`place_exe`]: its kind and the FG-CLI-0020 error.
+#[derive(Debug)]
+pub struct PlaceFailure {
+    pub kind: PlaceFailureKind,
+    pub error: ClientError,
+}
+
+impl From<ClientError> for PlaceFailure {
+    fn from(error: ClientError) -> Self {
+        Self {
+            kind: PlaceFailureKind::Other,
+            error,
+        }
+    }
+}
+
+fn locked(error: ClientError) -> PlaceFailure {
+    PlaceFailure {
+        kind: PlaceFailureKind::Locked,
+        error,
+    }
+}
+
 /// Copy `src` to `<dir>\gstn.exe` beside it first, then swap it in.
-pub fn place_exe(src: &Path, dir: &Path) -> Result<Placed> {
+pub fn place_exe(src: &Path, dir: &Path) -> std::result::Result<Placed, PlaceFailure> {
     std::fs::create_dir_all(dir)
         .map_err(|e| fail(format!("install_dir_unwritable kind={:?}", e.kind())))?;
     let target = dir.join(EXE_NAME);
     let tmp = dir.join(format!("{EXE_NAME}.download-{}", std::process::id()));
     if let Err(e) = std::fs::copy(src, &tmp) {
-        return Err(with_cleanup(
-            fail(format!("copy_failed kind={:?}", e.kind())),
-            &tmp,
-        ));
+        return Err(with_cleanup(fail(format!("copy_failed kind={:?}", e.kind())), &tmp).into());
     }
     // CopyFile carries the Mark-of-the-Web along; the installed copy does
     // without it, as install.ps1's download does.
@@ -236,12 +264,11 @@ pub fn place_exe(src: &Path, dir: &Path) -> Result<Placed> {
     if target.exists() {
         let b = next_backup(&target).map_err(|e| with_cleanup(e, &tmp))?;
         if let Err(e) = std::fs::rename(&target, &b) {
-            let err = if is_locked(&e) {
-                fail("target_locked")
+            return Err(if is_locked(&e) {
+                locked(with_cleanup(fail("target_locked"), &tmp))
             } else {
-                fail(format!("replace_failed kind={:?}", e.kind()))
-            };
-            return Err(with_cleanup(err, &tmp));
+                with_cleanup(fail(format!("replace_failed kind={:?}", e.kind())), &tmp).into()
+            });
         }
         backup = Some(b);
     }
@@ -254,13 +281,18 @@ pub fn place_exe(src: &Path, dir: &Path) -> Result<Placed> {
         } else {
             format!("replace_failed kind={:?}", e.kind())
         };
-        return Err(with_cleanup(
+        let error = with_cleanup(
             fail(format!(
                 "{reason} restored={}",
                 if restored { "yes" } else { "no" }
             )),
             &tmp,
-        ));
+        );
+        return Err(if is_locked(&e) {
+            locked(error)
+        } else {
+            error.into()
+        });
     }
     let replaced = backup.is_some();
     // install.ps1 removes the old exe; one still running stays as the backup.
@@ -315,7 +347,13 @@ fn key_line(line: &str, key: &str) -> Option<String> {
 /// backed up as `config.toml.bak-<stamp>`; written beside it, then renamed.
 pub fn write_config(dir: &Path, base: &str, allow_http: bool, stamp: u64) -> Result<ConfigWrite> {
     let file = dir.join("config.toml");
-    let unwritable = || fail(format!("config_unwritable path={}", file.display()));
+    let unwritable = |e: &std::io::Error| {
+        fail(format!(
+            "config_unwritable kind={:?} path={}",
+            e.kind(),
+            file.display()
+        ))
+    };
     let old = match std::fs::read_to_string(&file) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -352,7 +390,7 @@ pub fn write_config(dir: &Path, base: &str, allow_http: bool, stamp: u64) -> Res
             let mut b = file.as_os_str().to_os_string();
             b.push(format!(".bak-{stamp}"));
             let b = PathBuf::from(b);
-            std::fs::copy(&file, &b).map_err(|_| unwritable())?;
+            std::fs::copy(&file, &b).map_err(|e| unwritable(&e))?;
             backup = Some(b);
             previous_host = old_host.filter(|h| h != base);
             let mut kept: Vec<String> = old
@@ -368,11 +406,13 @@ pub fn write_config(dir: &Path, base: &str, allow_http: bool, stamp: u64) -> Res
     };
     lines.extend(kept);
     let body = lines.join("\n") + "\n";
-    std::fs::create_dir_all(dir).map_err(|_| unwritable())?;
+    std::fs::create_dir_all(dir).map_err(|e| unwritable(&e))?;
     let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, body).map_err(|_| unwritable())?;
-    if std::fs::rename(&tmp, &file).is_err() {
-        return Err(with_cleanup(unwritable(), &tmp));
+    if let Err(e) = std::fs::write(&tmp, body) {
+        return Err(with_cleanup(unwritable(&e), &tmp));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &file) {
+        return Err(with_cleanup(unwritable(&e), &tmp));
     }
     Ok(ConfigWrite::Written {
         backup,
@@ -397,25 +437,27 @@ pub struct SystemPlatform<'e> {
 
 impl Platform for SystemPlatform<'_> {
     fn add_to_user_path(&mut self, dir: &Path) -> Result<bool> {
-        // The system's own PowerShell, not whatever a PATH entry names.
-        let ps = (self.env)("SystemRoot")
-            .filter(|r| !r.is_empty())
-            .map_or_else(
-                || PathBuf::from("powershell.exe"),
-                |r| {
-                    PathBuf::from(r)
-                        .join("System32")
-                        .join("WindowsPowerShell")
-                        .join("v1.0")
-                        .join("powershell.exe")
-                },
-            );
-        run_add_path(&ps, dir, POWERSHELL_TIMEOUT)
+        run_add_path(&powershell_path(self.env)?, dir, POWERSHELL_TIMEOUT)
     }
 
     fn run_setup(&mut self, installed_exe: &Path, io: &mut Io<'_>) -> Result<()> {
         crate::app::setup_for_install(self.env, &installed_exe.to_string_lossy(), io)
     }
+}
+
+/// The system's own PowerShell under `%SystemRoot%`; never a bare
+/// `powershell.exe` looked up through PATH or the current folder.
+pub fn powershell_path(env: EnvFn<'_>) -> Result<PathBuf> {
+    env("SystemRoot")
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| {
+            PathBuf::from(r)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+        })
+        .ok_or_else(|| fail("powershell_not_runnable (SystemRoot is not set)"))
 }
 
 /// Run [`ADD_PATH_SCRIPT`] with `ps` (an argument vector, the folder in an
@@ -543,17 +585,40 @@ pub enum Outcome {
     LoginFailed,
 }
 
+fn yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 fn choose_server(plan: &Plan, io: &mut Io<'_>) -> Result<Url> {
-    let candidate: Option<(Url, &str)> = plan
-        .zone_server
-        .clone()
-        .map(|u| (u, "ダウンロードしたサーバー"))
-        .or_else(|| {
-            plan.config_host
-                .as_deref()
-                .and_then(|h| parse_host(h, true).ok())
-                .map(|u| (u, "今の設定"))
-        });
+    let zone = plan.zone_server.clone();
+    let configured = plan
+        .config_host
+        .as_deref()
+        .and_then(|h| parse_host(h, true).ok());
+    let candidate: Option<(Url, &str)> = match (zone, configured) {
+        // config.toml already names another server: it stays unless the
+        // person explicitly switches (as `gstn setup --server` keeps it).
+        (Some(z), Some(c)) if host_key(&z) != host_key(&c) => {
+            let answer = ask(
+                io,
+                &format!(
+                    "\n今の設定の接続先:         {}\nダウンロードしたサーバー: {}\n\
+                     この PC の gstn は、いま別のサーバーにつながる設定です。ダウンロードしたサーバーに切り替えますか？\n\
+                     切り替えるときは y を入力してください（Enter だけなら今の設定のままです）: ",
+                    host_key(&c),
+                    host_key(&z)
+                ),
+            )?;
+            Some(if yes(&answer) {
+                (z, "ダウンロードしたサーバー")
+            } else {
+                (c, "今の設定")
+            })
+        }
+        (Some(z), _) => Some((z, "ダウンロードしたサーバー")),
+        (None, Some(c)) => Some((c, "今の設定")),
+        (None, None) => None,
+    };
     for _ in 0..URL_ATTEMPTS {
         let typed = match &candidate {
             Some((url, from)) => {
@@ -606,10 +671,23 @@ pub fn install(plan: &Plan, platform: &mut dyn Platform, io: &mut Io<'_>) -> Res
     let server = choose_server(plan, io)?;
     let base = host_key(&server);
     let allow_http = server.scheme() == "http" && !is_loopback(&server);
-    say(io, &format!("\n==> {base} に接続するよう設定します\n"))?;
     if allow_http {
-        say(io, "警告: このサーバーは暗号化されていない http:// です。PC のトークンと git の通信が平文でネットワークを流れます。試験用のサーバーだけで使ってください（config.toml に allow_http = true を書きます）。\n")?;
+        // Never on a bare Enter: the person says yes to plain http.
+        let answer = ask(
+            io,
+            &format!(
+                "\n警告: {base} は暗号化されていない http:// のサーバーです。\
+                 この PC のトークン（パスワードの代わり）と git の中身が、暗号化されずにネットワークを流れます。\
+                 社内の試験用サーバーだけで使ってください（config.toml に allow_http = true を書きます）。\n\
+                 この http:// のサーバーを使いますか？ 使うときは y を入力してください（Enter だけならやめます）: "
+            ),
+        )?;
+        if !yes(&answer) {
+            say(io, "http:// のサーバーは使わないことにしました。インストールをやめます（何も変えていません）。\n")?;
+            return Err(fail("http_declined"));
+        }
     }
+    say(io, &format!("\n==> {base} に接続するよう設定します\n"))?;
     if let Some(h) = plan
         .env_host
         .as_deref()
@@ -633,11 +711,12 @@ pub fn install(plan: &Plan, platform: &mut dyn Platform, io: &mut Io<'_>) -> Res
     } else {
         let placed = match place_exe(&plan.exe, &plan.install_dir) {
             Ok(p) => p,
-            Err(e) => {
-                if e.detail().is_some_and(|d| d.contains("target_locked")) {
-                    say(io, &format!("{} は使われているため置き換えられません。ほかの gstn のウィンドウ（Claude Code が動かしている gstn も）を閉じてから、もう一度実行してください。\n", target.display()))?;
+            Err(f) => {
+                match f.kind {
+                    PlaceFailureKind::Locked => say(io, &format!("{} は使われているため置き換えられません。ほかの gstn のウィンドウ（Claude Code が動かしている gstn も）を閉じてから、もう一度実行してください。\n", target.display()))?,
+                    PlaceFailureKind::Other => {}
                 }
-                return Err(e);
+                return Err(f.error);
             }
         };
         if placed.replaced {

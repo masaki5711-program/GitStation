@@ -47,7 +47,8 @@ gstn は上の 1〜4 と同じことを日本語の案内で行います: 自分
 環境変数で渡す、30 秒まで）、`config.toml` に `host`（http の試験サーバーなら `allow_http = true`）、最後に
 「続けてログインしますか？」で `gstn setup`。サーバーはダウンロードの Mark-of-the-Web（`Zone.Identifier` の `HostUrl=`、
 パスが `/api/v1/clients/gstn/windows-x86_64/binary` のときだけ）、無ければ今の `config.toml`、それも無ければ入力で決め、
-必ず表示して Enter で確かめます。終わりに「Enter キーで閉じます」で待つので、窓はすぐ閉じません。ターミナルからは
+必ず表示して Enter で確かめます（`config.toml` が別のサーバーを指していればそのまま残し、切り替えは y と答えたときだけ。
+localhost 以外の `http://` のサーバーは、平文の警告に y と答えたときだけ使います）。終わりに「Enter キーで閉じます」で待つので、窓はすぐ閉じません。ターミナルからは
 `gstn install`（Windows 専用。ほかの OS では FG-CLI-0020 `reason=not_windows`）。失敗は FG-CLI-0020。インストール済みの
 gstn を引数なしで起動したときは、これまでどおりヘルプです。
 まだ署名がないため、ダブルクリックすると Microsoft Defender SmartScreen が「Windows によって PC が保護されました」と
