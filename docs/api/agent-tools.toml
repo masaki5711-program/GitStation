@@ -711,6 +711,10 @@ gstn = "setup"
 reason = "Connects a PC with a person's browser approval (plan 24); token handling stays out of the agent's tools."
 
 [[excluded]]
+gstn = "install"
+reason = "Installs gstn.exe on a person's Windows PC (interactive console prompts); not an API call."
+
+[[excluded]]
 gstn = "doctor"
 reason = "Checks this PC's stored tokens and Claude Code registration (plan 24 P6): a person's diagnosis of their own PC, about the tokens the agent runs with."
 

@@ -259,6 +259,11 @@ fn dispatch(cli: &Cli, env: EnvFn<'_>, exe: &str, io: &mut Io<'_>) -> Result<()>
         }
         Command::Setup(a) => setup_cmd(cli, a, env, exe, io),
         Command::Doctor => crate::doctor::doctor(cli, env, exe, io),
+        Command::Install => {
+            let plan = crate::self_install::plan_from_env(env, std::path::Path::new(exe), io)?;
+            let mut platform = crate::self_install::SystemPlatform { env };
+            crate::self_install::install(&plan, &mut platform, io).map(|_| ())
+        }
         Command::Auth { command } => auth(cli, command, env, exe, io),
         Command::Device { command } => device(cli, command, env, io),
         Command::Project { command } => hosting::project(cli, command, env, io),
@@ -554,6 +559,17 @@ fn setup_cmd(cli: &Cli, a: &SetupArgs, env: EnvFn<'_>, exe: &str, io: &mut Io<'_
             conn.device_id
         ),
     )
+}
+
+/// `gstn setup` with no options, run in-process by the double-click install
+/// (`exe` is the installed copy: git and Claude Code are pointed at it).
+pub(crate) fn setup_for_install(env: EnvFn<'_>, exe: &str, io: &mut Io<'_>) -> Result<()> {
+    let cli = Cli::try_parse_from(["gstn", "setup"])
+        .map_err(|e| usage(format!("setup_args ({})", first_line(&e.to_string()))))?;
+    let Command::Setup(a) = &cli.command else {
+        return Err(usage("setup_args"));
+    };
+    setup_cmd(&cli, a, env, exe, io)
 }
 
 /// `gstn auth rotate`: renew both PC tokens now when they are due.

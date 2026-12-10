@@ -1,5 +1,8 @@
-// The gstn CLI distribution: first the one-line installer for each shipped
-// target (ADR-0042: a script served at /-/gstn/install.{ps1,sh} that
+// The gstn CLI distribution: first, when Windows is shipped, the easiest
+// path for a beginner (download gstn.exe and double-click it: it installs
+// itself, FG-CLI-0020, and offers gstn setup; with the SmartScreen
+// "More info" → "Run" note, the exe being unsigned), then the one-line
+// installer for each shipped target (ADR-0042: a script served at /-/gstn/install.{ps1,sh} that
 // downloads, checks the SHA-256, adds gstn to PATH and runs `gstn setup`),
 // then, as the secondary path, the binaries themselves (only the targets
 // actually present) with their size and SHA-256 and the manual steps. Since
@@ -14,6 +17,7 @@ import { call } from '../../api/client';
 import { useApi } from '../../api/context';
 import type { components } from '../../api/schema.gen';
 import { CopyButton } from '../../components/CopyButton';
+import controls from '../../components/controls.module.css';
 import { Loading } from '../../components/Loading';
 import { QueryError } from '../../components/QueryError';
 import { formatBytes } from '../../features/labels';
@@ -58,6 +62,7 @@ export function CliDownloads() {
           <p className={styles.hint}>{t('cli.none')}</p>
         ) : (
           <>
+            <WindowsDoubleClick clients={clients.data.items} />
             <Installers clients={clients.data.items} />
             <h3 className={styles.subTitle}>{t('cli.directTitle')}</h3>
             <p className={styles.hint}>{t('cli.directExplain')}</p>
@@ -108,8 +113,34 @@ function Installers({ clients }: { clients: Client[] }) {
           </div>
         );
       })}
+      <p className={styles.hint}>{t('cli.smartScreen')}</p>
+    </>
+  );
+}
+
+const WINDOWS = 'windows-x86_64';
+
+/** Download gstn.exe and double-click it: shown only when Windows is shipped. */
+function WindowsDoubleClick({ clients }: { clients: Client[] }) {
+  const { t } = useTranslation();
+  const windows = clients.find((c) => c.target === WINDOWS);
+  if (windows === undefined) return null;
+  return (
+    <>
+      <h3 className={styles.subTitle}>{t('cli.easyTitle')}</h3>
+      <p className={styles.hint}>{t('cli.easyExplain')}</p>
+      <ol className={styles.steps}>
+        <li>{t('cli.easyStepDownload')}</li>
+        <li>{t('cli.easyStepRun')}</li>
+        <li>{t('cli.easyStepFollow')}</li>
+      </ol>
+      <p>
+        <a href={windows.download_path} download className={controls.primary} data-testid="cli-easy-download">
+          {t('cli.easyDownload')}
+        </a>
+      </p>
       <div className={styles.warning} role="note">
-        <p>{t('cli.smartScreen')}</p>
+        <p>{t('cli.easySmartScreen')}</p>
       </div>
     </>
   );

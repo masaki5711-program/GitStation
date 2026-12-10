@@ -40,8 +40,18 @@ curl -fsSL <base>/-/gstn/install.sh | sh
    Claude Code の MCP も登録されます。成功したら `gstn auth status` を表示します。
    失敗しても gstn は入っていて、あとで `gstn setup`（ブラウザーを開けない PC は `gstn setup --device-code`）を実行すればよい、と表示します。
 
-ブラウザーで直接ダウンロードした `gstn.exe` は、まだ署名がないため Microsoft Defender SmartScreen に止められることがあります
-（1 行インストーラーなら止められません）。また gstn はコマンドで使うツールなので、ダブルクリックしても何も表示されません。
+**Windows のいちばん簡単な方法: `gstn.exe` をダウンロードしてダブルクリック**（`src/self_install.rs`）。
+引数なしでコンソールから起動され、インストール済みの `%LOCALAPPDATA%\Programs\gstn\gstn.exe` 自身でないとき、
+gstn は上の 1〜4 と同じことを日本語の案内で行います: 自分をそこへコピー（前の版は置き換え、使用中なら
+`gstn.exe.old-<n>` に残す）、そのフォルダーをユーザーの PATH に追加（`powershell.exe` に固定のスクリプト、フォルダーは
+環境変数で渡す、30 秒まで）、`config.toml` に `host`（http の試験サーバーなら `allow_http = true`）、最後に
+「続けてログインしますか？」で `gstn setup`。サーバーはダウンロードの Mark-of-the-Web（`Zone.Identifier` の `HostUrl=`、
+パスが `/api/v1/clients/gstn/windows-x86_64/binary` のときだけ）、無ければ今の `config.toml`、それも無ければ入力で決め、
+必ず表示して Enter で確かめます。終わりに「Enter キーで閉じます」で待つので、窓はすぐ閉じません。ターミナルからは
+`gstn install`（Windows 専用。ほかの OS では FG-CLI-0020 `reason=not_windows`）。失敗は FG-CLI-0020。インストール済みの
+gstn を引数なしで起動したときは、これまでどおりヘルプです。
+まだ署名がないため、ダブルクリックすると Microsoft Defender SmartScreen が「Windows によって PC が保護されました」と
+出すことがあります:「詳細情報」→「実行」で進みます（1 行インストーラーならこの確認は出ません）。
 
 手で入れるときは、`gstn`（Windows は `gstn.exe`）を PATH の通った場所に置きます。インストーラーやランタイムは要りません。
 GitStation の画面（設定 → アクセストークン →「CLI（gstn）をダウンロード」）から、Windows（x86_64）と

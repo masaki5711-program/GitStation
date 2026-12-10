@@ -74,6 +74,7 @@ pub mod ops;
 pub mod registry;
 pub mod review;
 pub mod search;
+pub mod self_install;
 /// Plan 24 P4: `gstn setup`, PC token renewal.
 pub mod setup;
 pub mod specs;

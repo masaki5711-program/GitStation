@@ -1,5 +1,7 @@
-// The gstn downloads on the access-token page: the one-line installer of
-// each shipped target first (with a copy button and the SmartScreen note),
+// The gstn downloads on the access-token page: for Windows first the
+// beginner's path (download gstn.exe and double-click it, with the
+// SmartScreen "More info" → "Run" note), then the one-line installer of
+// each shipped target (with a copy button and the SmartScreen note),
 // then only the shipped targets, each with its size and SHA-256 and a
 // same-origin download link; a server that ships none says so; the setup
 // steps are linked from the section and sign in with gstn setup (no token,
@@ -51,8 +53,10 @@ describe('gstn downloads', () => {
     const link = scope.getByRole('link', { name: 'Download for Linux (x86_64)' });
     expect(link.getAttribute('href')).toBe('/api/v1/clients/gstn/linux-x86_64/binary');
     expect(link.hasAttribute('download')).toBe(true);
-    // Windows is not shipped: not offered.
+    // Windows is not shipped: not offered, nor its double-click path.
     expect(scope.queryByRole('link', { name: /Windows/ })).toBeNull();
+    expect(scope.queryByRole('heading', { name: 'Windows: download and double-click' })).toBeNull();
+    expect(scope.queryByRole('note')).toBeNull();
     expect(scope.getByRole('link', { name: 'Setup steps' }).getAttribute('href')).toBe('#cli-setup');
     expect(scope.getByRole('heading', { name: 'Setup steps' }).id).toBe('cli-setup');
     // The sign-in is gstn setup (browser approval), never a token.
@@ -132,12 +136,21 @@ describe('gstn downloads', () => {
     // The command and its copy button are grouped under their label.
     const group = scope.getByRole('group', { name: 'Windows (PowerShell)' });
     expect(within(group).getByTestId('cli-install-windows-x86_64')).toBe(ps);
-    // The installer comes first; the direct download stays as the secondary path.
-    const install = scope.getByRole('heading', { name: 'Recommended: install with one line' });
+    // Double-click first, then the one-line installer, then the direct download.
+    const easy = scope.getByRole('heading', { name: 'Windows: download and double-click' });
+    const install = scope.getByRole('heading', { name: 'Another way: install with one line' });
     const direct = scope.getByRole('heading', { name: 'Direct download' });
+    expect(easy.compareDocumentPosition(install) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(install.compareDocumentPosition(direct) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(scope.getByRole('link', { name: 'Download for Windows (x86_64)' })).toBeTruthy();
-    expect(scope.getByRole('note').textContent).toMatch(/SmartScreen/);
+    const easyLink = scope.getByRole('link', { name: 'Download gstn.exe (Windows)' });
+    expect(easyLink.getAttribute('href')).toBe('/api/v1/clients/gstn/windows-x86_64/binary');
+    expect(easyLink.hasAttribute('download')).toBe(true);
+    expect(section?.textContent).toContain('Double-click the downloaded gstn.exe');
+    // The unsigned exe: SmartScreen's "More info" → "Run anyway".
+    const note = scope.getByRole('note').textContent;
+    expect(note).toContain('More info');
+    expect(note).toContain('Run anyway');
     fireEvent.click(scope.getByRole('button', { name: 'Copy the Windows (PowerShell) command' }));
     await waitFor(() => {
       expect(scope.getByText('Copied')).toBeTruthy();
