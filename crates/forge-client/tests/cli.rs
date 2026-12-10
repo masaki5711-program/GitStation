@@ -892,6 +892,7 @@ fn help_json_lists_every_command_with_args_examples_and_scopes() {
         [
             "setup",
             "doctor",
+            "install",
             "auth login",
             "auth status",
             "auth logout",

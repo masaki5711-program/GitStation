@@ -1554,6 +1554,10 @@ pub const API_ROUTES: &[(&str, &str, Coverage)] = &[
 /// them as "local", not as uncovered).
 pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     (
+        "install",
+        "Windows: copies the running gstn.exe into the user's programs folder, edits the user PATH and config.toml; the optional gstn setup at the end is the setup command's own call",
+    ),
+    (
         "auth logout",
         "removes the token stored on this computer (never revokes it on the server)",
     ),

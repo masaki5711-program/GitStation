@@ -162,6 +162,19 @@
       "summary": "Check this PC's connection (plan 24): config, the two stored tokens and their expiry, tokens left in the environment, the server's answer to each token (the Claude Code one must be an agent's), `gstn mcp` registered with Claude Code, and the project of this folder's git remote. Never renews or changes anything. FG-CLI-0018 (exit 1) when a check fails."
     },
     {
+      "args": [],
+      "examples": [
+        "gstn install"
+      ],
+      "name": "install",
+      "output": {
+        "type": "null"
+      },
+      "routes": [],
+      "scopes": [],
+      "summary": "Windows only: install the running gstn.exe for the current user, as double-clicking the downloaded gstn.exe does: copy it to %LOCALAPPDATA%\\Programs\\gstn, add that folder to the user PATH, write the server to config.toml (confirmed on the console), then offer gstn setup. Interactive (Japanese prompts); FG-CLI-0020 when a step fails."
+    },
+    {
       "args": [
         {
           "description": "Read the token from standard input (never prompts, never an argument).",

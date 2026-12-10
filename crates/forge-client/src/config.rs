@@ -223,6 +223,15 @@ pub fn ensure_host(dir: &Path, host: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// The `host` of `<dir>/config.toml` as written (no environment, no flags),
+/// or `None` when the file or the key is missing.
+pub fn file_host(dir: &Path) -> Result<Option<String>> {
+    Ok(read_file(&dir.join("config.toml"))?
+        .host
+        .map(|h| h.trim().trim_end_matches('/').to_string())
+        .filter(|h| !h.is_empty()))
+}
+
 fn write_failed(path: &Path) -> ClientError {
     ClientError::local(
         ErrorCode::CliConfigInvalid,

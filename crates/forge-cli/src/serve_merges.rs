@@ -361,6 +361,7 @@ pub(crate) fn retryable(e: &ForgeError) -> bool {
         | ErrorCode::CliKanflowNotLinked
         | ErrorCode::CliDoctorProblemsFound
         | ErrorCode::CliPublishTargetMissing
+        | ErrorCode::CliSelfInstallFailed
         | ErrorCode::PartTagMoved
         | ErrorCode::PartAuthoringRepoUnavailable
         | ErrorCode::PartAuthoringPublishIncomplete

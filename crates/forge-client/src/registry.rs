@@ -113,6 +113,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         output: r#"{"type":"object","required":["host","ok","checks"],"properties":{"host":{"type":"string"},"ok":{"type":"boolean"},"checks":{"type":"array","items":{"type":"object","required":["name","status","detail"],"properties":{"name":{"enum":["host","personal_token","agent_token","environment","server","agent_server","mcp","origin"]},"status":{"enum":["ok","warn","fail","skip"]},"detail":{"type":"string"},"fix":{"type":"string"}}}}}}"#,
     },
     CommandSpec {
+        name: "install",
+        summary: "Windows only: install the running gstn.exe for the current user, as double-clicking the downloaded gstn.exe does: copy it to %LOCALAPPDATA%\\Programs\\gstn, add that folder to the user PATH, write the server to config.toml (confirmed on the console), then offer gstn setup. Interactive (Japanese prompts); FG-CLI-0020 when a step fails.",
+        args: &[],
+        examples: &["gstn install"],
+        scopes: &[],
+        routes: &[],
+        output: r#"{"type":"null"}"#,
+    },
+    CommandSpec {
         name: "auth login",
         summary: "Verify a token against the server and store it (OS credential store, else a 0600 file).",
         args: &[arg("--with-token", "flag", true, "Read the token from standard input (never prompts, never an argument).")],

@@ -2,6 +2,7 @@
 //! environment into `forge_client::app::run`.
 
 use forge_client::app::{run, Io};
+use forge_client::self_install;
 use std::io::IsTerminal;
 
 fn main() {
@@ -34,6 +35,22 @@ fn main() {
         stdin_tty,
         stdout_tty,
     };
-    let code = run(&args, &env, &exe, &mut io);
+    // The downloaded gstn.exe, double-clicked: install it (Windows only;
+    // the installed copy keeps printing the help).
+    let double_clicked = match (std::env::current_exe(), self_install::install_dir(&env)) {
+        (Ok(me), Ok(dir)) => self_install::should_self_install(
+            &args,
+            cfg!(windows),
+            stdin_tty && stdout_tty,
+            &me,
+            &dir.join("gstn.exe"),
+        )
+        .then_some(me),
+        (Err(_), _) | (_, Err(_)) => None,
+    };
+    let code = match double_clicked {
+        Some(me) => self_install::double_click(&env, &me, &mut io),
+        None => run(&args, &env, &exe, &mut io),
+    };
     std::process::exit(code);
 }

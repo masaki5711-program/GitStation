@@ -31,6 +31,8 @@ pub enum Command {
     Setup(SetupArgs),
     /// Check this PC's connection: tokens, expiry, server, Claude Code, origin.
     Doctor,
+    /// Windows: install this gstn.exe for the current user (what double-clicking it does).
+    Install,
     /// Log in, check, log out, renew; git credential helper.
     #[command(disable_help_subcommand = true)]
     Auth {

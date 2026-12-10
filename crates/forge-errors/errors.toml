@@ -2234,6 +2234,19 @@ diagnosis = "The detail line carries `reason`, `project` and `tag`. `gstn namesp
 fix = "Use the project's path as the server knows it (group/project) and the version of the tag you pushed: `git tag <name>/v<version> && git push origin <name>/v<version>`, then run the command again. Exit code 4."
 test = "part_publish_community_refuses_a_missing_tag"
 
+[[error]]
+code = "FG-CLI-0020"
+name = "CliSelfInstallFailed"
+http_status = 500
+severity = "info"
+user_message_ja = "gstn をこの PC にインストールできませんでした。表示された理由を確かめ、ほかの gstn のウィンドウを閉じてから、もう一度 gstn.exe をダブルクリックしてください。"
+user_message_en = "gstn could not be installed on this PC. Check the reason shown, close any other gstn windows, and double-click gstn.exe again."
+user_message_id = "gstn tidak dapat dipasang di PC ini. Periksa alasan yang ditampilkan, tutup jendela gstn lainnya, lalu klik dua kali gstn.exe lagi."
+cause = "The downloaded gstn.exe was double-clicked (Windows, no arguments, a console, and not the installed copy `%LOCALAPPDATA%\\Programs\\gstn\\gstn.exe`) or `gstn install` was run, and the self-install (the steps of the PowerShell installer install.ps1, ADR-0042) stopped: `reason=not_windows` (`gstn install` exists only on Windows), `reason=no_localappdata` (LOCALAPPDATA is not set), `reason=input_closed` (the console's input ended before a question was answered), `reason=server_url_invalid` (three server URLs in a row were not http(s)://host[:port]), `reason=http_declined` (the chosen server is plain http:// and not loopback, and the person did not answer y to the warning: nothing was changed), `reason=install_dir_unwritable` / `reason=copy_failed` (the folder or the copy could not be written, with `kind`), `reason=target_locked` (the installed gstn.exe is in use: another gstn window or Claude Code's `gstn mcp` is running), `reason=replace_failed` (another error replacing it, with `kind`), `reason=backup_names_exhausted` (999 `gstn.exe.old-<n>` files are left), `reason=powershell_not_runnable` (also when SystemRoot is not set: a bare powershell.exe from PATH is never run) / `reason=powershell_timeout` (30 s) / `reason=path_update_failed` (with `exit`: the user PATH in HKCU\\Environment could not be read or written), or `reason=config_unreadable` / `reason=config_unwritable` (config.toml, with `path`). The server URL comes from the download's Mark-of-the-Web (`HostUrl=` of the `Zone.Identifier` stream, accepted only when its path is the gstn Windows download path), else the existing config.toml, else what the person types; it is always shown for confirmation, a config.toml naming another server is kept unless the person answers y to switching, and a plain-http server needs an explicit y. Nothing is sent to the server before `gstn setup`."
+diagnosis = "The console shows the reason line. For `target_locked`, check Task Manager for gstn.exe (Claude Code keeps `gstn mcp` running). For PATH failures, `reg query HKCU\\Environment /v Path` shows the user PATH."
+fix = "Close every gstn window (and Claude Code), then double-click gstn.exe again; or use the one-line installer `irm <server>/-/gstn/install.ps1 | iex` from the /-/cli page. A wrong server: run `gstn setup --server <URL>` after installing. Exit code 1."
+test = "self_install_refuses_a_locked_target"
+
 # ── M3 R1a: merge requests (area REVIEW, ADR-0024; numbers in registration order, plan 11 §11.4) ──
 [[error]]
 code = "FG-REVIEW-0001"
