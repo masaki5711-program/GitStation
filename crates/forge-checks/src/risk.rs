@@ -101,7 +101,10 @@ impl Default for Limits {
         Self {
             max_changed_files: MAX_CHANGED_FILES,
             max_content_files: 60,
-            max_file_bytes: 256 * 1024,
+            // 3 MiB (was 256 KiB): a long decision log or a locale file
+            // over 256 KiB left every change to it `content_not_scanned`,
+            // so auto-merge never took it. Files are read one at a time.
+            max_file_bytes: 3 * 1024 * 1024,
             max_tree_entries: 200_000,
             max_symlinks: 20,
         }

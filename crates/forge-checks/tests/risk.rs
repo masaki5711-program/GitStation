@@ -886,6 +886,42 @@ async fn a_nul_byte_does_not_hide_a_destructive_migration_or_a_secret() {
     w.t.drop_now().await;
 }
 
+/// A text file over the old 256 KiB limit (a long decision log) is read
+/// whole by the default limits: a secret at its end is found, and a clean
+/// one is not `content_not_scanned` (which stopped auto-merge).
+#[tokio::test]
+async fn a_one_mib_text_file_is_read_whole_by_the_default_limits() {
+    let (w, base) = world_with_main().await;
+    let padding = "- decided: keep the threshold\n".repeat(36_000);
+    assert!(padding.len() > 1024 * 1024);
+    let head = w.commit(
+        &with(&[("references/decisions.md", padding.as_str())]),
+        Some(&base),
+    );
+    let run = w.assess(&head).await;
+    assert!(
+        !run.summary.contains("content_not_scanned"),
+        "{}",
+        run.summary
+    );
+
+    let key = "AKIAQWERTYUIOPASDFGH";
+    let secret = format!("{padding}aws {key}\n");
+    let head = w.commit(
+        &with(&[("references/decisions.md", secret.as_str())]),
+        Some(&base),
+    );
+    let run = w.assess(&head).await;
+    assert_eq!(
+        run.conclusion,
+        Some(CheckConclusion::Failure),
+        "{}",
+        run.summary
+    );
+    assert!(run.summary.contains("secret_in_content"), "{}", run.summary);
+    w.t.drop_now().await;
+}
+
 /// MEDIUM: a migration or deploy file that was not read is a stop, not a
 /// warn; they are read first.
 #[tokio::test]

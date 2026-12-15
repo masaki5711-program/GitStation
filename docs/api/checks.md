@@ -146,7 +146,7 @@ M3 C1（ADR-0024 §10・§11 と末尾の「実装で決めたこと（C1）」�
 - `warn`（進む。警告が残る）: 新しい migration、`DROP INDEX` など、`GRANT` / `REVOKE`、認証・権限のコード（パスの語）、CI・デプロイ・インフラの設定、依存の定義・ロックファイル、シンボリックリンク・サブモジュール。
 - AI 資産の 2 つの規則（計画 17 P17-3、ADR-0035）は **プロジェクトの設定 `ai_assets.enabled` が `true` のときだけ** 動く（既定はオフ。普通のリポジトリの `evals/`・`skills/` には当たらない）: `ai_case_raw_data`（`stop`、流出の分類）— 追加・変更した `evals/cases/**.json` に絶対の日付・時刻、IP、実在の工場コード（`P9xx` 以外）、人・自由記述のキー、`provenance` が replica / synthetic でない、`confidential`、または読めなかった。`ai_asset`（`warn`、理由は「AI 資産の変更: …」）— `skills/`・`playbooks/`・`agents/`・`tools/`・`models/`・`bench/`・`evals/`・`thresholds/`・`CODEOWNERS` の変更。設定は `GET|PUT /api/v1/projects/{id}/ai-assets`（変えるのは Maintainer 以上の人の Web のセッションだけ）。
 - 要約と注釈には **規則の id・パス・行・固定の理由・コード** だけを出す。一致した文字列（秘密、表名）は書かない。注釈は最悪のものから 50 件まで。`reported_by` は `null`。
-- 本文を読むのは 60 ファイル、1 ファイル 256 KiB まで。残りの数は `content_not_scanned`（`neutral`）に出す。評価の締め切りは 45 秒。
+- 本文を読むのは 60 ファイル、1 ファイル 3 MiB まで（2026-12-16 に 256 KiB から変更）。残りの数は `content_not_scanned`（`neutral`）に出す。評価の締め切りは 45 秒。
 - 必須のチェックにすると `neutral` も `failure` も満たさない（ADR-0024 §10）。必須にしなければ手動のマージは止めない。ローカル AI の層（層 2）と `.forge/risk.yml` は含まない（ADR-0023 Amendment X7）。
 - 1 コミットの一覧は最大 105 件（報告者 100 + forge の名前 5。X4 で 2 つ、計画 13 段 2 で 1 つ増えた）。
 
