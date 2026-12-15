@@ -470,7 +470,7 @@ fn the_audit_values_name_scope_and_modes() {
 }
 
 /// C9 security review: `neutral` also means "part of the head was not
-/// assessed" (the content scan reads at most 60 files of 256 KiB). Such a
+/// assessed" (the content scan reads at most 60 files of 3 MiB). Such a
 /// head, or a neutral run whose rules cannot be read, is never clear.
 #[test]
 fn a_partly_assessed_head_is_not_assessed_never_a_warning() {

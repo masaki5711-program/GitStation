@@ -109,7 +109,7 @@ as `forge.ci_lint.invalid` with `error_code`. A read failure fails the job (`err
 open merge requests that have the head as a version (`forge_db::checks::risk::risk_targets`), then per target
 the diff from the merge base (`forge_git::risk_inputs`, renames paired), the pure rules of
 `forge_core::risk` (paths, new migrations' SQL, deploy files, mass deletion against the merge base's tree) and
-the secret scan of `forge_git::secret_scan` over added text files (60 files, 256 KiB each at most). `success` /
+the secret scan of `forge_git::secret_scan` over added text files (60 files, 3 MiB each at most). `success` /
 `neutral` (warn, or not fully assessed: FG-REVIEW-0024 / 0025) / `failure` (a stop rule: FG-REVIEW-0023) / `error`
 (`Risk::fail`, and `record_error` for `forge worker`'s `risk_sweep`). A run names rule, path and line, never the
 matched text. 45 s evaluation deadline, 10 s write. No HTTP route: the run is read through the Checks API.

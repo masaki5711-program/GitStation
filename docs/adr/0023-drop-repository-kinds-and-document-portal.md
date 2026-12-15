@@ -481,3 +481,11 @@ X5 の 7 の「読み取りのみ」をやめる。Kanflow の PBI から始め�
    cause に書いた。
 5. **残すもの**: `[[deferred]]` の読み取り（browse・spec の版と差分・承認の一覧など）は、Kanflow 側のセッションが送る「呼びたい操作の一覧」
    （act-as と `/api/v1/ai-tools`、計画 02 §6）を受けて足す。`/api/v1/ai-tools` 自体はサーバーの別の MR。
+
+## Amendment 2026-12-16 — forge/risk の本文の上限を 1 ファイル 3 MiB に上げる
+
+上の 6「読む量の上限」の 1 ファイル 256 KiB を **3 MiB** に上げる（60 ファイルの数はそのまま）。決定の記録や
+翻訳の辞書のように 256 KiB を超えて伸びるテキストがあると、それを変える MR は毎回 `content_not_scanned`
+（`neutral`）になり、自動マージ（ADR-0017 Amendment 2026-11-13）が `not_assessed` で止まり続けた（i-cam の
+`references/decisions.md` 264 KiB）。読むのは 1 ファイルずつで、最悪 60 × 3 MiB でも評価の 45 秒に十分収まる。
+3 MiB を超えるファイルは従来どおり読まずに数え、自動マージを止める（黙って通さない）。
