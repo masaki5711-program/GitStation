@@ -1,6 +1,7 @@
 use super::*;
 
 const NOON: u16 = 12 * 60;
+const NIGHT: u16 = 23 * 60;
 const MIDNIGHT_PLUS_1H: u16 = 60;
 
 fn obs(minute: u16) -> Observation {
@@ -76,6 +77,71 @@ fn kanflow_busy_or_unknown_holds_daytime_idle() {
     o.kanflow = Kanflow::Busy;
     o.minute_of_day = 22 * 60;
     assert_eq!(hold(g.check(&o, now)), Hold::KanflowBusy);
+}
+
+fn daytime_cfg() -> IdleConfig {
+    IdleConfig {
+        daytime_without_gate: true,
+        ..IdleConfig::default()
+    }
+}
+
+#[test]
+fn daytime_without_gate_lets_a_server_with_no_gate_run_by_day() {
+    let now = Instant::now();
+    let with = IdleGate::new(daytime_cfg());
+    let without = IdleGate::new(IdleConfig::default());
+    let mut o = obs(NOON);
+    o.kanflow = Kanflow::NoGate;
+    assert_eq!(with.check(&o, now), Ok(()));
+    assert_eq!(hold(without.check(&o, now)), Hold::DaytimeWithoutGate);
+}
+
+/// Review: a configured gate that cannot be reached is no evidence the
+/// shared GPU is free, so the flag does not relax it by day; by night it
+/// runs as before.
+#[test]
+fn daytime_without_gate_still_holds_an_unreachable_gate_by_day_only() {
+    let now = Instant::now();
+    let with = IdleGate::new(daytime_cfg());
+    let mut o = obs(NOON);
+    o.kanflow = Kanflow::Unreachable;
+    assert_eq!(hold(with.check(&o, now)), Hold::DaytimeWithoutGate);
+    let mut n = obs(NIGHT);
+    n.kanflow = Kanflow::Unreachable;
+    assert_eq!(with.check(&n, now), Ok(()));
+    n.kanflow = Kanflow::NoGate;
+    assert_eq!(with.check(&n, now), Ok(()));
+}
+
+#[test]
+fn daytime_without_gate_keeps_every_other_hold() {
+    let now = Instant::now();
+    let g = IdleGate::new(daytime_cfg());
+    let mut o = obs(NOON);
+    // A Kanflow that does have a gate and says busy still holds.
+    o.kanflow = Kanflow::Busy;
+    assert_eq!(hold(g.check(&o, now)), Hold::KanflowBusy);
+    o.kanflow = Kanflow::NoGate;
+    o.waiting = 1;
+    assert_eq!(hold(g.check(&o, now)), Hold::QueueBusy);
+    o.waiting = 0;
+    o.last_other_end = Some(now);
+    assert_eq!(hold(g.check(&o, now)), Hold::Quiet);
+    o.last_other_end = None;
+    // The day's duty cap: 10 s of work at 15 % rests ≈ 56.7 s.
+    let mut g = IdleGate::new(daytime_cfg());
+    g.record(answered(10, 10, 100, 8), now, false, 100);
+    assert_eq!(hold(g.check(&o, now)), Hold::Duty);
+    assert_eq!(g.check(&o, now + Duration::from_secs(57)), Ok(()));
+    // The daily budget.
+    let mut g = IdleGate::new(IdleConfig {
+        daily_budget: Duration::from_secs(5),
+        duty_day_percent: 100,
+        ..daytime_cfg()
+    });
+    g.record(answered(10, 10, 100, 8), now, false, 100);
+    assert_eq!(hold(g.check(&o, now)), Hold::Budget);
 }
 
 #[test]

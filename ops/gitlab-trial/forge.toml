@@ -177,11 +177,28 @@ concurrency = 1
 [llm.translate]
 # Plan 23 (ADR-0043, ADR-0039 Amendment 2026-12-03): translate merge request
 # titles, descriptions and notes (and wiki pages) into ja / en / id in the
-# background, in the gateway's lowest `Idle` tier: only while the shared GPU
-# is idle (queue empty, Kanflow idle, the model loaded, 120 s after other
-# inference), at most 15 % of the time by day and 50 % at night
-# (20:00-07:00, maintenance.window_time_zone), 2 GPU-hours a day. The
-# production Kanflow has no `ai-busy` gate yet (404): until it does, the
-# translation runs in the night window only. Off until the user enables it
-# after the review (runbook llm-translation).
-enabled = false
+# background, in the gateway's lowest `Idle` tier.
+# Enabled on the trial 2026-12-17 by the user's decision, on this PC's Ollama
+# (the [llm] endpoint above). That Ollama is shared with Kanflow and other
+# apps, which each call it in short bursts; the translation must never hold
+# it for long (ADR-0043 Amendment 2026-12-17):
+# - it uses the same model, num_ctx and keep_alive as [llm] (= the other
+#   apps), so nothing unloads or reloads the model; it waits while another
+#   model or context is resident;
+# - short calls (chunk_chars 400, num_predict 600, timeout 20 s) so a request
+#   of another app waits at most one short call;
+# - it starts only with the gateway queue empty, 30 s after any other
+#   inference, backs off when generation slows down (someone else on the
+#   GPU), and rests so it uses at most 15 % of the time by day and 50 % at
+#   night (20:00-07:00, maintenance.window_time_zone), 2 GPU-hours a day;
+# - the production Kanflow has no `ai-busy` gate yet (404):
+#   daytime_without_gate = true lets it run by day under those holds instead
+#   of night only.
+enabled = true
+daytime_without_gate = true
+chunk_chars = 400
+num_predict = 600
+timeout_ms = 20000
+duty_day_percent = 15
+duty_night_percent = 50
+quiet_after_secs = 30

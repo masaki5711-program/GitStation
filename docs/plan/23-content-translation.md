@@ -34,7 +34,7 @@ Kanflow の推論・ほかのアプリを決して待たせない。
 | Q2 | 過去の分 | 開いている MR、30 日以内に更新された MR、すべての Wiki のページを裏で訳す（バックフィル） |
 | Q3 | GPU の使い方 | 昼は 15 %、夜（20:00〜07:00、設定の時間帯）は 50 % まで。GPU の秒数で 1 日 2 時間まで |
 | Q4 | 機密 | 機密の内容も訳す。訳の見える範囲は原文と同じ。エージェントのトークン・代理（act-as）には出さない（AI の一次レビューと同じ） |
-| Q5 | Kanflow の空きが分からないとき | 本番の Kanflow に `ai-busy` が入るまで、**訳は夜の時間帯だけ**動く（404 / 届かない = 判断できない） |
+| Q5 | Kanflow の空きが分からないとき | 本番の Kanflow に `ai-busy` が入るまで、**訳は夜の時間帯だけ**動く（404 / 届かない = 判断できない）。**2026-12-17 改め**: `llm.translate.daytime_without_gate = true` なら昼も、短い呼び出しと昼の占有の割合の内で動く（試験サーバーで有効、ADR-0043 Amendment 2026-12-17） |
 | Q6 | 古い訳 | 原文が変わって 30 日たった訳（どこからも指されない訳）は消す |
 
 ## 3. 範囲
@@ -52,7 +52,7 @@ Kanflow の推論・ほかのアプリを決して待たせない。
 - 順番待ちの中の規則: `Idle` は**ほかに待っている依頼が無く、動いているものも無い**ときだけ始まる。
 - 呼ぶ前の**空きの判定**（`forge_llm::idle`、すべて満たすときだけ 1 回呼ぶ）:
   1. ゲートウェイの列が空で、何も動いていない。
-  2. Kanflow が `Idle`。`Busy` なら待つ。`Unreachable`・ゲート無し（404）は**夜の時間帯だけ**動く（Q5）。
+  2. Kanflow が `Idle`。`Busy` なら待つ。`Unreachable`・ゲート無し（404）は**夜の時間帯だけ**動く（Q5）。`daytime_without_gate = true` なら昼も動く（ほかの条件はそのまま）。
   3. 最後のほかの推論から `quiet_after`（120 秒）がたった。
   4. Ollama の `/api/ps` に設定のモデル（名前と digest）が**読み込まれている**。読み込みを起こさない（別のモデルが載っていたら待つ）。
      `num_ctx` とモデルは設定と同じものだけを送る。
@@ -93,6 +93,7 @@ Kanflow の推論・ほかのアプリを決して待たせない。
 | `llm.translate.num_predict` | 800 | 答えの上限（トークン） |
 | `llm.translate.timeout_ms` | 25 000 | 1 回の呼び出し |
 | `llm.translate.duty_day_percent` / `duty_night_percent` | 15 / 50 | 占有の割合 |
+| `llm.translate.daytime_without_gate` | `false` | `true` なら Kanflow のゲートの設定が無いときも昼に動く（届かないときは昼は待つ）（ADR-0043 Amendment 2026-12-17） |
 | `llm.translate.night_window` | `20:00-07:00` | 夜の時間帯（`maintenance.window_time_zone` の時刻） |
 | `llm.translate.quiet_after_secs` | 120 | ほかの推論の後に空ける秒 |
 | `llm.translate.daily_gpu_seconds` | 7 200 | 1 日の予算 |

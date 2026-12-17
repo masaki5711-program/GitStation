@@ -10,6 +10,7 @@
 //! | `llm.translate.timeout_ms` | 25 000 | 5 000 ..= 60 000: one call (an in-flight call is also dropped when other work arrives) |
 //! | `llm.translate.duty_day_percent` | 15 | 1 ..= 100: the GPU share by day |
 //! | `llm.translate.duty_night_percent` | 50 | 1 ..= 100: by night |
+//! | `llm.translate.daytime_without_gate` | `false` | `true` / `false`: when no Kanflow `ai-busy` gate is configured, `true` lets the translation run by day too (under `duty_day_percent` and every other hold); `false` keeps it to the night window (plan 23 Q5, ADR-0043 Amendment 2026-12-17) |
 //! | `llm.translate.night_window` | `20:00-07:00` | `HH:MM-HH:MM` in `maintenance.window_time_zone` (may wrap midnight) |
 //! | `llm.translate.quiet_after_secs` | 120 | 0 ..= 3 600: after another inference |
 //! | `llm.translate.daily_gpu_seconds` | 7 200 | 0 ..= 86 400: the day's budget |
@@ -32,6 +33,7 @@ pub const NUM_PREDICT_KEY: &str = "llm.translate.num_predict";
 pub const TIMEOUT_KEY: &str = "llm.translate.timeout_ms";
 pub const DUTY_DAY_KEY: &str = "llm.translate.duty_day_percent";
 pub const DUTY_NIGHT_KEY: &str = "llm.translate.duty_night_percent";
+pub const DAYTIME_KEY: &str = "llm.translate.daytime_without_gate";
 pub const NIGHT_KEY: &str = "llm.translate.night_window";
 pub const QUIET_KEY: &str = "llm.translate.quiet_after_secs";
 pub const BUDGET_KEY: &str = "llm.translate.daily_gpu_seconds";
@@ -48,6 +50,8 @@ pub struct TranslateConfig {
     pub timeout: Duration,
     pub duty_day_percent: u32,
     pub duty_night_percent: u32,
+    /// Run by day when no Kanflow gate is configured (an unreachable one still waits by day).
+    pub daytime_without_gate: bool,
     /// Minutes after local midnight.
     pub night_start_min: u16,
     pub night_end_min: u16,
@@ -68,6 +72,7 @@ impl Default for TranslateConfig {
             timeout: Duration::from_millis(25_000),
             duty_day_percent: 15,
             duty_night_percent: 50,
+            daytime_without_gate: false,
             night_start_min: 20 * 60,
             night_end_min: 7 * 60,
             quiet_after: Duration::from_secs(120),
@@ -104,6 +109,15 @@ fn text<'a>(
     }
 }
 
+/// `true` / `false` (absent: `false`).
+fn flag<'a>(get: &impl Fn(&str) -> Option<&'a str>, key: &'static str) -> Result<bool, ForgeError> {
+    match text(get, key)? {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(invalid(key, "invalid")),
+    }
+}
+
 /// `HH:MM` → minutes after midnight.
 fn clock(s: &str) -> Option<u16> {
     let (h, m) = s.trim().split_once(':')?;
@@ -133,11 +147,8 @@ fn permille(s: &str) -> Option<u32> {
 impl TranslateConfig {
     pub(super) fn load<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<Self, ForgeError> {
         let d = Self::default();
-        let enabled = match text(get, ENABLED_KEY)? {
-            None | Some("false") => false,
-            Some("true") => true,
-            Some(_) => return Err(invalid(ENABLED_KEY, "invalid")),
-        };
+        let enabled = flag(get, ENABLED_KEY)?;
+        let daytime_without_gate = flag(get, DAYTIME_KEY)?;
         let languages = match text(get, LANGUAGES_KEY)? {
             None => d.languages.clone(), // clone: the default list
             Some(list) => {
@@ -184,6 +195,7 @@ impl TranslateConfig {
             )?)),
             duty_day_percent: ranged(get, DUTY_DAY_KEY, d.duty_day_percent, (1, 100))?,
             duty_night_percent: ranged(get, DUTY_NIGHT_KEY, d.duty_night_percent, (1, 100))?,
+            daytime_without_gate,
             night_start_min,
             night_end_min,
             quiet_after: Duration::from_secs(u64::from(ranged(get, QUIET_KEY, 120, (0, 3_600))?)),
@@ -219,6 +231,26 @@ mod tests {
         assert_eq!((cfg.duty_day_percent, cfg.duty_night_percent), (15, 50));
         assert_eq!((cfg.night_start_min, cfg.night_end_min), (1200, 420));
         assert!((cfg.slowdown_factor() - 1.6).abs() < 1e-9);
+        assert!(!cfg.daytime_without_gate);
+    }
+
+    #[test]
+    fn daytime_without_gate_is_a_checked_flag() {
+        assert!(
+            load(&[(DAYTIME_KEY, "true")])
+                .expect("true")
+                .daytime_without_gate
+        );
+        assert!(
+            !load(&[(DAYTIME_KEY, "false")])
+                .expect("false")
+                .daytime_without_gate
+        );
+        for bad in ["yes", "1", ""] {
+            let e = load(&[(DAYTIME_KEY, bad)]).expect_err(bad);
+            assert_eq!(e.code(), forge_errors::ErrorCode::ConfigInvalid, "{bad}");
+            assert!(e.to_string().contains(DAYTIME_KEY), "{bad}: {e}");
+        }
     }
 
     #[test]
