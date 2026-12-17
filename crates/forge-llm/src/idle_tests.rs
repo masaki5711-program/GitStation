@@ -1,6 +1,7 @@
 use super::*;
 
 const NOON: u16 = 12 * 60;
+const NIGHT: u16 = 23 * 60;
 const MIDNIGHT_PLUS_1H: u16 = 60;
 
 fn obs(minute: u16) -> Observation {
@@ -86,16 +87,31 @@ fn daytime_cfg() -> IdleConfig {
 }
 
 #[test]
-fn daytime_without_gate_lets_an_unknown_gate_run_by_day() {
+fn daytime_without_gate_lets_a_server_with_no_gate_run_by_day() {
     let now = Instant::now();
     let with = IdleGate::new(daytime_cfg());
     let without = IdleGate::new(IdleConfig::default());
     let mut o = obs(NOON);
-    for unknown in [Kanflow::NoGate, Kanflow::Unreachable] {
-        o.kanflow = unknown;
-        assert_eq!(with.check(&o, now), Ok(()));
-        assert_eq!(hold(without.check(&o, now)), Hold::DaytimeWithoutGate);
-    }
+    o.kanflow = Kanflow::NoGate;
+    assert_eq!(with.check(&o, now), Ok(()));
+    assert_eq!(hold(without.check(&o, now)), Hold::DaytimeWithoutGate);
+}
+
+/// Review: a configured gate that cannot be reached is no evidence the
+/// shared GPU is free, so the flag does not relax it by day; by night it
+/// runs as before.
+#[test]
+fn daytime_without_gate_still_holds_an_unreachable_gate_by_day_only() {
+    let now = Instant::now();
+    let with = IdleGate::new(daytime_cfg());
+    let mut o = obs(NOON);
+    o.kanflow = Kanflow::Unreachable;
+    assert_eq!(hold(with.check(&o, now)), Hold::DaytimeWithoutGate);
+    let mut n = obs(NIGHT);
+    n.kanflow = Kanflow::Unreachable;
+    assert_eq!(with.check(&n, now), Ok(()));
+    n.kanflow = Kanflow::NoGate;
+    assert_eq!(with.check(&n, now), Ok(()));
 }
 
 #[test]

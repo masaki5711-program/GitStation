@@ -247,7 +247,17 @@ impl IdleGate {
         let night = self.cfg.is_night(obs.minute_of_day);
         match obs.kanflow {
             Kanflow::Busy => return Err((Hold::KanflowBusy, RECHECK)),
-            Kanflow::Unreachable | Kanflow::NoGate if !night && !self.cfg.daytime_without_gate => {
+            // `daytime_without_gate` relaxes only a server with no gate at
+            // all: a configured gate that cannot be reached is no evidence
+            // that the shared GPU is free, so the day still waits.
+            Kanflow::Unreachable if !night => {
+                let minutes = u64::from(self.cfg.minutes_to_night(obs.minute_of_day)).max(1);
+                return Err((
+                    Hold::DaytimeWithoutGate,
+                    Duration::from_secs(minutes * 60).min(Duration::from_secs(15 * 60)),
+                ));
+            }
+            Kanflow::NoGate if !night && !self.cfg.daytime_without_gate => {
                 let minutes = u64::from(self.cfg.minutes_to_night(obs.minute_of_day)).max(1);
                 return Err((
                     Hold::DaytimeWithoutGate,

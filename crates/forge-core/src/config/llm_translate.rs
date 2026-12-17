@@ -10,7 +10,7 @@
 //! | `llm.translate.timeout_ms` | 25 000 | 5 000 ..= 60 000: one call (an in-flight call is also dropped when other work arrives) |
 //! | `llm.translate.duty_day_percent` | 15 | 1 ..= 100: the GPU share by day |
 //! | `llm.translate.duty_night_percent` | 50 | 1 ..= 100: by night |
-//! | `llm.translate.daytime_without_gate` | `false` | `true` / `false`: when Kanflow has no `ai-busy` gate (404) or is unreachable, `true` lets the translation run by day too (under `duty_day_percent` and every other hold); `false` keeps it to the night window (plan 23 Q5, ADR-0043 Amendment 2026-12-17) |
+//! | `llm.translate.daytime_without_gate` | `false` | `true` / `false`: when no Kanflow `ai-busy` gate is configured, `true` lets the translation run by day too (under `duty_day_percent` and every other hold); `false` keeps it to the night window (plan 23 Q5, ADR-0043 Amendment 2026-12-17) |
 //! | `llm.translate.night_window` | `20:00-07:00` | `HH:MM-HH:MM` in `maintenance.window_time_zone` (may wrap midnight) |
 //! | `llm.translate.quiet_after_secs` | 120 | 0 ..= 3 600: after another inference |
 //! | `llm.translate.daily_gpu_seconds` | 7 200 | 0 ..= 86 400: the day's budget |
@@ -50,7 +50,7 @@ pub struct TranslateConfig {
     pub timeout: Duration,
     pub duty_day_percent: u32,
     pub duty_night_percent: u32,
-    /// Run by day when Kanflow's gate is missing or unreachable.
+    /// Run by day when no Kanflow gate is configured (an unreachable one still waits by day).
     pub daytime_without_gate: bool,
     /// Minutes after local midnight.
     pub night_start_min: u16,

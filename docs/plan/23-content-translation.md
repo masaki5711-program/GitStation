@@ -93,7 +93,7 @@ Kanflow の推論・ほかのアプリを決して待たせない。
 | `llm.translate.num_predict` | 800 | 答えの上限（トークン） |
 | `llm.translate.timeout_ms` | 25 000 | 1 回の呼び出し |
 | `llm.translate.duty_day_percent` / `duty_night_percent` | 15 / 50 | 占有の割合 |
-| `llm.translate.daytime_without_gate` | `false` | `true` なら Kanflow のゲートが無い・届かないときも昼に動く（ADR-0043 Amendment 2026-12-17） |
+| `llm.translate.daytime_without_gate` | `false` | `true` なら Kanflow のゲートの設定が無いときも昼に動く（届かないときは昼は待つ）（ADR-0043 Amendment 2026-12-17） |
 | `llm.translate.night_window` | `20:00-07:00` | 夜の時間帯（`maintenance.window_time_zone` の時刻） |
 | `llm.translate.quiet_after_secs` | 120 | ほかの推論の後に空ける秒 |
 | `llm.translate.daily_gpu_seconds` | 7 200 | 1 日の予算 |

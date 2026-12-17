@@ -21,7 +21,7 @@
 ## 設定（`[llm.translate]`、環境変数は `FORGE_LLM_TRANSLATE_…`）
 
 `enabled`（既定 `false`。`llm.enabled` と両方 true で動く）、`languages`（`ja,en,id`）、`chunk_chars`（600）、`num_predict`（800）、
-`timeout_ms`（25 000）、`duty_day_percent` / `duty_night_percent`（15 / 50）、`daytime_without_gate`（`false`。`true` なら Kanflow のゲートが無い・届かないときも昼に動く）、`night_window`（`20:00-07:00`、`maintenance.window_time_zone` の時刻）、
+`timeout_ms`（25 000）、`duty_day_percent` / `duty_night_percent`（15 / 50）、`daytime_without_gate`（`false`。`true` なら Kanflow のゲートの設定が無いときも昼に動く（届かないときは昼は待つ））、`night_window`（`20:00-07:00`、`maintenance.window_time_zone` の時刻）、
 `quiet_after_secs`（120）、`daily_gpu_seconds`（7 200）、`slowdown_factor`（1.6）、`backfill_days`（30）。
 翻訳は `[llm]` のモデル・`num_ctx`・`keep_alive` をそのまま使う（別の値を持たない。ほかのアプリと揃え、読み込み直しを起こさない）。
 
@@ -39,7 +39,7 @@
 |---|---|---|
 | `queue_busy` | ゲートウェイにほかの依頼が待っている・動いている | 普通（レビュー・修正が先） |
 | `kanflow_busy` | Kanflow の利用者が GPU を待っている | 普通 |
-| `daytime_without_gate` | Kanflow の `ai-busy` が無い（404）・届かない。昼は動かない（設定 `daytime_without_gate = false` のとき） | 本番の Kanflow に `ai-busy` が入るまでは普通（Q5）。昼も動かすなら設定を `true` に |
+| `daytime_without_gate` | Kanflow の `ai-busy` が無い（404）・届かない。昼は動かない（ゲートの設定が無いときは `daytime_without_gate = false` の場合だけ。設定してあって届かない・404 なら昼はいつも待つ） | 本番の Kanflow に `ai-busy` が入るまでは普通（Q5）。昼も動かすなら設定を `true` に |
 | `quiet` | ほかの推論の直後（`quiet_after_secs`） | 普通 |
 | `model_not_loaded` | `/api/ps` に設定のモデル（同じ digest）が無い。**読み込みを起こさない** | 普通（ほかのアプリが別のモデルを使っている）。続くなら Diagnose 2 |
 | `gpu_contended` | 前の呼び出しで Ollama の待ちが 2 秒以上、または速さが基準の 1/1.6 未満 | 普通（ほかの誰かが使っている）。間を空けて最大 30 分 |
