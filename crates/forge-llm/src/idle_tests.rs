@@ -78,6 +78,56 @@ fn kanflow_busy_or_unknown_holds_daytime_idle() {
     assert_eq!(hold(g.check(&o, now)), Hold::KanflowBusy);
 }
 
+fn daytime_cfg() -> IdleConfig {
+    IdleConfig {
+        daytime_without_gate: true,
+        ..IdleConfig::default()
+    }
+}
+
+#[test]
+fn daytime_without_gate_lets_an_unknown_gate_run_by_day() {
+    let now = Instant::now();
+    let with = IdleGate::new(daytime_cfg());
+    let without = IdleGate::new(IdleConfig::default());
+    let mut o = obs(NOON);
+    for unknown in [Kanflow::NoGate, Kanflow::Unreachable] {
+        o.kanflow = unknown;
+        assert_eq!(with.check(&o, now), Ok(()));
+        assert_eq!(hold(without.check(&o, now)), Hold::DaytimeWithoutGate);
+    }
+}
+
+#[test]
+fn daytime_without_gate_keeps_every_other_hold() {
+    let now = Instant::now();
+    let g = IdleGate::new(daytime_cfg());
+    let mut o = obs(NOON);
+    // A Kanflow that does have a gate and says busy still holds.
+    o.kanflow = Kanflow::Busy;
+    assert_eq!(hold(g.check(&o, now)), Hold::KanflowBusy);
+    o.kanflow = Kanflow::NoGate;
+    o.waiting = 1;
+    assert_eq!(hold(g.check(&o, now)), Hold::QueueBusy);
+    o.waiting = 0;
+    o.last_other_end = Some(now);
+    assert_eq!(hold(g.check(&o, now)), Hold::Quiet);
+    o.last_other_end = None;
+    // The day's duty cap: 10 s of work at 15 % rests ≈ 56.7 s.
+    let mut g = IdleGate::new(daytime_cfg());
+    g.record(answered(10, 10, 100, 8), now, false, 100);
+    assert_eq!(hold(g.check(&o, now)), Hold::Duty);
+    assert_eq!(g.check(&o, now + Duration::from_secs(57)), Ok(()));
+    // The daily budget.
+    let mut g = IdleGate::new(IdleConfig {
+        daily_budget: Duration::from_secs(5),
+        duty_day_percent: 100,
+        ..daytime_cfg()
+    });
+    g.record(answered(10, 10, 100, 8), now, false, 100);
+    assert_eq!(hold(g.check(&o, now)), Hold::Budget);
+}
+
 #[test]
 fn the_quiet_period_follows_other_inference() {
     let g = IdleGate::new(IdleConfig::default());

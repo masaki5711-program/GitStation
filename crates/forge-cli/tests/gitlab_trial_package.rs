@@ -345,6 +345,15 @@ fn the_trial_llm_shares_kanflows_ollama_without_reloading_the_model() {
     let model = llm.model.expect("llm.model pinned");
     assert_eq!(model.name, "qwen3.8:27b-q4_K_M");
     assert_eq!(llm.concurrency, 1);
+    // The translation (ADR-0043 Amendment 2026-12-17) reuses that model and
+    // context and calls it in short slices so the other apps interleave.
+    let t = &llm.translate;
+    assert!(t.enabled);
+    assert!(t.daytime_without_gate);
+    assert_eq!((t.chunk_chars, t.num_predict), (400, 600));
+    assert_eq!(t.timeout, std::time::Duration::from_millis(20_000));
+    assert_eq!((t.duty_day_percent, t.duty_night_percent), (15, 50));
+    assert_eq!(t.quiet_after, std::time::Duration::from_secs(30));
 }
 
 #[test]

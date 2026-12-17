@@ -294,6 +294,7 @@ pub(super) async fn translate_check(db: &Db, cfg: &Config) -> Check {
         &health,
         used.as_secs(),
         llm.translate.daily_gpu.as_secs(),
+        llm.translate.daytime_without_gate,
         hold,
     )
 }
@@ -303,14 +304,20 @@ fn translate_line(
     h: &forge_db::llm::translate::Health,
     used_s: u64,
     budget_s: u64,
+    daytime_without_gate: bool,
     hold: Option<(String, i64)>,
 ) -> Check {
+    let without_gate = if daytime_without_gate {
+        "without a Kanflow gate: day and night"
+    } else {
+        "without a Kanflow gate: night only"
+    };
     let hold = hold.map_or_else(
         || "no hold yet".to_owned(),
         |(r, age)| format!("last hold {r} {age}s ago"),
     );
     let text = format!(
-        "enabled; {} pending ({} on demand), oldest {}s, {} failed, {} cached; GPU today {used_s}/{budget_s}s; {hold}",
+        "enabled; {} pending ({} on demand), oldest {}s, {} failed, {} cached; GPU today {used_s}/{budget_s}s; {without_gate}; {hold}",
         h.pending,
         h.on_demand,
         h.oldest_wait_s.unwrap_or(0),
@@ -554,19 +561,30 @@ mod tests {
             oldest_wait_s: Some(600),
             translations: 12,
         };
-        let line = translate_line(&h, 900, 7200, Some(("daytime_without_gate".to_owned(), 30)));
+        let line = translate_line(
+            &h,
+            900,
+            7200,
+            false,
+            Some(("daytime_without_gate".to_owned(), 30)),
+        );
         assert!(matches!(
             line.outcome,
             Outcome::Ok(ref d) if d.contains("3 pending (1 on demand)")
                 && d.contains("GPU today 900/7200s")
                 && d.contains("last hold daytime_without_gate")
+                && d.contains("without a Kanflow gate: night only")
+        ));
+        assert!(matches!(
+            translate_line(&h, 0, 7200, true, None).outcome,
+            Outcome::Ok(ref d) if d.contains("without a Kanflow gate: day and night")
         ));
         let old = forge_db::llm::translate::Health {
             oldest_wait_s: Some(2 * 24 * 60 * 60),
             ..h
         };
         assert!(matches!(
-            translate_line(&old, 0, 7200, None).outcome,
+            translate_line(&old, 0, 7200, false, None).outcome,
             Outcome::Warn(ref d) if d.contains("llm-translation")
         ));
     }

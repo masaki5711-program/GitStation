@@ -181,6 +181,7 @@ impl Settings {
         IdleConfig {
             duty_day_percent: self.cfg.duty_day_percent,
             duty_night_percent: self.cfg.duty_night_percent,
+            daytime_without_gate: self.cfg.daytime_without_gate,
             night_start_min: self.cfg.night_start_min,
             night_end_min: self.cfg.night_end_min,
             quiet_after: self.cfg.quiet_after,

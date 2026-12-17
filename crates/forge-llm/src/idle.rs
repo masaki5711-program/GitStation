@@ -9,7 +9,10 @@
 //! 1. the gateway is not paused or stopped;
 //! 2. nothing waits in the gateway and nothing runs ([`Hold::QueueBusy`]);
 //! 3. Kanflow is idle — busy holds; unreachable or no gate (`404`) allows
-//!    the night window only ([`Hold::DaytimeWithoutGate`], plan 23 Q5);
+//!    the night window only ([`Hold::DaytimeWithoutGate`], plan 23 Q5),
+//!    unless `daytime_without_gate` lets it run by day too (ADR-0043
+//!    Amendment 2026-12-17: short calls under the day's duty cap, every
+//!    other hold still applies);
 //! 4. `quiet_after` since the last other inference ended;
 //! 5. no backoff: the last idle call's Ollama-side wait was under
 //!    `max_ollama_wait` and its speed at least the baseline divided by
@@ -43,6 +46,8 @@ pub const FIRST_BACKOFF: Duration = Duration::from_secs(60);
 pub struct IdleConfig {
     pub duty_day_percent: u32,
     pub duty_night_percent: u32,
+    /// Kanflow unreachable or without a gate does not hold by day.
+    pub daytime_without_gate: bool,
     /// Minutes after local midnight; the window wraps when start > end.
     pub night_start_min: u16,
     pub night_end_min: u16,
@@ -58,6 +63,7 @@ impl Default for IdleConfig {
         Self {
             duty_day_percent: 15,
             duty_night_percent: 50,
+            daytime_without_gate: false,
             night_start_min: 20 * 60,
             night_end_min: 7 * 60,
             quiet_after: Duration::from_secs(120),
@@ -241,7 +247,7 @@ impl IdleGate {
         let night = self.cfg.is_night(obs.minute_of_day);
         match obs.kanflow {
             Kanflow::Busy => return Err((Hold::KanflowBusy, RECHECK)),
-            Kanflow::Unreachable | Kanflow::NoGate if !night => {
+            Kanflow::Unreachable | Kanflow::NoGate if !night && !self.cfg.daytime_without_gate => {
                 let minutes = u64::from(self.cfg.minutes_to_night(obs.minute_of_day)).max(1);
                 return Err((
                     Hold::DaytimeWithoutGate,

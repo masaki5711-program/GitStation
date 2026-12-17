@@ -496,6 +496,10 @@ pub const KEYS: &[Key] = &[
         "llm.translate.duty_night_percent",
         "FORGE_LLM_TRANSLATE_DUTY_NIGHT_PERCENT",
     ),
+    boolean(
+        "llm.translate.daytime_without_gate",
+        "FORGE_LLM_TRANSLATE_DAYTIME_WITHOUT_GATE",
+    ),
     text(
         "llm.translate.night_window",
         "FORGE_LLM_TRANSLATE_NIGHT_WINDOW",
