@@ -83,3 +83,88 @@ export function useRequestTranslations(project: number, iid: number) {
       client.invalidateQueries({ queryKey: translationKeys.mr(project, iid, lang) }),
   });
 }
+
+// Plan 23 phase 2: the machine translation of a wiki page or a document
+// (`GET …/wiki/translations?path=&lang=`, `GET …/documents/{doc_id}/
+// machine-translation?lang=`, read with the project's browse) and a
+// person's `POST`. Only the default branch's tip is translated: `commit`
+// names it, and a screen showing another revision shows the original.
+export type SourceTranslations = S['SourceTranslationsBody'];
+export type SourceTranslationField = SourceTranslations['fields'][number];
+
+/** Which source a screen shows. */
+export type SourceTarget =
+  | { kind: 'wiki'; project: number; path: string }
+  | { kind: 'document'; project: number; docId: string };
+
+export const sourceTranslationKeys = {
+  of: (target: SourceTarget, lang: string) =>
+    target.kind === 'wiki'
+      ? (['source-translations', 'wiki', target.project, target.path, lang] as const)
+      : (['source-translations', 'document', target.project, target.docId, lang] as const),
+};
+
+/** Whether a wiki page's or document's field waits for its translation. */
+export function sourcePending(data: SourceTranslations | undefined): boolean {
+  return data !== undefined && data.enabled && !data.human && data.fields.some((f) => f.state === 'pending');
+}
+
+/** The next read's wait (`false`: nothing pending). */
+export function sourcePollInterval(data: SourceTranslations | undefined, reads: number): number | false {
+  if (!sourcePending(data)) return false;
+  const i = Math.min(Math.max(reads - 1, 0), TRANSLATION_POLL_MS.length - 1);
+  return TRANSLATION_POLL_MS[i] ?? 60000;
+}
+
+export function useSourceTranslations(target: SourceTarget | null, lang: TranslationLang | null) {
+  const api = useApi();
+  const enabled = target !== null && lang !== null;
+  const t = target ?? { kind: 'document' as const, project: 0, docId: '' };
+  return useQuery({
+    queryKey: sourceTranslationKeys.of(t, lang ?? 'none'),
+    enabled,
+    queryFn: ({ signal }) =>
+      t.kind === 'wiki'
+        ? call(() =>
+            api.GET('/api/v1/projects/{id}/wiki/translations', {
+              signal,
+              params: { path: { id: t.project }, query: { path: t.path, lang: lang ?? 'en' } },
+            }),
+          )
+        : call(() =>
+            api.GET('/api/v1/projects/{id}/documents/{doc_id}/machine-translation', {
+              signal,
+              params: { path: { id: t.project, doc_id: t.docId }, query: { lang: lang ?? 'en' } },
+            }),
+          ),
+    refetchInterval: (q) => sourcePollInterval(q.state.data, q.state.dataUpdateCount),
+  });
+}
+
+/** Ask the worker to translate a wiki page or document (once per screen and language). */
+export function useRequestSourceTranslations(target: SourceTarget | null) {
+  const api = useApi();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (lang: TranslationLang) => {
+      if (target === null) return Promise.resolve(null);
+      return target.kind === 'wiki'
+        ? call(() =>
+            api.POST('/api/v1/projects/{id}/wiki/translations/requests', {
+              params: { path: { id: target.project } },
+              body: { lang, path: target.path },
+            }),
+          )
+        : call(() =>
+            api.POST('/api/v1/projects/{id}/documents/{doc_id}/machine-translation', {
+              params: { path: { id: target.project, doc_id: target.docId } },
+              body: { lang },
+            }),
+          );
+    },
+    onSuccess: (_data, lang) =>
+      target === null
+        ? undefined
+        : client.invalidateQueries({ queryKey: sourceTranslationKeys.of(target, lang) }),
+  });
+}

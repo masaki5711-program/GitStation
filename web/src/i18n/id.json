@@ -2769,7 +2769,9 @@
     "pending": "Menampilkan teks asli. Terjemahan dibuat saat GPU sedang kosong.",
     "failed": "Terjemahan tidak dapat dimuat. Menampilkan teks asli.",
     "showOriginal": "Tampilkan asli",
-    "showTranslation": "Tampilkan terjemahan"
+    "showTranslation": "Tampilkan terjemahan",
+    "specNote": "Terjemahan mesin. Angka dan satuan sudah dicocokkan dengan teks asli, tetapi gunakan teks asli untuk mengambil keputusan.",
+    "tooLarge": "Dokumen ini terlalu besar untuk terjemahan mesin. Menampilkan teks asli."
   },
   "connect": {
     "eyebrow": "Hubungkan PC",

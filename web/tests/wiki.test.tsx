@@ -114,6 +114,9 @@ function wikiRoutes(over: Record<string, Handler> = {}): Record<string, Handler>
     'GET /api/v1/projects/7/wiki': () => json(200, LINK),
     'GET /api/v1/projects/21': () => json(200, WIKI_PROJECT),
     'GET /api/v1/projects/21/documents': () => json(200, LIST),
+    // Plan 23 phase 2: this instance does not machine-translate.
+    'GET /api/v1/projects/21/wiki/translations': () =>
+      json(200, { lang: 'en', enabled: false, label: '', path: null, commit: null, human: false, fields: [] }),
     [`GET /api/v1/projects/21/commits/${HEAD}/checks`]: () => json(200, NO_CHECKS),
     'GET /api/v1/projects/21/documents/WIKI-0001': () =>
       json(200, document('WIKI-0001', 'Forge Web Wiki', 'WIKI-0001.md')),
@@ -364,6 +367,42 @@ describe('project wiki tab', () => {
     expect(screen.getByRole('link', { name: 'History' }).getAttribute('href')).toBe(
       '/acme/forge-web/-/wiki/WIKI-0001/history',
     );
+    expect(server.unmatched).toEqual([]);
+  });
+
+  it('shows a page machine-translated at the tip with the mark and the switch', async () => {
+    const server = mockServer(
+      wikiRoutes({
+        'GET /api/v1/projects/21/wiki/translations': (c) =>
+          json(200, {
+            lang: 'en',
+            enabled: true,
+            label: '機械翻訳 (AI) / Machine translation (AI)',
+            path: c.query.get('path'),
+            commit: REV.commit,
+            human: false,
+            fields: [
+              {
+                field: 'page:WIKI-0001.md',
+                heading: null,
+                state: 'ready',
+                source_lang: 'ja',
+                body: 'Write the project description here.',
+                model: 'qwen4:9b',
+                prompt_version: 1,
+                translated_at: '2026-12-18T00:00:00Z',
+              },
+            ],
+          }),
+      }),
+    );
+    await renderApp({ fetch: server.fetch, path: '/acme/forge-web/-/wiki/WIKI-0001', lang: 'en' });
+    expect(await screen.findByText('Write the project description here.')).toBeTruthy();
+    expect(screen.getByTestId('translated-mark').textContent).toBe('Machine translation (AI)');
+    expect(screen.queryByTestId('spec-translation-note')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show original' }));
+    expect(await screen.findByText('プロジェクトの説明をここに書きます。')).toBeTruthy();
+    expect(server.calls.some((c) => c.path === '/api/v1/projects/21/wiki/translations' && c.query.get('path') === 'WIKI-0001.md')).toBe(true);
     expect(server.unmatched).toEqual([]);
   });
 

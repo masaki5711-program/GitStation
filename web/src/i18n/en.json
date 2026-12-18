@@ -2769,7 +2769,9 @@
     "pending": "Showing the original. The translation is made when the GPU is free.",
     "failed": "The translation could not be loaded. Showing the original.",
     "showOriginal": "Show original",
-    "showTranslation": "Show translation"
+    "showTranslation": "Show translation",
+    "specNote": "Machine translation. Numbers and units were checked against the original, but use the original for decisions.",
+    "tooLarge": "This document is too large for machine translation. Showing the original."
   },
   "connect": {
     "eyebrow": "Connect a PC",

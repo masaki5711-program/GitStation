@@ -16,6 +16,14 @@ import { Loading } from '../../components/Loading';
 import { docRefTarget, linkRefs, type RefWords } from '../../features/docRefs';
 import { MarkdownView } from '../../features/MarkdownView';
 import {
+  matchSections,
+  shownBody,
+  SourceTranslationBar,
+  splitHeading,
+  TranslatedMark,
+  useSourceTranslation,
+} from '../../features/SourceTranslation';
+import {
   blobUrl,
   blockAnchor,
   documentUrl,
@@ -84,6 +92,14 @@ function Document({
   const { t } = useTranslation();
   const doc = useDocument(projectId, docId, ref_, lang);
   useDocumentTitle(doc.data?.title ?? docId);
+  // Plan 23 phase 2: the machine translation of the original at the
+  // default branch's tip (a person's translation, when open, is not one).
+  const tr = useSourceTranslation(
+    doc.data !== undefined && doc.data.lang === null
+      ? { kind: 'document', project: projectId, docId: doc.data.id }
+      : null,
+    doc.data?.ref.commit ?? null,
+  );
   if (doc.isPending) return <Loading />;
   if (doc.isError) {
     return (
@@ -103,6 +119,7 @@ function Document({
   const refName = d.ref.name;
   const dir = parentPath(d.path);
   const keep = ref_ === undefined ? {} : { ref: ref_ };
+  const matched = matchSections(d.sections, tr.data?.fields ?? []);
   const linkTo = (path: string, folder: boolean) => {
     const target = docRefTarget(path);
     if (target !== null) return documentUrl(project, target.doc, { ...keep, ...target });
@@ -164,23 +181,43 @@ function Document({
           {t('docs.problems', { count: d.problem_count })}
         </p>
       )}
+      <SourceTranslationBar tr={tr} note />
       <div lang={d.lang ?? undefined}>
-        {d.sections.map((s, i) => (
-          <section
-            key={`${s.line}-${i}`}
-            className={styles.section}
-            {...(s.heading !== null ? { 'aria-label': s.heading } : {})}
-          >
-            {s.heading !== null && <h2>{s.heading}</h2>}
-            {groups(s.pieces).map((g, j) =>
-              g.type === 'text' ? (
-                <Fragment key={j}>{markdown(g.text)}</Fragment>
-              ) : (
-                <BlockGroup key={j} kind={g.kind} blocks={g.blocks} render={markdown} />
-              ),
-            )}
-          </section>
-        ))}
+        {d.sections.map((s, i) => {
+          const body = shownBody(tr, matched[i]);
+          if (body !== null) {
+            const { heading, rest } = splitHeading(body);
+            const title = heading ?? s.heading;
+            return (
+              <section
+                key={`${s.line}-${i}`}
+                className={styles.section}
+                lang={tr.data?.lang}
+                {...(title !== null ? { 'aria-label': title } : {})}
+              >
+                {title !== null && <h2>{title}</h2>}
+                <TranslatedMark />
+                {markdown(rest)}
+              </section>
+            );
+          }
+          return (
+            <section
+              key={`${s.line}-${i}`}
+              className={styles.section}
+              {...(s.heading !== null ? { 'aria-label': s.heading } : {})}
+            >
+              {s.heading !== null && <h2>{s.heading}</h2>}
+              {groups(s.pieces).map((g, j) =>
+                g.type === 'text' ? (
+                  <Fragment key={j}>{markdown(g.text)}</Fragment>
+                ) : (
+                  <BlockGroup key={j} kind={g.kind} blocks={g.blocks} render={markdown} />
+                ),
+              )}
+            </section>
+          );
+        })}
       </div>
       <References refs={d.refs} project={project} keep={keep} />
       <ReferencedBy
