@@ -317,9 +317,12 @@ fn translate_line(
         |(r, age)| format!("last hold {r} {age}s ago"),
     );
     let text = format!(
-        "enabled; {} pending ({} on demand), oldest {}s, {} failed, {} cached; GPU today {used_s}/{budget_s}s; {without_gate}; {hold}",
+        "enabled; {} pending ({} on demand; mr {} / wiki {} / documents {}), oldest {}s, {} failed, {} cached; GPU today {used_s}/{budget_s}s; {without_gate}; {hold}",
         h.pending,
         h.on_demand,
+        h.pending_mr,
+        h.pending_wiki,
+        h.pending_documents,
         h.oldest_wait_s.unwrap_or(0),
         h.failed,
         h.translations
@@ -560,6 +563,9 @@ mod tests {
             failed: 0,
             oldest_wait_s: Some(600),
             translations: 12,
+            pending_mr: 1,
+            pending_wiki: 0,
+            pending_documents: 2,
         };
         let line = translate_line(
             &h,
@@ -570,7 +576,7 @@ mod tests {
         );
         assert!(matches!(
             line.outcome,
-            Outcome::Ok(ref d) if d.contains("3 pending (1 on demand)")
+            Outcome::Ok(ref d) if d.contains("3 pending (1 on demand; mr 1 / wiki 0 / documents 2)")
                 && d.contains("GPU today 900/7200s")
                 && d.contains("last hold daytime_without_gate")
                 && d.contains("without a Kanflow gate: night only")

@@ -183,7 +183,6 @@ fn translator(w: &World, provider: Arc<Scripted>, loaded: bool) -> Translator {
         Arc::new(DbSources {
             db: w.t.db.clone(),
             review: None,
-            wiki: None,
         }),
         settings(),
     )
@@ -525,7 +524,6 @@ async fn a_confidential_merge_request_is_translated_and_withheld_from_agents() {
     t.sources = Arc::new(DbSources {
         db: w.t.db.clone(),
         review: Some(Arc::new(MarksUnreadable)),
-        wiki: None,
     });
     store::enqueue_merge_request(&w.t.db, w.mr, &[Lang::En], Origin::OnDemand, None)
         .await
@@ -573,4 +571,55 @@ async fn a_confidential_merge_request_is_translated_and_withheld_from_agents() {
     let hidden = get_translations(&w, agent).await;
     assert_eq!(field(&hidden)["state"], "withheld", "{hidden}");
     assert!(!hidden.to_string().contains("login screen"), "{hidden}");
+}
+
+/// Plan 23 phase 2: a document of the project is found by the backfill,
+/// its section read from the knowledge search's row and translated (the
+/// chunk shared with the merge request's title); a document too large to
+/// translate is `skipped`, never silently pending.
+#[tokio::test]
+async fn a_document_is_backfilled_and_translated_and_a_too_large_one_skipped() {
+    let w = world(TITLE).await;
+    let p = w.project.get();
+    w.t.exec_superuser(&format!(
+        "INSERT INTO forge.search_entries (source_kind, project_id, source_key, title, \
+           body_text, tokens, classification, source_updated_at) VALUES \
+         ('document', {p}, 'specs/SPEC-0009.md', 't', '\n{TITLE}\n', ''::tsvector, 'internal', now()), \
+         ('document', {p}, 'BIG-0001.md', 't', repeat('ログイン画面の不具合を直します。', 5000), \
+          ''::tsvector, 'internal', now())"
+    ))
+    .await;
+    let provider = Scripted::new(&[GOOD]);
+    let mut t = translator(&w, provider.clone(), true);
+    assert_eq!(
+        t.backfill().await.expect("backfill"),
+        3,
+        "the MR and two documents"
+    );
+    for i in 0..6 {
+        if t.step(&rid(&format!("r-d{i}"))).await.expect("step") == Step::Nothing {
+            break;
+        }
+    }
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        1,
+        "one chunk, shared"
+    );
+    let docs = store::jobs_of(&w.t.db, JobKind::Document, p, Lang::En)
+        .await
+        .expect("jobs");
+    let spec = docs
+        .iter()
+        .find(|j| j.field == "doc:SPEC-0009#0")
+        .expect("the section's job");
+    assert_eq!(spec.state, JobState::Done);
+    let big = docs
+        .iter()
+        .find(|j| j.field == "doc:BIG-0001#0")
+        .expect("the large document's job");
+    assert_eq!(big.state, JobState::Skipped);
+    // Seen: the next backfill does not look at them again.
+    assert_eq!(t.backfill().await.expect("backfill"), 0);
+    w.t.drop_now().await;
 }

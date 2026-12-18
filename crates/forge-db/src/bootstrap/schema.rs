@@ -1257,6 +1257,11 @@ fn expectations() -> Result<Vec<(&'static str, Vec<String>)>, ForgeError> {
             "forge.translation_state",
             [dml("forge_app"), ro("translation_state")?].concat(),
         ),
+        // ── Plan 23 phase 2: the documents' backfill marks (20270125100000) ──
+        (
+            "forge.translation_sources",
+            [dml("forge_app"), ro("translation_sources")?].concat(),
+        ),
         // ── Plan 16 A5b: the server-decided hook tests (20270118100000) ──
         (
             "forge.agent_hook_tests",
@@ -1744,6 +1749,8 @@ const LATER_TABLES: &[&str] = &[
     "content_translations",
     "translation_jobs",
     "translation_state",
+    // ── Plan 23 phase 2: the documents' backfill marks (20270125100000) ──
+    "translation_sources",
     // ── Plan 24 P1: connected PCs (20270121100000) ──
     "devices",
     "device_authorizations",

@@ -24,6 +24,8 @@
 //! - **Retention** ([`sweep`], plan 23 Q6): cache rows no done job uses,
 //!   unused for [`RETENTION_DAYS`], and `stale` / `failed` jobs as old.
 //! - **`forge doctor`** ([`health`]): the backlog and its oldest wait.
+//! - **Wiki pages and documents** ([`docs`], plan 23 phase 2): their source
+//!   is the knowledge search's document row at the default branch's tip.
 
 use std::collections::HashMap;
 
@@ -51,6 +53,9 @@ pub enum SubjectKind {
     /// A wiki page: the subject is the wiki project, the field names the
     /// page (`page:<path>`).
     WikiPage,
+    /// A plan 13 document of a project that is not a wiki (plan 23 phase
+    /// 2): the subject is the project, the field `doc:<id>#<section>`.
+    Document,
 }
 
 impl SubjectKind {
@@ -58,6 +63,7 @@ impl SubjectKind {
         match self {
             Self::MergeRequest => "merge_request",
             Self::WikiPage => "wiki_page",
+            Self::Document => "document",
         }
     }
 
@@ -65,6 +71,7 @@ impl SubjectKind {
         match text {
             "merge_request" => Some(Self::MergeRequest),
             "wiki_page" => Some(Self::WikiPage),
+            "document" => Some(Self::Document),
             _ => None,
         }
     }
@@ -677,7 +684,6 @@ pub async fn request_merge_request(
     user: UserId,
     max_per_minute: i64,
 ) -> Result<Requested, ForgeError> {
-    const QUERY: &str = "llm.translate_request";
     let Some(texts) = mr_texts(db, mr).await? else {
         return Ok(Requested {
             written: 0,
@@ -685,6 +691,17 @@ pub async fn request_merge_request(
         });
     };
     let jobs = mr_jobs(&texts, mr, languages, Origin::OnDemand, Some(user));
+    request_jobs(db, &jobs, user, max_per_minute).await
+}
+
+/// Write a person's `jobs` within their allowance ([`request_merge_request`]).
+async fn request_jobs(
+    db: &Db,
+    jobs: &[NewJob],
+    user: UserId,
+    max_per_minute: i64,
+) -> Result<Requested, ForgeError> {
+    const QUERY: &str = "llm.translate_request";
     db.within(QUERY, async {
         let mut tx = db
             .write_pool()
@@ -708,7 +725,7 @@ pub async fn request_merge_request(
             written: 0,
             limited: false,
         };
-        for job in &jobs {
+        for job in jobs {
             if left == 0 {
                 out.limited = true;
                 break;
@@ -872,6 +889,22 @@ pub async fn sweep(db: &Db) -> Result<Swept, ForgeError> {
         })
         .await?
         .rows_affected();
+    // Plan 23 phase 2: the backfill marks of documents no longer at a tip.
+    db.within(QUERY, async {
+        sqlx::query(
+            "DELETE FROM forge.translation_sources s WHERE (s.subject_kind, s.project_id, \
+               s.source_key) IN (SELECT t.subject_kind, t.project_id, t.source_key \
+               FROM forge.translation_sources t WHERE NOT EXISTS ( \
+                 SELECT 1 FROM forge.search_entries e WHERE e.source_kind = 'document' \
+                   AND e.project_id = t.project_id AND e.source_key = t.source_key) \
+               LIMIT $1)",
+        )
+        .bind(SWEEP_BATCH)
+        .execute(db.write_pool())
+        .await
+        .map_err(|e| query_error(QUERY, e))
+    })
+    .await?;
     Ok(Swept { translations, jobs })
 }
 
@@ -884,18 +917,27 @@ pub struct Health {
     /// Seconds the oldest pending job has waited.
     pub oldest_wait_s: Option<i64>,
     pub translations: i64,
+    /// Pending jobs per subject kind (merge requests, wiki pages,
+    /// documents).
+    pub pending_mr: i64,
+    pub pending_wiki: i64,
+    pub pending_documents: i64,
 }
 
 pub async fn health(db: &Db) -> Result<Health, ForgeError> {
     const QUERY: &str = "llm.translate_health";
-    let row: (i64, i64, i64, Option<f64>, i64) = db
+    #[allow(clippy::type_complexity)] // one row of counts, named below
+    let row: (i64, i64, i64, Option<f64>, i64, i64, i64, i64) = db
         .within(QUERY, async {
             sqlx::query_as(
                 "SELECT count(*) FILTER (WHERE state = 'pending'), \
                    count(*) FILTER (WHERE state = 'pending' AND origin = 'on_demand'), \
                    count(*) FILTER (WHERE state = 'failed'), \
                    extract(epoch FROM now() - min(created_at) FILTER (WHERE state = 'pending'))::float8, \
-                   (SELECT count(*) FROM forge.content_translations) \
+                   (SELECT count(*) FROM forge.content_translations), \
+                   count(*) FILTER (WHERE state = 'pending' AND subject_kind = 'merge_request'), \
+                   count(*) FILTER (WHERE state = 'pending' AND subject_kind = 'wiki_page'), \
+                   count(*) FILTER (WHERE state = 'pending' AND subject_kind = 'document') \
                  FROM forge.translation_jobs",
             )
             .fetch_one(db.pool().executor())
@@ -909,6 +951,9 @@ pub async fn health(db: &Db) -> Result<Health, ForgeError> {
         failed: row.2,
         oldest_wait_s: row.3.map(|s| s as i64),
         translations: row.4,
+        pending_mr: row.5,
+        pending_wiki: row.6,
+        pending_documents: row.7,
     })
 }
 
@@ -995,6 +1040,9 @@ pub async fn local_clock(db: &Db, time_zone: &str) -> Result<(u16, i64), ForgeEr
         i64::from(day),
     ))
 }
+
+#[path = "translate_docs.rs"]
+pub mod docs;
 
 #[cfg(test)]
 #[path = "translate_tests.rs"]

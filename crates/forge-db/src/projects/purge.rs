@@ -803,6 +803,14 @@ async fn finish_steps(
         "projects.purge.finish.translation_jobs",
     )
     .await?;
+    // Plan 23 phase 2: the documents' backfill marks.
+    delete_rows(
+        tx,
+        "DELETE FROM forge.translation_sources WHERE project_id = $1",
+        project.get(),
+        "projects.purge.finish.translation_sources",
+    )
+    .await?;
     // Plan 22 stage 1: the AI merge risk records of its merge requests
     // (they reference the requests, removed below).
     delete_rows(

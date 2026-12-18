@@ -1213,6 +1213,14 @@ guarded = false
 kind = "derived"
 ro_columns = ["*"]
 
+# ── Plan 23 phase 2 (20270125100000, ADR-0043 Amendment 2026-12-18): the
+# document rows the translation backfill enqueued, by the indexed time it
+# saw (removed with the project by the purge) ──
+[tables.translation_sources]
+guarded = false
+kind = "derived"
+ro_columns = ["*"]
+
 # ── Plan 17 P17-7 (20270115110000, ADR-0031 Amendment P17-7): signed
 # pfs-ai-bundle releases — inserted with `ai_asset_release.created` on the
 # project in the same transaction; never changed or deleted (the guard), no

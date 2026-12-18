@@ -177,7 +177,6 @@ pub(crate) fn start(
                             // The class of a merge request is the AI first
                             // pass's (the same loader and marks).
                             review: Some(Arc::clone(&translate_review)),
-                            wiki: None,
                         }),
                         super::translate::Settings {
                             cfg: cfg.translate.clone(), // clone: the task owns its settings

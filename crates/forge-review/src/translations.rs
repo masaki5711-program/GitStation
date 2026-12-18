@@ -59,6 +59,9 @@ pub enum FieldState {
     SameLanguage,
     Skipped,
     Withheld,
+    /// A wiki page or document too large to translate (plan 23 phase 2):
+    /// shown as it is, said so.
+    TooLarge,
 }
 
 impl FieldState {
@@ -70,6 +73,7 @@ impl FieldState {
             Self::SameLanguage => "same_language",
             Self::Skipped => "skipped",
             Self::Withheld => "withheld",
+            Self::TooLarge => "too_large",
         }
     }
 }
@@ -304,6 +308,9 @@ impl crate::Review {
         Ok(done.written)
     }
 }
+
+#[path = "translations_docs.rs"]
+pub mod docs;
 
 #[cfg(test)]
 #[path = "translations_tests.rs"]

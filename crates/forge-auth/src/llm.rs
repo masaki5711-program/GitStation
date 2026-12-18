@@ -1,7 +1,8 @@
 //! Deciding an AI advice of the local LLM (M5, plan 19 §4, §5, §8.2,
 //! ADR-0039 decision 6). An advice has no read action of its own: it is
 //! read with its subject's (`MergeRequestRead`, `DeployRead`,
-//! `OpsDiagnosisRead`) and voted on with `AiAdviceFeedback`.
+//! `OpsDiagnosisRead`; `RepoBrowse` for the machine translation of a wiki
+//! page or document, plan 23 phase 2) and voted on with `AiAdviceFeedback`.
 //! [`authorize_advice`] calls [`authorize`] once on the subject's resource
 //! and then says who the reader is, so the route's `decide` closure (the
 //! one forge-db's `advice_decided` / `record_feedback_decided` take) is
@@ -78,6 +79,7 @@ pub fn authorize_advice(
     if !matches!(
         action,
         Action::MergeRequestRead
+            | Action::RepoBrowse
             | Action::DeployRead
             | Action::OpsDiagnosisRead
             | Action::AiAdviceFeedback
