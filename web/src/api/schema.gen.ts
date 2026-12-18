@@ -2483,6 +2483,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/documents/{doc_id}/machine-translation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A document's sections machine-translated by the local LLM into lang (ja, en or id; required), at the default branch's tip only (commit: the tip the translation is of): per level-2 section the heading and the state (ready with the translation as Markdown like the source, numbers and units checked, its source language, model, prompt version and time; pending; unavailable; same_language; skipped for short or mixed text; too_large; withheld for a source translated from confidential text read by an agent), human: true when a person's translation <id>.<lang>.md exists (it wins; read it with ?lang= on the document), and the machine-translation label. An agent token, act-as or Forge-Context-Audience: agent is answered 404 for a document confidential at the tip. Never acted on */
+        get: operations["get_api_v1_projects_id_documents_doc_id_machine_translation"];
+        put?: never;
+        /** Ask for the machine translation of a document's sections into lang (people only: whoever may browse the project; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent; nothing for a language a person translated. More than 30 new jobs a minute per person: 429 FG-WEB-0010 */
+        post: operations["post_api_v1_projects_id_documents_doc_id_machine_translation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/documents/{doc_id}/referenced-by": {
         parameters: {
             query?: never;
@@ -4068,6 +4086,40 @@ export interface paths {
         post: operations["post_api_v1_projects_id_wiki"];
         /** Unlink the project's wiki: the wiki project and its history stay, the owner's members lose the inherited role (people only, Maintainer of the owner); 409 FG-KNOW-0003 reason=not_linked without a wiki */
         delete: operations["delete_api_v1_projects_id_wiki"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/wiki/translations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A wiki page machine-translated by the local LLM into lang (ja, en or id; required), asked on the wiki project with the page's path at the default branch's tip (front matter not translated): the same answer as a document's machine translation, one field page:<path>. A project that is not a wiki is answered 404 */
+        get: operations["get_api_v1_projects_id_wiki_translations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/wiki/translations/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ask for the machine translation of a wiki page (path) into lang (people only: whoever may browse the wiki project; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent. More than 30 new jobs a minute per person: 429 FG-WEB-0010 */
+        post: operations["post_api_v1_projects_id_wiki_translations_requests"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -10674,6 +10726,72 @@ export interface components {
             parent_sha: string;
             path: string;
         };
+        /** @description One field: a wiki page, or one section of a document. */
+        SourceTranslationFieldBody: {
+            /**
+             * @description The translation, Markdown like the source (`ready` only). Render
+             *     with the same sanitizer as the source; never as HTML.
+             */
+            body: string | null;
+            /** @description `page:<path>` or `doc:<id>#<n>`. */
+            field: string;
+            /**
+             * @description The section's level-2 heading as written (`null`: the text before
+             *     the first heading, or a wiki page).
+             */
+            heading: string | null;
+            /** @description `name:tag` of the model (`ready` and `withheld`). */
+            model: string | null;
+            /** Format: int32 */
+            prompt_version: number | null;
+            /** @description `ja`, `en` or `id` (`null`: not known). */
+            source_lang: string | null;
+            /**
+             * @description `ready`, `pending`, `unavailable`, `same_language`, `skipped`,
+             *     `withheld` or `too_large`.
+             */
+            state: string;
+            /** @description UTC. */
+            translated_at: string | null;
+        };
+        /** @description What a request did. */
+        SourceTranslationRequestBody: {
+            lang: string;
+            /**
+             * Format: int64
+             * @description Jobs written or moved ahead (0: everything was already asked, the
+             *     source is not indexed yet, or the instance does not translate).
+             */
+            queued: number;
+        };
+        /** @description A wiki page's or document's machine translation. */
+        SourceTranslationsBody: {
+            /**
+             * @description The default-branch commit the translations are of (`null`: none
+             *     indexed yet). A screen showing another revision shows the original.
+             */
+            commit: string | null;
+            /** @description Whether the instance translates (`llm.translate.enabled`). */
+            enabled: boolean;
+            fields: components["schemas"]["SourceTranslationFieldBody"][];
+            /**
+             * @description A person translated it into `lang` (`<id>.<lang>.md`): read that
+             *     translation (`GET …/documents/{doc_id}?lang=`); no fields.
+             */
+            human: boolean;
+            /**
+             * @description "機械翻訳 (AI) / Machine translation (AI)": shown beside every
+             *     translation.
+             */
+            label: string;
+            /** @description The display language asked for. */
+            lang: string;
+            /**
+             * @description The source's path at the default branch's tip (`null`: not indexed
+             *     yet — nothing to show).
+             */
+            path: string | null;
+        };
         /** @description One requirement's change. */
         SpecChangeBody: {
             id: string;
@@ -11782,6 +11900,13 @@ export interface components {
              * @description The wiki project (the project itself when asked on the wiki).
              */
             wiki_project_id: number;
+        };
+        /** @description `POST …/wiki/translations/requests`. */
+        WikiTranslationRequest: {
+            /** @description `ja`, `en` or `id`. */
+            lang: string;
+            /** @description The page's file path in the wiki. */
+            path: string;
         };
         /** @description The unlinked wiki (the project stays). */
         WikiUnlinkedBody: {
@@ -17509,6 +17634,77 @@ export interface operations {
             };
         };
     };
+    get_api_v1_projects_id_documents_doc_id_machine_translation: {
+        parameters: {
+            query?: {
+                /** @description Required: the display language, ja, en or id */
+                lang?: string;
+            };
+            header?: never;
+            path: {
+                doc_id: string;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceTranslationsBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_documents_doc_id_machine_translation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                doc_id: string;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranslationRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceTranslationRequestBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     get_api_v1_projects_id_documents_doc_id_referenced_by: {
         parameters: {
             query?: {
@@ -21457,6 +21653,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WikiUnlinkedBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_api_v1_projects_id_wiki_translations: {
+        parameters: {
+            query?: {
+                /** @description Required: the page's file path in the wiki (e.g. WIKI-0001.md) */
+                path?: string;
+                /** @description Required: the display language, ja, en or id */
+                lang?: string;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceTranslationsBody"];
+                };
+            };
+            /** @description Error: registered code, localized message, request id */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    post_api_v1_projects_id_wiki_translations_requests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WikiTranslationRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceTranslationRequestBody"];
                 };
             };
             /** @description Error: registered code, localized message, request id */

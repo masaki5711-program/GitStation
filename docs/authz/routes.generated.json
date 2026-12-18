@@ -1757,6 +1757,24 @@
   {
     "action": "RepoBrowse",
     "method": "GET",
+    "path": "/api/v1/projects/{id}/documents/{doc_id}/machine-translation",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "TranslationRequest",
+    "method": "POST",
+    "path": "/api/v1/projects/{id}/documents/{doc_id}/machine-translation",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "RepoBrowse",
+    "method": "GET",
     "path": "/api/v1/projects/{id}/documents/{doc_id}/referenced-by",
     "people_only": false,
     "public": false,
@@ -2811,6 +2829,24 @@
     "action": "ProjectWikiLink",
     "method": "DELETE",
     "path": "/api/v1/projects/{id}/wiki",
+    "people_only": true,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "RepoBrowse",
+    "method": "GET",
+    "path": "/api/v1/projects/{id}/wiki/translations",
+    "people_only": false,
+    "public": false,
+    "scope": "fixed",
+    "word": "fixed"
+  },
+  {
+    "action": "TranslationRequest",
+    "method": "POST",
+    "path": "/api/v1/projects/{id}/wiki/translations/requests",
     "people_only": true,
     "public": false,
     "scope": "fixed",

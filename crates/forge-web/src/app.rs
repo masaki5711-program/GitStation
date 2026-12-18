@@ -3084,6 +3084,70 @@ fn browse_routes(registry: Registry<AppState>) -> Registry<AppState> {
             routes::documents::BLOCK,
             routes::documents::BLOCK_QUERY,
         )
+        // Plan 23 phase 2 (ADR-0043 Amendment 2026-12-18): the machine
+        // translation of documents and wiki pages, read with the project's
+        // browse (a confidential source is withheld from agents, answered
+        // as not there); asking is a person's.
+        .route_with(
+            Verb::Get,
+            routes::content_translations::DOCUMENT,
+            Action::RepoBrowse,
+            "A document's sections machine-translated by the local LLM into lang (ja, en or id; required), at the default branch's tip only (commit: the tip the translation is of): per level-2 section the heading and the state (ready with the translation as Markdown like the source, numbers and units checked, its source language, model, prompt version and time; pending; unavailable; same_language; skipped for short or mixed text; too_large; withheld for a source translated from confidential text read by an agent), human: true when a person's translation <id>.<lang>.md exists (it wins; read it with ?lang= on the document), and the machine-translation label. An agent token, act-as or Forge-Context-Audience: agent is answered 404 for a document confidential at the tip. Never acted on",
+            routes::documents::DocumentOf,
+            routes::content_translations::document_translations,
+        )
+        .responds::<routes::content_translations::SourceTranslationsBody>(
+            Verb::Get,
+            routes::content_translations::DOCUMENT,
+        )
+        .queries(
+            Verb::Get,
+            routes::content_translations::DOCUMENT,
+            routes::content_translations::DOCUMENT_QUERY,
+        )
+        .route_with_body(
+            Verb::Post,
+            routes::content_translations::DOCUMENT,
+            Action::TranslationRequest,
+            "Ask for the machine translation of a document's sections into lang (people only: whoever may browse the project; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent; nothing for a language a person translated. More than 30 new jobs a minute per person: 429 FG-WEB-0010",
+            routes::content_translations::MAX_BODY,
+            routes::documents::DocumentOf,
+            routes::content_translations::request_document_translations,
+        )
+        .responds::<routes::content_translations::SourceTranslationRequestBody>(
+            Verb::Post,
+            routes::content_translations::DOCUMENT,
+        )
+        .route_with(
+            Verb::Get,
+            routes::content_translations::WIKI,
+            Action::RepoBrowse,
+            "A wiki page machine-translated by the local LLM into lang (ja, en or id; required), asked on the wiki project with the page's path at the default branch's tip (front matter not translated): the same answer as a document's machine translation, one field page:<path>. A project that is not a wiki is answered 404",
+            routes::content_translations::WIKI_OF,
+            routes::content_translations::wiki_translations,
+        )
+        .responds::<routes::content_translations::SourceTranslationsBody>(
+            Verb::Get,
+            routes::content_translations::WIKI,
+        )
+        .queries(
+            Verb::Get,
+            routes::content_translations::WIKI,
+            routes::content_translations::WIKI_QUERY,
+        )
+        .route_with_body(
+            Verb::Post,
+            routes::content_translations::WIKI_REQUESTS,
+            Action::TranslationRequest,
+            "Ask for the machine translation of a wiki page (path) into lang (people only: whoever may browse the wiki project; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent. More than 30 new jobs a minute per person: 429 FG-WEB-0010",
+            routes::content_translations::MAX_BODY,
+            routes::content_translations::WIKI_REQUESTS_OF,
+            routes::content_translations::request_wiki_translations,
+        )
+        .responds::<routes::content_translations::SourceTranslationRequestBody>(
+            Verb::Post,
+            routes::content_translations::WIKI_REQUESTS,
+        )
         // Plan 13 stage 4 part A (§7.5, ADR-0027): a document's open
         // revisions, edit claim and versions.
         .route_with(
