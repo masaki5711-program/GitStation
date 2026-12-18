@@ -489,6 +489,8 @@ async fn the_ollama_provider_speaks_the_chat_and_tags_api() {
     assert!(sent.contains("\"format\":\"json\""), "{sent}");
     assert!(sent.contains("\"num_ctx\":8192"), "{sent}");
     assert!(sent.contains("\"stream\":false"), "{sent}");
+    // A thinking model (qwen4) is asked to answer without reasoning first.
+    assert!(sent.contains("\"think\":false"), "{sent}");
     let found = ModelCatalog::digest(&provider, "qwen3:27b")
         .await
         .expect("tags");
@@ -501,7 +503,10 @@ async fn the_ollama_provider_speaks_the_chat_and_tags_api() {
     );
     // forge doctor's llm.num_ctx reads the loaded model's context.
     assert_eq!(
-        provider.loaded("qwen3:27b").await.expect("ps"),
+        provider
+            .loaded(&ModelRef::parse(&format!("qwen3:27b@sha256:{}", digest())).expect("model"))
+            .await
+            .expect("ps"),
         ollama::Loaded::Context(4096)
     );
 }

@@ -370,7 +370,7 @@ impl Translator {
         // unreachable endpoint (FG-LLM-0001) once per streak.
         let resident = self
             .probe
-            .resident(&self.settings.model.name)
+            .resident(&self.settings.model)
             .await
             .ok()
             .flatten();

@@ -564,3 +564,19 @@ P17-10 の 10「まだ無いもの」のうち、下書きの画面の表示と�
 6. **変えないこと**: ほかの段の順番、Kanflow の `Unreachable` の 1 分 1 件の制限、`gpu-eval` の扱い。`Idle` を足しても既存の依頼が
    待たされることは無い（`Idle` は空のときだけ始まり、走っている 1 回はほかの段の依頼が列に入った時点で落とす — `Gateway::submit_idle` の横取り、
    `forge.llm.idle_preempted`。落とした呼び出しは失敗にせず、仕事は後で聞き直す）。
+
+## Amendment（2026-12-18、`feat/core-llm-qwen4-no-think`: 試行のモデルを qwen4 に切り替え）
+
+利用者の決定（2026-12-18、Kanflow が先に `.env` を `qwen4` に切り替え済み）。上の本文の `qwen3.8:27b` は当時の記録として残す。
+
+1. **試行のモデル**: `ops/gitlab-trial/forge.toml` の `llm.model` を
+   `qwen4:35b-a3b-q4_K_M@sha256:2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd` にした（qwen4 35B-A3B の MoE、
+   Q4_K_M、37 GB。GPU 24 GB に収まらず一部を CPU に逃がす）。`num_ctx` 12288・`keep_alive` 168h・`timeout_ms` 300000 は変えない
+   （Kanflow とそろえ、読み直しを起こさない）。
+2. **考えない**: qwen4 は thinking のモデル。forge-llm は Ollama の `/api/chat` に必ず `"think": false` を送る（考えに
+   `num_predict` を使い切る・考えが答えに混ざると JSON / 翻訳の検査が落ちるため）。答えは `message.content` だけを読み、
+   `message.thinking` は読まない。
+3. **常駐の判定は digest で**: Kanflow は同じ重みを `qwen4:latest` の名前で読み込む。`/api/ps` の読み方（`parse_resident`・
+   `parse_loaded`）は設定の digest で先に探し、無ければ `name:tag` で探す。名前が違うだけで「読み込まれていない」としない。
+4. **まだのもの**: 新しいモデルでの評価セットの基準（`evals/baselines/`、runbook `llm-model-update` の手順 1）と `evals/bench.toml`
+   の `model` は qwen3.8 のまま。別の MR で測って足す。

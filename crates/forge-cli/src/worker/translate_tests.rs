@@ -73,7 +73,7 @@ impl LlmProvider for Scripted {
 struct Ps(bool);
 
 impl ResidentProbe for Ps {
-    fn resident<'a>(&'a self, _model: &'a str) -> ResidentFuture<'a> {
+    fn resident<'a>(&'a self, _model: &'a ModelRef) -> ResidentFuture<'a> {
         let loaded = self.0;
         Box::pin(async move {
             Ok(loaded.then(|| Resident {
