@@ -168,6 +168,9 @@ function routes(over: Record<string, Handler> = {}) {
   return repoRoutes({
     [`GET ${API}`]: () => json(200, LIST),
     [`GET ${API}/RA-1/referenced-by`]: () => json(200, REFERRERS),
+    // Plan 23 phase 2: this instance does not machine-translate.
+    [`GET ${API}/RA-1/machine-translation`]: () =>
+      json(200, { lang: 'en', enabled: false, label: '', path: null, commit: null, human: false, fields: [] }),
     [`GET ${API}/RA-1`]: (c) =>
       c.query.get('lang') === 'en'
         ? json(200, { ...DOC, lang: 'en', path: 'safety/RA-1.en.md', title: 'Synthetic assessment (en)' })

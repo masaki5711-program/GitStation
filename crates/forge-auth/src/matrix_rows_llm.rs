@@ -9,7 +9,8 @@
 //!   service account and a bot are refused (`people_only`).
 //! - `AiReviewRerun`: a Developer, a person.
 //! - `TranslationRequest` (plan 23): whoever reads the merge request (or
-//!   browses the wiki project), a person; an agent's token, a service
+//!   browses the project of a wiki page or document, phase 2), a person;
+//!   an agent's token, a service
 //!   account and a bot are refused (`people_only`), as is a `read_api`
 //!   token (`api`).
 //! - `LlmSettingsManage` (`llm.review`): a Maintainer, a person, a web
@@ -106,6 +107,14 @@ pub(crate) const LLM_ROWS: &[Row] = &[
     row(A::TranslationRequest, W::Anonymous, MR, deny(E::Unauthenticated)),
     row(A::TranslationRequest, W::Disabled, MR, deny(E::AccountDisabled)),
     row(A::TranslationRequest, W::Reporter, F::DeletedProject, deny(E::PendingDeletion)),
+    // Plan 23 phase 2: a wiki page or a document (the project's browse).
+    row(A::TranslationRequest, W::Developer, F::PrivateProject, Allow),
+    row(A::TranslationRequest, W::DevTokenApi, F::PrivateProject, Allow),
+    row(A::TranslationRequest, W::ServiceAccountTokenApi, F::PrivateProject, deny(E::Forbidden)),
+    row(A::TranslationRequest, W::BotTokenApi, F::PrivateProject, deny(E::Forbidden)),
+    row(A::TranslationRequest, W::MaintainerTokenReadApi, F::PrivateProject, deny(E::InsufficientScope)),
+    row(A::TranslationRequest, W::Anonymous, F::PrivateProject, deny(E::Unauthenticated)),
+    row(A::TranslationRequest, W::Disabled, F::PrivateProject, deny(E::AccountDisabled)),
 
     // --- AiReviewRerun ---
     row(A::AiReviewRerun, W::Developer, MR, Allow),
@@ -374,6 +383,33 @@ mod tests {
             reader(A::OpsDiagnosisRead, W::Admin, F::Instance, false),
             AdviceReader::Person
         );
+        // Plan 23 phase 2: a wiki page's or document's machine translation
+        // is read with the project's browse; an agent's is withheld when
+        // confidential, a person reads it, an outsider learns nothing.
+        assert_eq!(
+            reader(A::RepoBrowse, W::Reporter, F::PrivateProject, false),
+            AdviceReader::Person
+        );
+        assert!(withheld(reader(
+            A::RepoBrowse,
+            W::AgentTokenReadApi,
+            F::PrivateProject,
+            false
+        )));
+        assert!(withheld(reader(
+            A::RepoBrowse,
+            W::Developer,
+            F::PrivateProject,
+            true
+        )));
+        let e = authorize_advice(
+            &W::NonMember.principal(),
+            A::RepoBrowse,
+            &F::PrivateProject.resource(W::NonMember),
+            false,
+        )
+        .expect_err("invisible project");
+        assert_eq!(e.code(), E::NotFound);
         // A caller who may not read the subject learns nothing.
         let e = authorize_advice(
             &W::NonMember.principal(),

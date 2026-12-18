@@ -32,6 +32,12 @@ import controls from '../../components/controls.module.css';
 import { linkRefs, docRefTarget, type RefWords } from '../../features/docRefs';
 import { formatDateTime } from '../../features/labels';
 import { MarkdownView } from '../../features/MarkdownView';
+import {
+  shownBody,
+  SourceTranslationBar,
+  TranslatedMark,
+  useSourceTranslation,
+} from '../../features/SourceTranslation';
 import { blobUrl, commitUrl, encodePath, parentPath, treeUrl } from '../../features/repoUrls';
 import {
   CLASSIFICATIONS,
@@ -361,6 +367,13 @@ function PageView({ ctx, docId }: { ctx: Ctx; docId: string }) {
   const wiki = ctx.link.wiki_project_id;
   const doc = useDocument(wiki, docId);
   useDocumentTitle(doc.data?.title ?? docId);
+  // Plan 23 phase 2: the page's machine translation at the wiki's tip.
+  const tr = useSourceTranslation(
+    doc.data !== undefined && doc.data.lang === null
+      ? { kind: 'wiki', project: wiki, path: doc.data.path }
+      : null,
+    doc.data?.ref.commit ?? null,
+  );
   if (doc.isPending) {
     return (
       <>
@@ -410,7 +423,8 @@ function PageView({ ctx, docId }: { ctx: Ctx; docId: string }) {
           {t('wiki.lint.pageAt', { line: problem.line })}
         </FixLine>
       )}
-      <PageBody ctx={ctx} d={d} />
+      <SourceTranslationBar tr={tr} note={false} />
+      <PageBody ctx={ctx} d={d} translated={shownBody(tr, tr.data?.fields[0])} lang={tr.data?.lang} />
     </article>
   );
 }
@@ -424,7 +438,18 @@ function BackLink({ ctx }: { ctx: Ctx }) {
   );
 }
 
-function PageBody({ ctx, d }: { ctx: Ctx; d: DocumentBody }) {
+function PageBody({
+  ctx,
+  d,
+  translated,
+  lang,
+}: {
+  ctx: Ctx;
+  d: DocumentBody;
+  /** The page's machine translation to show instead (`null`: the original). */
+  translated: string | null;
+  lang: string | undefined;
+}) {
   const { t } = useTranslation();
   const words: RefWords = { hidden: t('docs.ref.hiddenShort'), broken: t('docs.ref.brokenShort') };
   const project = ctx.link.wiki_path;
@@ -434,6 +459,22 @@ function PageBody({ ctx, d }: { ctx: Ctx; d: DocumentBody }) {
     if (target !== null) return pageUrl(ctx, target.doc);
     return folder ? treeUrl(project, refName, path) : blobUrl(project, refName, path);
   };
+  if (translated !== null) {
+    return (
+      <div className={styles.body} lang={lang} data-testid="wiki-translated">
+        <TranslatedMark />
+        <MarkdownView
+          source={linkRefs(translated, d.refs, words)}
+          project={project}
+          refName={refName}
+          rawRef={d.ref.commit}
+          dir={parentPath(d.path)}
+          headingOffset={1}
+          linkTo={linkTo}
+        />
+      </div>
+    );
+  }
   return (
     <div className={styles.body} lang={d.lang ?? undefined}>
       {d.sections.map((s, i) => (

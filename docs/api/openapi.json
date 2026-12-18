@@ -15362,6 +15362,145 @@
         ],
         "type": "object"
       },
+      "SourceTranslationFieldBody": {
+        "additionalProperties": false,
+        "description": "One field: a wiki page, or one section of a document.",
+        "properties": {
+          "body": {
+            "description": "The translation, Markdown like the source (`ready` only). Render\nwith the same sanitizer as the source; never as HTML.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "field": {
+            "description": "`page:<path>` or `doc:<id>#<n>`.",
+            "type": "string"
+          },
+          "heading": {
+            "description": "The section's level-2 heading as written (`null`: the text before\nthe first heading, or a wiki page).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "`name:tag` of the model (`ready` and `withheld`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt_version": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source_lang": {
+            "description": "`ja`, `en` or `id` (`null`: not known).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`ready`, `pending`, `unavailable`, `same_language`, `skipped`,\n`withheld` or `too_large`.",
+            "type": "string"
+          },
+          "translated_at": {
+            "description": "UTC.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "heading",
+          "state",
+          "source_lang",
+          "body",
+          "model",
+          "prompt_version",
+          "translated_at"
+        ],
+        "type": "object"
+      },
+      "SourceTranslationRequestBody": {
+        "additionalProperties": false,
+        "description": "What a request did.",
+        "properties": {
+          "lang": {
+            "type": "string"
+          },
+          "queued": {
+            "description": "Jobs written or moved ahead (0: everything was already asked, the\nsource is not indexed yet, or the instance does not translate).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lang",
+          "queued"
+        ],
+        "type": "object"
+      },
+      "SourceTranslationsBody": {
+        "additionalProperties": false,
+        "description": "A wiki page's or document's machine translation.",
+        "properties": {
+          "commit": {
+            "description": "The default-branch commit the translations are of (`null`: none\nindexed yet). A screen showing another revision shows the original.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "Whether the instance translates (`llm.translate.enabled`).",
+            "type": "boolean"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/SourceTranslationFieldBody"
+            },
+            "type": "array"
+          },
+          "human": {
+            "description": "A person translated it into `lang` (`<id>.<lang>.md`): read that\ntranslation (`GET …/documents/{doc_id}?lang=`); no fields.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "\"機械翻訳 (AI) / Machine translation (AI)\": shown beside every\ntranslation.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "The display language asked for.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The source's path at the default branch's tip (`null`: not indexed\nyet — nothing to show).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "lang",
+          "enabled",
+          "label",
+          "path",
+          "commit",
+          "human",
+          "fields"
+        ],
+        "type": "object"
+      },
       "SpecChangeBody": {
         "additionalProperties": false,
         "description": "One requirement's change.",
@@ -18333,6 +18472,25 @@
           "wiki_path",
           "display_name",
           "default_branch"
+        ],
+        "type": "object"
+      },
+      "WikiTranslationRequest": {
+        "additionalProperties": false,
+        "description": "`POST …/wiki/translations/requests`.",
+        "properties": {
+          "lang": {
+            "description": "`ja`, `en` or `id`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The page's file path in the wiki.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang",
+          "path"
         ],
         "type": "object"
       },
@@ -26403,6 +26561,124 @@
         "x-forge-action": "DocumentEditClaimRevoke"
       }
     },
+    "/api/v1/projects/{id}/documents/{doc_id}/machine-translation": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_documents_doc_id_machine_translation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Required: the display language, ja, en or id",
+            "in": "query",
+            "name": "lang",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceTranslationsBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A document's sections machine-translated by the local LLM into lang (ja, en or id; required), at the default branch's tip only (commit: the tip the translation is of): per level-2 section the heading and the state (ready with the translation as Markdown like the source, numbers and units checked, its source language, model, prompt version and time; pending; unavailable; same_language; skipped for short or mixed text; too_large; withheld for a source translated from confidential text read by an agent), human: true when a person's translation <id>.<lang>.md exists (it wins; read it with ?lang= on the document), and the machine-translation label. An agent token, act-as or Forge-Context-Audience: agent is answered 404 for a document confidential at the tip. Never acted on",
+        "x-forge-action": "RepoBrowse"
+      },
+      "post": {
+        "operationId": "post_api_v1_projects_id_documents_doc_id_machine_translation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceTranslationRequestBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Ask for the machine translation of a document's sections into lang (people only: whoever may browse the project; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent; nothing for a language a person translated. More than 30 new jobs a minute per person: 429 FG-WEB-0010",
+        "x-forge-action": "TranslationRequest",
+        "x-forge-max-body-bytes": 2048
+      }
+    },
     "/api/v1/projects/{id}/documents/{doc_id}/referenced-by": {
       "get": {
         "operationId": "get_api_v1_projects_id_documents_doc_id_referenced_by",
@@ -32666,6 +32942,117 @@
         "summary": "Create the project's wiki and link it in one step ({\"path\"?, \"display_name\"?}): an ordinary project <path>-wiki in the same namespace (also ProjectCreate there), its first commit on main (.forge/doctypes/wiki.page.yml, WIKI-0001.md), main protected (Developer may push, no force push), then the link; the owner project's members inherit their role on it (one way, one hop). People only, Maintainer of the owner; 409 FG-KNOW-0003 refused (already linked, chain, name taken), 500 FG-KNOW-0004 when a step after the creation failed (no link written)",
         "x-forge-action": "ProjectWikiLink",
         "x-forge-max-body-bytes": 4096
+      }
+    },
+    "/api/v1/projects/{id}/wiki/translations": {
+      "get": {
+        "operationId": "get_api_v1_projects_id_wiki_translations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Required: the page's file path in the wiki (e.g. WIKI-0001.md)",
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required: the display language, ja, en or id",
+            "in": "query",
+            "name": "lang",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceTranslationsBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "A wiki page machine-translated by the local LLM into lang (ja, en or id; required), asked on the wiki project with the page's path at the default branch's tip (front matter not translated): the same answer as a document's machine translation, one field page:<path>. A project that is not a wiki is answered 404",
+        "x-forge-action": "RepoBrowse"
+      }
+    },
+    "/api/v1/projects/{id}/wiki/translations/requests": {
+      "post": {
+        "operationId": "post_api_v1_projects_id_wiki_translations_requests",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WikiTranslationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceTranslationRequestBody"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error: registered code, localized message, request id"
+          }
+        },
+        "summary": "Ask for the machine translation of a wiki page (path) into lang (people only: whoever may browse the wiki project; an agent's token, a service account, a bot and act-as are refused, 403; a read_api token 403 insufficient scope). Enqueues references only and is idempotent. More than 30 new jobs a minute per person: 429 FG-WEB-0010",
+        "x-forge-action": "TranslationRequest",
+        "x-forge-max-body-bytes": 2048
       }
     },
     "/api/v1/repositories": {

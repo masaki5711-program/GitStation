@@ -1,6 +1,7 @@
 //! The content translation (plan 23, ADR-0043, ADR-0039 Amendment
 //! 2026-12-03): the worker's `translate` task translates merge request
-//! titles, descriptions and notes (and wiki pages, P5) into the display
+//! titles, descriptions and notes, wiki pages and plan 13 documents (by
+//! section; phase 2, ADR-0043 Amendment 2026-12-18) into the display
 //! languages, one chunk at a time, in the gateway's `Idle` tier — only
 //! while the GPU is idle and within the duty cycle and the day's budget
 //! ([`forge_llm::idle`]).
@@ -12,7 +13,10 @@
 //! resident model (`/api/ps`) and one call. A refused answer
 //! (`FG-LLM-0011`) or a failed call retries the job later (at most
 //! `MAX_ATTEMPTS`). Every [`BACKFILL_PERIOD`] the backfill enqueues the
-//! fields of merge requests open or updated within `backfill_days`.
+//! fields of merge requests open or updated within `backfill_days`, and of
+//! every wiki page and document indexed at its default branch's tip since
+//! the backfill last saw it (all of them over time, a capped number a run;
+//! one too large is `skipped`, a language a person translated is left out).
 //!
 //! The gateway logs every failed call (with `request_id` and
 //! `error_code`); this task logs a refused answer's subject once at info
@@ -75,7 +79,9 @@ pub(crate) trait Sources: Send + Sync {
     fn text<'a>(&'a self, job: &'a Job) -> SourceFuture<'a>;
 }
 
-/// Merge requests from the database; wiki pages from git (P5).
+/// Merge requests from the database; wiki pages and documents from the
+/// knowledge search's document rows (the default branch's tip, classified
+/// at the tip, fail closed — `forge_db::llm::translate::docs`).
 pub(crate) struct DbSources {
     pub db: Db,
     /// How a merge request's class is decided — the AI first pass's own
@@ -83,7 +89,6 @@ pub(crate) struct DbSources {
     /// touches a confidential path (or whose marks cannot be read) is
     /// confidential, as its AI review is. `None` (tests only): internal.
     pub review: Option<Arc<dyn ReviewSource>>,
-    pub wiki: Option<Arc<dyn Sources>>,
 }
 
 /// The class of a merge request's text: the class its AI first pass would
@@ -157,10 +162,7 @@ impl Sources for DbSources {
                     };
                     Ok(Some((text, class)))
                 }
-                JobKind::WikiPage => match &self.wiki {
-                    Some(w) => w.text(job).await,
-                    None => Ok(None),
-                },
+                JobKind::WikiPage | JobKind::Document => store::docs::job_text(&self.db, job).await,
             }
         })
     }
@@ -261,8 +263,8 @@ impl Translator {
         Ok(())
     }
 
-    /// Enqueue the fields of merge requests the backfill finds (module
-    /// docs); the number of merge requests looked at.
+    /// Enqueue the fields of merge requests, wiki pages and documents the
+    /// backfill finds (module docs); the number of subjects looked at.
     pub(crate) async fn backfill(&self) -> Result<usize, ForgeError> {
         let days = i32::try_from(self.settings.cfg.backfill_days).unwrap_or(30);
         let found = store::backfill_merge_requests(&self.db, days, store::MAX_DUE).await?;
@@ -276,7 +278,21 @@ impl Translator {
             )
             .await?;
         }
-        Ok(found.len())
+        // Plan 23 phase 2: every wiki page and document, indexed since the
+        // backfill last saw it, at most `MAX_DUE` a run.
+        let docs = store::docs::backfill_documents(&self.db, store::MAX_DUE).await?;
+        for doc in &docs {
+            store::docs::enqueue_source(
+                &self.db,
+                doc.kind,
+                doc.project,
+                &doc.path,
+                &self.settings.cfg.languages,
+            )
+            .await?;
+            store::docs::mark_seen(&self.db, doc).await?;
+        }
+        Ok(found.len() + docs.len())
     }
 
     async fn observe(&self) -> Result<(Observation, bool), ForgeError> {
@@ -501,7 +517,7 @@ impl Translator {
         };
         let (subject_kind, subject_id) = match job.subject_kind {
             JobKind::MergeRequest => (SubjectKind::MergeRequest, job.subject_id),
-            JobKind::WikiPage => (SubjectKind::Project, job.subject_id),
+            JobKind::WikiPage | JobKind::Document => (SubjectKind::Project, job.subject_id),
         };
         let submission = Submission {
             purpose: Purpose::Translate,

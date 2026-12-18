@@ -77,3 +77,23 @@
 - 試験サーバー（`ops/gitlab-trial/forge.toml`）: `enabled = true`、`daytime_without_gate = true`、呼び出しを短く（`chunk_chars` 400、
   `num_predict` 600、`timeout_ms` 20 000）、`quiet_after_secs` 30、占有は昼 15 % / 夜 50 % のまま。ほかのアプリの依頼は長くても短い 1 回分しか待たない。
 - 本番の Kanflow に `ai-busy` が入れば、その `Busy` で待つ（この鍵に関わらず）。
+
+## Amendment 2026-12-18 — Wiki のページと文書（計画 13）も訳す（段 P5）
+
+- **利用者の決定（2026-12-18）**: 第 2 段階として Wiki のページと文書を訳す。機密のページ・文書も訳す（オンプレ）が、その訳は**原文を読める人だけ**に出す。
+  エージェントのトークンと代理には機密の訳を出さない（§2 の `withheld` のまま）。**すべての**ページと文書を、LLM が空いているときに訳す（全件のバックフィル。
+  段 `Idle`・占有の割合・予算はそのまま）。言語は ja / en / id、モデルは `[llm]` のまま（qwen4、thinking なし）。
+- **原文の読み方**: worker は git を読まず、知識の検索の索引（`forge.search_entries`、既定のブランチの先端、前付けを除いた本文、
+  `classification` は先端で決め、読めないものは機密 = fail closed）から読む。編集で索引が変わればハッシュが変わり、古い仕事は捨てる（§1 のまま）。
+  訳すのは**既定のブランチの先端だけ**。答えの `commit` と違う版を見ている画面は原文を出す。
+- **Wiki**: 仕事の種類 `wiki_page`、対象は Wiki のプロジェクト、欄は `page:<path>`（ページ全体）。読む `GET …/projects/{wiki}/wiki/translations?path=&lang=`
+  （`RepoBrowse`）、頼む `POST …/wiki/translations/requests`（`TranslationRequest`）。Wiki でないプロジェクトは 404。
+- **文書**: 追記だけのマイグレーションで種類 `document` を足す。欄は `doc:<id>#<n>`（見出し 2 の n 番目の節。最初の見出しの前の文は `#0`）。
+  人が書いた訳 `<id>.<lang>.md` があれば、その言語は機械翻訳しない（人の訳が勝つ。答えは `human: true`）。読む `GET …/documents/{doc_id}/machine-translation?lang=`、
+  頼む `POST` 同じ経路（`TranslationRequest`）。人の訳を出す既存の `GET …/documents/{doc_id}?lang=` は変えない。
+- **エージェントと機密**: 先端で機密の文書・ページをエージェントが読むと 404（文書の API と同じ、計画 06 D-5）。いま機密でなくても機密の原文から作った訳は `withheld`。
+- **大きすぎる原文**: 60 000 文字を超える（または索引で切り詰めた）原文は訳さず、仕事を `skipped` にし、読みの答えは `too_large`。画面はそう言う（黙って原文にしない）。
+- **数と単位の検査**: 訳の答えの数と単位（NFKC で揃えた数字の並びと単位の多重集合）が原文と違えば使わない（`FG-LLM-0011 reason=numbers`）。日付・`[[…]]` の参照・
+  `:::` の行は守る部分にする。仕様の文書の画面は「機械翻訳。数と単位は確かめてあるが、判断は原文で」と小さく出す。
+- **バックフィル**: 新しい派生の表 `forge.translation_sources` に、見た索引の `indexed_at` を印として残し、印より新しい原文だけを順に入れる（飢えない・数え直しが要らない）。
+- `forge doctor` の `llm.translate` は待ちの数を種類ごと（mr / wiki / documents）に出す。

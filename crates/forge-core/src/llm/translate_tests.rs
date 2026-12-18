@@ -403,3 +403,101 @@ fn languages_round_trip() {
     }
     assert_eq!(Lang::parse("fr"), None);
 }
+
+// --- numbers and units (plan 23 phase 2) ---
+
+#[test]
+fn a_changed_number_or_unit_is_refused() {
+    let src = "The shaft is 12 mm wide and the motor runs at 24 V with 3 A at 40 °C.";
+    let p = protect(src);
+    let ok = "シャフトの幅は12 mmで、モーターは24 V、3 A、40 °Cで動きます。";
+    check_answer(&answer(ok), &p, Lang::En, Lang::Ja).expect("same numbers");
+    for bad in [
+        // A digit changed.
+        "シャフトの幅は13 mmで、モーターは24 V、3 A、40 °Cで動きます。",
+        // A unit changed.
+        "シャフトの幅は12 cmで、モーターは24 V、3 A、40 °Cで動きます。",
+        // A number lost.
+        "シャフトの幅は12 mmで、モーターは24 Vで、40 °Cで動きます。",
+        // A number added.
+        "シャフトの幅は12 mmで、モーターは24 V、3 A、40 °C、5 %で動きます。",
+    ] {
+        let e = check_answer(&answer(bad), &p, Lang::En, Lang::Ja).expect_err(bad);
+        assert_eq!(e.code(), ErrorCode::TranslationOutputInvalid);
+        assert_eq!(reason(&e), "numbers", "{bad}");
+    }
+}
+
+#[test]
+fn reordered_numbers_with_the_same_multiset_pass() {
+    let src = "Tighten to 25 Nm first, then check the pressure is 0.8 MPa and the gap 1,5 mm.";
+    let p = protect(src);
+    let reordered =
+        "圧力が0.8 MPa、すき間が1,5 mmであることを確かめてから、先に25 Nmで締めてください。";
+    check_answer(&answer(reordered), &p, Lang::En, Lang::Ja).expect("reordered");
+    assert_eq!(
+        number_tokens("10mm と 10 mm と 3"),
+        vec!["10mm", "10mm", "3"],
+        "a space before the unit does not matter"
+    );
+}
+
+#[test]
+fn full_width_digits_and_units_are_normalized() {
+    assert_eq!(
+        number_tokens("幅は１２ｍｍ、温度は４０℃、効率は９５％"),
+        {
+            let mut v = vec!["12mm", "40°C", "95%"];
+            v.sort_unstable();
+            v
+        }
+    );
+    let p = protect("ベルトの幅は１２ｍｍで、温度は４０℃までにしてください。");
+    check_answer(
+        &answer("The belt is 12 mm wide; keep it below 40 °C please."),
+        &p,
+        Lang::Ja,
+        Lang::En,
+    )
+    .expect("full-width source, ASCII answer");
+}
+
+#[test]
+fn dates_references_and_blocks_are_protected() {
+    let src = "2026年12月18日に [[REQ-0001]] を見直します。\n::: requirement {#REQ-0002}\n12月3日の会議で決めた 2026-12-03 の版です。\n:::";
+    let p = protect(src);
+    for kept in [
+        "2026年12月18日",
+        "[[REQ-0001]]",
+        "::: requirement {#REQ-0002}",
+        "12月3日",
+        "2026-12-03",
+        ":::",
+    ] {
+        assert!(p.pieces.iter().any(|x| x == kept), "{kept}: {:?}", p.pieces);
+    }
+    assert!(number_tokens(&p.text).is_empty(), "{}", p.text);
+    assert_eq!(restore(&p.text, &p.pieces), src);
+    // A version number is not a date.
+    assert!(protect("version 1.2 of 2026").pieces.is_empty());
+}
+
+#[test]
+fn document_sections_split_at_level_two_headings_outside_fences_and_blocks() {
+    let body = "Intro line.\n\n## Scope\n\nText.\n\n```\n## not a heading\n```\n\n::: note\n## inside a block\n:::\n\n### Sub\n\n## Limits ##\n\nMore.\n";
+    let s = doc_sections(body);
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert_eq!(s[0].heading, None);
+    assert_eq!(s[0].text, "Intro line.");
+    assert_eq!(s[1].heading.as_deref(), Some("Scope"));
+    assert!(s[1].text.starts_with("## Scope"));
+    assert!(s[1].text.contains("## not a heading"));
+    assert!(s[1].text.contains("## inside a block"));
+    assert!(s[1].text.contains("### Sub"));
+    assert_eq!(s[2].heading.as_deref(), Some("Limits"));
+    assert_eq!(s[2].text, "## Limits ##\n\nMore.");
+    // No text before the first heading: no empty section.
+    let s = doc_sections("\n\n## Only\n\nBody.");
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].heading.as_deref(), Some("Only"));
+}
