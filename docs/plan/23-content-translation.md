@@ -122,7 +122,7 @@ Kanflow の推論・ほかのアプリを決して待たせない。
 | P2 | 順番待ちの `Idle`、`forge_llm::idle`（空きの判定）、`Gateway::submit_idle`、`/api/ps` の digest、翻訳のベンチ（合成の ja / en / id 各 15） | Idle は昇格しない・列が空のときだけ・Kanflow・静けさ・Ollama の待ち・割合・予算・読み込み・時間切れ |
 | P3 | マイグレーション、`forge_db::translate`、worker（MR）、`llm.translate.*`、doctor の行 `llm.translate`、runbook | ハッシュでの無効化・オンデマンドが先・掃除 |
 | P4 | 経路 2 つ、`TranslationRequest` の matrix の行（allow と deny）、MR の画面 | 認可の行・機密の継承・HTML にしない・メンションが通知しない・i18n の鍵 |
-| P5 | Wiki のページ（blob の SHA、見出しごとの節） | Wiki の読み手と同じ・節の無効化。**このブランチでは未着手**（下の注） |
+| P5 | Wiki のページと文書（計画 13）。索引 `forge.search_entries` の先端の本文、文書は見出し 2 の節ごと、人の訳が勝つ、全件のバックフィル、数と単位の検査 | Wiki・文書の読み手と同じ・エージェントに機密を出さない・ハッシュでの無効化・大きすぎるものは `too_large`。**2026-12-18 に作った**（下の注 2） |
 | P6 | パイプラインの失敗の要約（計画 22 の後） | 将来 |
 
 注（2026-12-03、実装の後）: P0〜P4 をこのブランチで作った。P5（Wiki）は土台だけある — 仕事の種類 `wiki_page`
@@ -130,6 +130,13 @@ Kanflow の推論・ほかのアプリを決して待たせない。
 `Sources` の差し込み口（`DbSources::wiki`）、機密の区分の継承（`input_class`）。残り: Wiki の blob の読み（既定のブランチ、前付けを除く、
 `classification: confidential` → 機密）、ページの一覧のバックフィル、`GET/POST …/projects/{wiki}/wiki/translations`、Wiki の画面の節ごとの表示。
 次のブランチ `feat/core-wiki-translation` で作る。
+
+注 2（2026-12-18、ADR-0043 Amendment 2026-12-18）: ブランチ `feat/core-wiki-doc-translation` で P5 を作った。原文は git の blob ではなく
+知識の検索の索引（`forge.search_entries`、既定のブランチの先端、前付けを除く、区分は先端で fail closed）から読む。Wiki は `page:<path>`（ページ全体）、
+文書は種類 `document`（マイグレーション `20270125100000_translation_documents`）で `doc:<id>#<n>`。経路は
+`GET/POST …/projects/{wiki}/wiki/translations[/requests]` と `GET/POST …/documents/{doc_id}/machine-translation`（人の訳の `?lang=` はそのまま）。
+すべてのページと文書をバックフィルする（印の表 `forge.translation_sources`）。60 000 文字を超える原文は `skipped` / `too_large`。
+数と単位が変わった答えは使わない（`FG-LLM-0011 reason=numbers`）。
 
 ### 4.6 独立レビューで足したこと（2026-12-03）
 

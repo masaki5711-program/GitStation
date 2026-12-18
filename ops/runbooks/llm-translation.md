@@ -1,6 +1,6 @@
 # Runbook: llm-translation（FG-LLM-0011。関連: FG-LLM-0001 / 0003 / 0004、FG-SYS-0002 `config_key=llm.translate.*`）
 
-計画 23（ADR-0043、ADR-0039 Amendment 2026-12-03）の内容の翻訳（MR の題・説明・コメント、Wiki のページ）が出ない・遅い・おかしいとき。
+計画 23（ADR-0043、ADR-0039 Amendment 2026-12-03、ADR-0043 Amendment 2026-12-18）の内容の翻訳（MR の題・説明・コメント、Wiki のページ、文書（計画 13）の見出し 2 の節）が出ない・遅い・おかしいとき。
 訳は `forge worker` の中の `translate` の仕事が、GPU が**空いているときだけ**段 `Idle` で少しずつ作る。**止まっても何も止まらない**
 （画面は原文を出す。訳はマージ・通知・ほかの AI の判断に使わない）。
 
@@ -8,7 +8,7 @@
 
 - `forge worker` のログ `forge.llm.request_finished`（warn）`error_code=FG-LLM-0011`（ゲートウェイが 1 回記録）と、同じ `request_id` の
   `forge.llm.translation_rejected`（info、対象 `subject_kind` / `subject_id` / `field` / `chunk_sha256`）: 答えが確認を通らなかった。`reason`
-  （`placeholder_missing` / `structure` / `length_ratio` / `new_url` / `new_mention` / `new_reference` / `not_translated` / `not_json` …）
+  （`placeholder_missing` / `structure` / `length_ratio` / `new_url` / `new_mention` / `new_reference` / `numbers`（数か単位が原文と違う） / `not_translated` / `not_json` …）
 - `forge.llm.translate_held`（info、理由が変わったときだけ）: 待っている理由（下の表）
 - `forge doctor` の `llm.translate`: `warn`（待ちが 24 時間を超えた・今日の予算を使い切った・失敗の仕事が増えた）
 - 利用者の声: 「翻訳中のまま」「訳が変」
@@ -50,12 +50,16 @@
 
 ## Diagnose（読むだけ）
 
-1. `forge doctor` の `llm.translate`: 有効か、待ちの数と一番古い待ち、今日の予算、最後に待った理由。
+1. `forge doctor` の `llm.translate`: 有効か、待ちの数（種類ごと `mr N / wiki N / documents N`）と一番古い待ち、今日の予算、最後に待った理由。
+   Wiki・文書の待ちだけが減らないなら、索引（runbook `search-index`）が止まっていないか見る（原文は `forge.search_entries` から読む）。
 2. 仕事の状態: `SELECT state, origin, count(*), min(created_at) FROM forge.translation_jobs GROUP BY 1, 2;`
    失敗の内訳: `SELECT last_error, count(*) FROM forge.translation_jobs WHERE state = 'failed' GROUP BY 1;`
 3. 確認を通らない答え: worker のログ `forge.llm.translation_rejected` を `reason` と `prompt_version` で数える。プロンプトやモデルを替えた後に
    増えたら、その変更のせい。
-4. 訳の保存: `SELECT target_lang, prompt_version, count(*) FROM forge.content_translations GROUP BY 1, 2;`（本文は読まない）。
+4. Wiki・文書のバックフィルの進み: `SELECT subject_kind, count(*), max(seen_indexed_at) FROM forge.translation_sources GROUP BY 1;`
+   大きすぎて訳さないもの（画面は「長すぎるため機械翻訳しません」）: `SELECT count(*) FROM forge.translation_jobs WHERE subject_kind = 'document' AND state = 'skipped';`
+   （60 000 文字を超える・索引で切り詰めた原文。普通。訳したいなら文書を分ける）
+5. 訳の保存: `SELECT target_lang, prompt_version, count(*) FROM forge.content_translations GROUP BY 1, 2;`（本文は読まない）。
 
 ## Mitigate（変更は人の承認の後）
 
@@ -66,7 +70,7 @@
 ## Verify
 
 - `forge doctor` の `llm.translate` が `ok`、待ちの数が減っていく。
-- MR の画面で言語を切り替え、「機械翻訳 (AI)」の印の付いた訳が出る（原文への切り替えができる）。
+- MR・Wiki・文書の画面で言語を切り替え、「機械翻訳 (AI)」の印の付いた訳が出る（原文への切り替えができる）。
 
 ## 記録
 
