@@ -343,7 +343,14 @@ fn the_trial_llm_shares_kanflows_ollama_without_reloading_the_model() {
     assert_eq!(llm.num_ctx, 12_288);
     assert_eq!(llm.keep_alive.as_deref(), Some("168h"));
     let model = llm.model.expect("llm.model pinned");
-    assert_eq!(model.name, "qwen3.8:27b-q4_K_M");
+    // Since 2026-12-18 the model Kanflow loads as `qwen4:latest` (same
+    // digest; the idle gate matches the resident model by digest).
+    assert_eq!(model.name, "qwen4:35b-a3b-q4_K_M");
+    assert_eq!(
+        model.digest,
+        "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd"
+    );
+    assert_eq!(llm.timeout, std::time::Duration::from_millis(300_000));
     assert_eq!(llm.concurrency, 1);
     // The translation (ADR-0043 Amendment 2026-12-17) reuses that model and
     // context and calls it in short slices so the other apps interleave.

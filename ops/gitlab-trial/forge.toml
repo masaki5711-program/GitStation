@@ -166,11 +166,18 @@ hook_test_image = "docker.io/library/node@sha256:1314fb30ec37592d5845e5a160d522c
 enabled = true
 endpoint = "http://pp-21.ymma.emi.yamaha.co.jp:11434"
 allowed_hosts = "pp-21.ymma.emi.yamaha.co.jp"
-model = "qwen3.8:27b-q4_K_M@sha256:25b843619e944cd0ae6069f94ff4e5e26a16e109ccbc0a66a0f05979ed70098e"
+# Model since 2026-12-18 (user decision; Kanflow switched first): qwen4
+# 35B-A3B (MoE, 3B active), Q4_K_M, 37 GB — larger than the 24 GB GPU, so
+# Ollama offloads part of it to the CPU. The pinned name is the alias
+# `qwen4:35b-a3b-q4_K_M`; Kanflow loads the same digest as `qwen4:latest`
+# (one model in memory; the idle gate matches the resident model by
+# digest). It is a thinking model: forge-llm sends `think: false`.
+# Before: qwen3.8:27b-q4_K_M@sha256:25b8436…
+model = "qwen4:35b-a3b-q4_K_M@sha256:2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd"
 num_ctx = 12288
 keep_alive = "168h"
-# A 27B model on one GPU shared with Kanflow: a review of a large diff can
-# take minutes.
+# A model partly offloaded to the CPU on one GPU shared with Kanflow: a
+# review of a large diff can take minutes.
 timeout_ms = 300000
 concurrency = 1
 

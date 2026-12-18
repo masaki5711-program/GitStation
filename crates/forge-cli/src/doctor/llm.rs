@@ -105,7 +105,7 @@ pub(super) async fn gateway_checks(cfg: &Config) -> [Check; 4] {
     let reached = digest.is_ok();
     let [endpoint_line, model_line] = model_lines(endpoint, model, llm.paused, digest);
     let num_ctx = if reached {
-        num_ctx_line(&model.name, llm.num_ctx, provider.loaded(&model.name).await)
+        num_ctx_line(&model.name, llm.num_ctx, provider.loaded(model).await)
     } else {
         skip(NUM_CTX, NO_ENDPOINT)
     };

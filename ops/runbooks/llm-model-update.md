@@ -37,6 +37,10 @@
   4. worker を再起動する（本番は承認された手順）。
 - 戻すまで止めておきたい: `llm.paused = true`（runbook `llm-gateway`）。
 
+- 記録（2026-12-18）: 試行は `qwen3.8:27b-q4_K_M` → `qwen4:35b-a3b-q4_K_M@sha256:2590105c…`（Kanflow が先に `qwen4:latest`、
+  同じ digest）。名前が Kanflow と違っても、常駐の判定（翻訳の空きの判定・`forge doctor` の `llm.num_ctx`）は digest で同じモデルと
+  見る。thinking のモデルなので forge は `think: false` を送る（ADR-0039 Amendment 2026-12-18）。手順 1 の評価セットの基準は未測定。
+
 ## Verify
 
 - `forge doctor` の `llm.model` が `ok`、`llm.num_ctx` が `warn` でない（Kanflow と同じ文脈の長さ）。

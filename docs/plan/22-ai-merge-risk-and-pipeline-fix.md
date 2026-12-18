@@ -25,7 +25,7 @@
 | 自動修正 | **決定的な修正だけ**（M4 C14、「No LLM (M5)」） | `crates/forge-core/src/autofix.rs`、`crates/forge-review/src/autofix.rs` |
 | AI の下書きの前例 | ある。改善要求の MR の横に別ブランチ `ai-draft/<id>` で 1 コミット、人が採用する | `crates/forge-review/src/ai_draft.rs`、`crates/forge-core/src/llm/asset_draft.rs`（計画 17 P17-10） |
 | ゲートウェイ | ある。順番待ち（対話 > レビュー > 自動修正 > 一括）、出力の検査、失敗は成功にしない | `crates/forge-llm/src/lib.rs`、`crates/forge-core/src/llm/`（ADR-0039） |
-| LLM の実体 | 保守者の PC の Ollama（`qwen3.8:27b`、`num_ctx` 12288、同時 1、Kanflow と共用）。**PC が眠ると使えない** | `ops/test-env/`、引き継ぎ 2026-11-28 |
+| LLM の実体 | 保守者の PC の Ollama（`qwen3.8:27b`、2026-12-18 から `qwen4:35b-a3b-q4_K_M`（ADR-0039 Amendment 2026-12-18）、`num_ctx` 12288、同時 1、Kanflow と共用）。**PC が眠ると使えない** | `ops/test-env/`、引き継ぎ 2026-11-28 |
 
 前提から言えること: 今の `combine()` のまま AI の層を自動マージに入れると、**PC が眠るたびに自動マージが止まる**（`not_assessed`）。
 これを避けるのが決定 1。
